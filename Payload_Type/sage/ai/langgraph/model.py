@@ -124,9 +124,10 @@ _MCP_EMPTY_VARIANT_LIMIT = 16
 # turn. `_recon_reread_guard` starts nudging at 3, so this leaves three ignored nudges before the
 # structural stop — far above any legitimate pattern, since issuing any command resets the epoch.
 _RECON_REREAD_STOP_LIMIT = 6
-# Back-to-back re-delegations refused before the request is closed with the result it already had.
-# One hand-back gives the Supervisor a chance to use the prior result; a second means it is not
-# listening, and trading refusals until the step budget dies helps nobody.
+# Re-sent supervised steps refused at the handoff (a step that just answered without effect, or one whose action
+# already completed in this request) before the request is closed with the result Sage holds. One hand-back gives
+# the Supervisor a chance to use that result; a second means it is not listening, and trading refusals until the
+# step budget dies helps nobody.
 _SUPERVISED_REPEAT_REFUSAL_CAP = 2
 # Bounded, request-scoped budget for forcing the model to re-pick a valid executable verb after a
 # task-preparation rejection (an unenrolled verb with no deterministic contract alias, e.g. a typo or a
