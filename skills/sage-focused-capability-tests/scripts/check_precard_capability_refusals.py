@@ -105,6 +105,10 @@ def _json(value: Any) -> Any:
         return {}
 
 
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _when(value: Any) -> datetime | None:
     text = str(value or "").strip().replace("Z", "+00:00")
     if not text:
@@ -129,23 +133,24 @@ def window_spans(db: Path, after: int) -> list[dict[str, Any]]:
             "ORDER BY id", (after,)).fetchall()
     spans = []
     for span_id, kind, name, attributes, prompt, completion in rows:
-        attrs = _json(attributes)
+        attrs = _mapping(_json(attributes))
         entry = {"id": span_id, "kind": kind, "name": name,
-                 "agent": str((attrs.get("metadata") or {}).get("lc_agent_name") or "")}
+                 "agent": str(_mapping(attrs.get("metadata")).get("lc_agent_name") or "")}
         if kind == "LLM":
-            llm = attrs.get("llm") or {}
+            llm = _mapping(attrs.get("llm"))
             texts = []
-            for message in llm.get("input_messages") or []:
-                content = ((message or {}).get("message") or {}).get("content")
-                if isinstance(content, str):
-                    texts.append(content)
-                for part in ((message or {}).get("message") or {}).get("contents") or []:
-                    text = (((part or {}).get("message_content") or {}).get("text"))
+            for item in llm.get("input_messages") or []:
+                message = _mapping(_mapping(item).get("message"))
+                if isinstance(message.get("content"), str):
+                    texts.append(message["content"])
+                for part in message.get("contents") or []:
+                    text = _mapping(_mapping(part).get("message_content")).get("text")
                     if isinstance(text, str):
                         texts.append(text)
             entry.update(model=str(llm.get("model_name") or ""), tokens=int(prompt) + int(completion), texts=texts)
         else:
-            data = (_json((attrs.get("output") or {}).get("value")) or {}).get("data") or {}
+            # Tool outputs are not all objects: BloodHound MCP tools record a list of content parts, for example.
+            data = _mapping(_mapping(_json(_mapping(attrs.get("output")).get("value"))).get("data"))
             entry.update(result=_json(data.get("content")))
         spans.append(entry)
     return spans
@@ -266,7 +271,7 @@ async def _requests(client: Any, after: int) -> list[dict[str, Any]]:
     out = []
     for request in (await base._query(client, REQUESTS_QUERY, after=after)).get("chat_request") or []:
         rows = (await base._query(client, ROWS_QUERY, rid=int(request["id"]))).get("chat_message") or []
-        out.append({**request, "rows": list(rows)})
+        out.append({**request, "rows": [{**row, "metadata": _mapping(_json(row.get("metadata")))} for row in rows]})
     return out
 
 

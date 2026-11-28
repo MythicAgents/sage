@@ -424,3 +424,35 @@ def test_the_live_checks_rule_reads_the_recorded_failure_as_a_fail_and_silence_a
     assert failed["verdict"] == "fail" and failed["criteria"] == {"C": False, "P1": False, "P2": False}, failed
     # Neither a removal nor a refusal: the check did not run.
     assert check.evaluate(requests, [], spans)["verdict"] == "not_run"
+
+
+def test_the_live_checks_span_reader_reads_every_recorded_tool_output_shape(tmp_path):
+    """Cold-review reproduction. BloodHound MCP tools (`cypher_query`, `domain_info`, `file_upload`) record their output
+    value as a JSON list of content parts, not an object; the line's evidence databases hold hundreds. The reader skips
+    what it cannot use and still finds the recorded execute_capability refusal (span 522's shape)."""
+    import sqlite3
+
+    check = _check()
+    db = tmp_path / "phoenix.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE spans (id INTEGER PRIMARY KEY, span_kind TEXT, name TEXT, attributes TEXT, "
+                 "llm_token_count_prompt INTEGER, llm_token_count_completion INTEGER)")
+    bloodhound = {"output": {"value": json.dumps([{"type": "text", "text": json.dumps({"success": True})}])},
+                  "metadata": {}}
+    refusal = {"ok": False, "verdict": "failed", "issued": [], "capability": FORGE,
+               "stopped_after": "unresolved_inputs", "missing": ["kerberos_service_host"]}
+    executor = {"output": {"value": json.dumps({"data": {"content": json.dumps(refusal)}})},
+                "metadata": {"lc_agent_name": "Mythic_Operator"}}
+    odd_llm = {"llm": {"input_messages": ["not a message", {"message": {"contents": ["x", {"message_content": {
+        "text": "[step outcome] Mythic_Operator step ended: ended."}}]}}]}, "metadata": {"lc_agent_name": "Supervisor"}}
+    for row in ((1, "TOOL", "cypher_query", bloodhound), (2, "TOOL", "execute_capability", executor),
+                (3, "TOOL", "domain_info", {"output": {"value": "plain text"}}), (4, "LLM", "ChatOpenAI", odd_llm),
+                (5, "TOOL", "file_upload", ["not", "an", "object"])):
+        conn.execute("INSERT INTO spans VALUES (?, ?, ?, ?, 0, 0)", (*row[:3], json.dumps(row[3])))
+    conn.commit()
+    conn.close()
+
+    spans = check.window_spans(db, 0)
+
+    assert [entry["span"] for entry in check.refused_after_accept(spans)] == [2]
+    assert spans[3]["texts"] == ["[step outcome] Mythic_Operator step ended: ended."]
