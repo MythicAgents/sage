@@ -120,12 +120,16 @@ def test_bare_model_factory_applies_shared_max_output_tokens(monkeypatch):
 
     assert callable(model_fn)
     assert events == ["ssl-bootstrap", "model-init"]
+    # The owner pins the API on every family route: Chat Completions for an endpoint other than OpenAI's.
+    timeout = calls[0].pop("timeout")
+    assert timeout.connect == 10.0 and timeout.read is None
     assert calls == [{
         "model_provider": "openai",
         "model": "bedrock-claude-4-6-sonnet",
         "api_key": "test-key",
         "base_url": "https://provider.invalid/v1",
         "max_tokens": 8192,
+        "use_responses_api": False,
     }]
 
 
@@ -553,7 +557,10 @@ def test_model_route_auth_smoke_uses_exact_route_and_returns_only_allowlisted_me
     assert seen["provider"] == "openai" and seen["model"] == "configured-model"
     assert seen["api_key"] == "super-secret-key"
     assert seen["base_url"] == "https://secret-endpoint.invalid/v1"
-    assert seen["max_output_tokens"] == 8
+    # Every route's smoke asks for 16 tokens, Responses' minimum, and pins the route's effective API.
+    assert seen["max_output_tokens"] == 16
+    assert seen["openai_api"] == "chat_completions"
+    assert json.loads(detail)["configured_openai_api"] == "chat_completions"
     assert seen["request_timeout"] == 10
     assert seen["max_retries"] == 0
     assert seen["tools"] == [] and seen["history"] == []

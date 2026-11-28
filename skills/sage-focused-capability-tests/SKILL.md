@@ -59,6 +59,25 @@ argument is still accepted and ignored. See `docs/development/TEST_TIERS.md`.
   Responses correction, `/model`, a function-call step, a settings switch to model B, a wrong `/model` and a switch
   back, stopping at 16 provider calls, 1,048,576 tokens, 4,096 output tokens per call, 20 minutes or any target
   task. `verify` applies the per-step pass rules written in the script once. One attempt per run file.
+- `check_provider_split.py readiness|arm|run|cleanup|verify --run-file F` — the OpenAI-family API split live check
+  on a container deployment: OpenAI on OpenAI's own endpoint with the OpenAI API blank uses Responses, and the
+  LiteLLM Gateway (and OpenAI pointed at it) uses Chat Completions. `readiness` (read-only, `--route-file R
+  --phoenix-db P`) checks deployment parity, the adapter versions, the default channel path and both credentials by
+  name and status code (keyed `GET /models`). `arm` (operator authorization required) starts a private wire receiver
+  and resource budget and recreates the container with a marked capture block; `run` sends six requests in four
+  fresh Conversation channels across three credential phases and always restores the installed `.env.local`;
+  `cleanup` restores everything and is safe to repeat. `verify` applies the pass rules written in the script once to
+  the captured requests and Mythic's rows. One attempt per run file.
+- `check_eval_provider_family.py readiness|run|verify --run-file F` — the evaluation tooling's OpenAI-family live
+  check, run from the branch checkout in the operator's process (no deployment, callback or target task).
+  `readiness` (read-only, `--route-file R` with `GATEWAY_MODEL` and `OPENAI_MODEL`) proves the repo `.env.local`'s
+  active LiteLLM block and its commented OpenAI block by keyed `GET /models` (names and status codes only), and that
+  the logged-in operator has no usable three-scope key in the current Mythic operation. `run` (paid provider
+  activity and at most one Mythic API token; operator authorization required, `--authorized-by`, and `--plan` for
+  `sage-line check-attempt`) runs the pilot's route smoke on the LiteLLM route, one raw-arm request there with the
+  transient-v1 retry policy, the route smoke on OpenAI with the OpenAI API blank, then the model-switch, BloodHound
+  status and ACP checks' own key steps, under a private resource ledger and wire capture (6 provider requests,
+  20,000 tokens, 10 minutes). `verify` applies the pass rules written in the script once. One attempt per run file.
 - `check_dependency_advisories.py readiness|run|verify --run-file F --phoenix-db P` — the model-SDK upgrade live
   check on the deployed container's default provider client (no capture, metering or retry policy). Its route file
   is owner-only with `API_ENDPOINT` and `MODEL` and no API key. `readiness` (read-only) checks deployment parity,
@@ -72,9 +91,9 @@ argument is still accepted and ignored. See `docs/development/TEST_TIERS.md`.
 - `check_mcp_client_phoenix.py readiness|run|verify --run-file F --phoenix-db P` — the MCP client and Phoenix
   upgrade live check, through native slash dispatch only (no provider call). `readiness` (read-only, `--channel-id`)
   checks deployment parity, that the running container is the local `sage:latest` image with this branch's
-  `constraints.txt` (Strawberry 0.327.7, no `langchain-mcp-adapters`), that the channel is idle and carries the three
-  BloodHound settings (presence only), BloodHound CE's HTTP status, Phoenix and its `/healthz`, and the task
-  baseline. `run` (operator authorization required, `--authorized-by`, and `--plan` for `sage-line check-attempt`)
+  `constraints.txt` (Strawberry, Phoenix, MCP, LangChain and LangGraph at its pins, no `langchain-mcp-adapters`),
+  that the channel is idle and carries the three BloodHound settings (presence only), BloodHound CE's HTTP status,
+  Phoenix and its `/healthz`, and the task baseline. `run` (operator authorization required, `--authorized-by`, and `--plan` for `sage-line check-attempt`)
   sends `/bloodhound`, then `/mcp tools BloodHound`, in that channel inside one five-minute budget, with no retry or
   upload. `verify` applies the pass rules written in the script once. One attempt per run file.
 - `check_mythic_container_rc11.py readiness|run|verify --run-file F --phoenix-db P` — the mythic-container 0.7.0rc11

@@ -31,6 +31,7 @@ if str(PAYLOAD) not in sys.path:
     sys.path.insert(0, str(PAYLOAD))
 
 from ai import provider_retry, task_budget
+from ai.openai_api import adapter_provider, is_family  # is_family: the cohort driver reads it here
 from ai.hillclimb import bare_bloodhound, bare_mythic_tools, effect_registry, live_seams
 from ai.hillclimb import operator_replay_benchmark
 from ai.hillclimb.bare_runner import BareModelRunner, BareRunnerRecoveryError, make_stdout_logger
@@ -603,18 +604,26 @@ def _route(orchestrate, selected: MatrixRoute | None = None) -> dict[str, str]:
                 raise PilotError(f"matrix route {selected.route_id}: configured {field} differs from contract")
         if not route["api_key"]:
             raise PilotError("active Sage route has no API key")
+        route["openai_api"] = _effective_openai_api(route, resolved.get("openai_api"))
         return route
-    route = orchestrate.load_treatment_route(
-        orchestrate.DEFAULT_ROUTE_ENV,
-        "sonnet",
-        orchestrate._load_sage_model_environment(),
-    )
+    model_environment = orchestrate._load_sage_model_environment()
+    route = orchestrate.load_treatment_route(orchestrate.DEFAULT_ROUTE_ENV, "sonnet", model_environment)
     if route["provider"] != PROVIDER or route["model"] != MODEL:
         raise PilotError("configured treatment is not the authorized Sonnet route")
     parsed = urlparse(route["api_endpoint"])
     if not parsed.hostname or parsed.hostname.casefold() in {"localhost", "127.0.0.1", "::1"}:
         raise PilotError("configured Sonnet route is missing or loopback")
+    route["openai_api"] = _effective_openai_api(route, model_environment.get("openai_api"))
     return route
+
+
+def _effective_openai_api(route: Mapping[str, str], configured_api: object) -> str:
+    """The OpenAI API this route sends, from the runtime's owner (the explicit setting, else its default)."""
+    try:
+        return live_seams.effective_openai_api(
+            route["provider"], route["model"], api=configured_api, endpoint=route["api_endpoint"])
+    except ValueError as exc:
+        raise PilotError(f"configured OpenAI API is invalid: {exc}") from exc
 
 
 def _safe_route_identity(route: Mapping[str, str]) -> dict[str, str]:
@@ -622,6 +631,7 @@ def _safe_route_identity(route: Mapping[str, str]) -> dict[str, str]:
     return {
         "provider": route["provider"],
         "model": route["model"],
+        "openai_api": route["openai_api"],
         "endpoint_identity": hashlib.sha256(
             f"{endpoint.scheme}://{endpoint.hostname}:{endpoint.port or ''}{endpoint.path}".encode()
         ).hexdigest(),
@@ -633,7 +643,8 @@ def _validate_route_smoke(
 ) -> dict[str, Any]:
     expected_provider = selected.provider if selected is not None else PROVIDER
     expected_model = selected.model if selected is not None else MODEL
-    expected_backend = f"{expected_provider}:{expected_model}"
+    observed_provider = adapter_provider(expected_provider)
+    expected_backend = f"{observed_provider}:{expected_model}"
     try:
         smoke = json.loads(path.read_text(encoding="utf-8"))
         detail = smoke["detail"]
@@ -645,8 +656,9 @@ def _validate_route_smoke(
         smoke.get("ok") is not True
         or detail.get("configured_provider") != expected_provider
         or detail.get("configured_model") != expected_model
+        or detail.get("configured_openai_api") != route["openai_api"]
         or backend.get("effective_backend") != expected_backend
-        or backend.get("observed_provider") != expected_provider
+        or backend.get("observed_provider") != observed_provider
         or backend.get("observed_model") != expected_model
         or type(usage.get("total_tokens")) is not int
         or usage["total_tokens"] <= 0
@@ -1629,7 +1641,7 @@ def _tool_contract() -> str:
 def _inspect_response_records(
     records: object, *, model_calls: object, selected: MatrixRoute | None = None,
 ) -> tuple[int | None, list[dict[str, Any]], bool]:
-    expected_provider = selected.provider if selected is not None else PROVIDER
+    expected_provider = adapter_provider(selected.provider if selected is not None else PROVIDER)
     expected_model = selected.model if selected is not None else MODEL
     expected_backend = f"{expected_provider}:{expected_model}"
     if type(model_calls) is not int or model_calls < 0 or not isinstance(records, list) or len(records) != model_calls:
@@ -2971,6 +2983,7 @@ class RuntimePilot:
                 request_timeout=min(900.0, remaining) if remaining is not None else 900.0,
                 max_retries=0,
                 retry_state=getattr(self, "current_retry_state", None),
+                openai_api=self.route["openai_api"],
                 **model_kwargs,
             )
             return self._call_raw_adapter(deadline, model, system, tools, history)

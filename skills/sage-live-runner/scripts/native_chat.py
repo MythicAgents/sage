@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import sys
 import time
-from typing import Any
+from typing import Any, Iterable
 from uuid import uuid4
 
 from mythic import mythic
@@ -569,8 +569,10 @@ def usable_bot_tokens(
     *,
     operator_id: int,
     operation_id: int,
+    scopes: Iterable[str] = CHANNEL_TOKEN_SCOPES,
 ) -> list[dict[str, Any]]:
-    """Active tokens of this bot in this operation whose stored scopes include Sage's channel scopes."""
+    """Active tokens of this operator in this operation whose stored scopes include ``scopes``."""
+    required = frozenset(scopes)
     return [
         row
         for row in tokens
@@ -578,7 +580,7 @@ def usable_bot_tokens(
         and not row.get("deleted")
         and row.get("operator_id") == operator_id
         and row.get("operation_id") == operation_id
-        and CHANNEL_TOKEN_SCOPES.issubset(_scopes(row))
+        and required.issubset(_scopes(row))
     ]
 
 
@@ -684,7 +686,10 @@ async def ensure_api_token(
     name: str = "Sage native chat",
     operator_id: int | None = None,
     api_token_id: int | None = None,
+    scopes: Iterable[str] = CHANNEL_TOKEN_SCOPES,
 ) -> dict[str, Any]:
+    """Reuse this operator's token in the current operation that holds ``scopes``, or create one there."""
+    scopes = frozenset(scopes)
     operation_id = _require_exact_int(
         getattr(client, "current_operation_id", None), "Current Mythic operation id"
     )
@@ -699,6 +704,7 @@ async def ensure_api_token(
         observed.get("apitokens", []),
         operator_id=expected_operator_id,
         operation_id=operation_id,
+        scopes=scopes,
     )
     if api_token_id is not None:
         selected_id = _require_exact_int(api_token_id, "Requested API token id")
@@ -717,7 +723,7 @@ async def ensure_api_token(
             "operationId": operation_id,
             "operatorId": expected_operator_id,
             "name": name,
-            "scopes": sorted(CHANNEL_TOKEN_SCOPES),
+            "scopes": sorted(scopes),
         },
     )
     token = dict(_require_success("API token creation", result.get("createAPIToken") or {}))

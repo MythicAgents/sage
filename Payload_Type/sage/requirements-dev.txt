@@ -51,3 +51,7 @@ opentelemetry-sdk==1.45.2
 # a keyed, non-inference ListInferenceProfiles call before a live check. boto3 already resolves through langchain-aws
 # at this version; declared here because a skill imports it directly.
 boto3==1.43.115
+# `skills/sage-focused-capability-tests/tests/test_check_eval_provider_family.py` (and several Sage tests) execute the
+# focused checks' Mythic mutations against Mythic's recorded schema with graphql-core. It arrives transitively through
+# gql; the pin matches constraints.txt.
+graphql-core==3.3.2

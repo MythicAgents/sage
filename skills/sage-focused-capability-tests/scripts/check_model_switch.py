@@ -90,12 +90,6 @@ OFFLINE_TESTS = (
     "tests/test_openai_responses_route.py",
 )
 OPERATOR_QUERY = "query SageModelSwitchMe($name: String!) { operator(where: {username: {_eq: $name}}) { id username } }"
-KEYS_QUERY = """
-query SageModelSwitchKeys($operatorId: Int!) {
-  apitokens(where: {operator_id: {_eq: $operatorId}, active: {_eq: true}, deleted: {_eq: false},
-                    token_type: {_eq: "api"}}, order_by: {id: asc}) { id name scopes operator_id }
-}
-"""
 CHANNEL_QUERY = """
 query SageModelSwitchChannel($id: Int!) { chat_channel_by_pk(id: $id) { id created_by apitokens_id ai_metadata } }
 """
@@ -170,12 +164,11 @@ def declares_model_command(subscriptions: Any) -> bool:
     return False
 
 
-def usable_key(keys: list[dict[str, Any]]) -> dict[str, Any] | None:
-    for key in keys:
-        scopes = set(key.get("scopes") or [])
-        if "*" in scopes or REQUIRED_KEY_SCOPES <= scopes:
-            return key
-    return None
+def usable_key(client: Any, keys: list[dict[str, Any]], operator_id: int) -> dict[str, Any] | None:
+    """The operator's key in the current operation holding the channel's scopes (the runner's own filter)."""
+    usable = nc.usable_bot_tokens(keys, operator_id=operator_id, operation_id=int(client.current_operation_id),
+                                  scopes=REQUIRED_KEY_SCOPES)
+    return usable[0] if usable else None
 
 
 def model_chip(ai_metadata: Any) -> dict[str, Any] | None:
@@ -238,8 +231,14 @@ async def _operator_id(client: Any) -> int:
     return int(rows[0]["id"])
 
 
-async def _keys(client: Any, operator_id: int) -> list[dict[str, Any]]:
-    return list((await cor._query(client, KEYS_QUERY, operatorId=operator_id)).get("apitokens") or [])
+async def _key(client: Any) -> dict[str, Any]:
+    """Reuse or create the channel's key in the current operation, owned by the logged-in operator."""
+    try:
+        made = await nc.ensure_api_token(client, name=KEY_NAME, operator_id=await _operator_id(client),
+                                         scopes=REQUIRED_KEY_SCOPES)
+    except RuntimeError as exc:
+        raise SystemExit(f"could not create the channel's API key: {exc}") from exc
+    return {"id": int(made["api_token"]["id"]), "scopes": made["api_token"].get("scopes"), "created": made["created"]}
 
 
 async def _settings(client: Any, channel_id: int, **config: Any) -> dict[str, Any]:
@@ -256,7 +255,7 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
     readiness = await cor._query(client, nc.READINESS_QUERY)
     containers = readiness.get("consuming_container") or []
     operator_id = await _operator_id(client)
-    key = usable_key(await _keys(client, operator_id))
+    key = usable_key(client, readiness.get("apitokens") or [], operator_id)
     subscriptions = ((await cor._query(client, cor.CONTAINER_QUERY)).get("consuming_container") or [{}])[0]
     report = {
         "route": cor.route_summary(route),
@@ -301,14 +300,7 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
     started = time.monotonic()
 
     operator_id = await _operator_id(client)
-    key = usable_key(await _keys(client, operator_id))
-    if key is None:
-        created = await cor._query(client, nc.CREATE_TOKEN_MUTATION, operatorId=operator_id, name=KEY_NAME,
-                                   scopes=sorted(REQUIRED_KEY_SCOPES))
-        made = created.get("createAPIToken") or {}
-        if made.get("status") != "success":
-            raise SystemExit(f"could not create the channel's API key: {made.get('error')}")
-        key = {"id": made["id"], "scopes": made.get("scopes"), "created": True}
+    key = await _key(client)
     run["channel_key"] = {"id": int(key["id"]), "owner": operator_id, "created": bool(key.get("created"))}
     created = await cor._query(client, nc.CREATE_CHANNEL_MUTATION, name=f"Model switch live check {int(time.time())}",
                                description="Sage in-place model switch live check",

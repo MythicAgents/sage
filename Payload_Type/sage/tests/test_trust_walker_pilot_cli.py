@@ -201,6 +201,7 @@ def test_matrix_raw_model_uses_selected_route_without_arm_deadline(monkeypatch):
     runtime.route = {
         "provider": selected.provider, "model": selected.model,
         "api_endpoint": selected.api_endpoint, "api_key": "synthetic-secret",
+        "openai_api": "chat_completions",
     }
     captured = {}
 
@@ -215,6 +216,7 @@ def test_matrix_raw_model_uses_selected_route_without_arm_deadline(monkeypatch):
     assert captured["model"] == "qwen/qwen3-32b"
     assert captured["base_url"] == selected.api_endpoint
     assert captured["request_timeout"] == 900.0
+    assert captured["openai_api"] == "chat_completions"  # the raw arm pins the route's recorded API
     assert "reasoning_effort" not in captured
     runtime.raw_reasoning_effort = "none"
     runtime._deadline_model(None)("system", [], [])
@@ -1737,6 +1739,7 @@ def test_reset_propagates_attempt_scoped_engagement_id_to_sage_restart(monkeypat
         "model": cli.MODEL,
         "api_endpoint": "https://model.invalid:7443",
         "api_key": "not-retained",
+        "openai_api": "chat_completions",  # every route records the OpenAI API it sends
     })
     monkeypatch.setattr(
         cli.live_seams,
@@ -1889,6 +1892,7 @@ def test_alternate_reset_threads_fixture_through_launcher_and_both_readiness_con
     monkeypatch.setattr(cli, "_route", lambda _orchestrate: {
         "provider": cli.PROVIDER, "model": cli.MODEL,
         "api_endpoint": "https://model.invalid:7443", "api_key": "not-retained",
+        "openai_api": "chat_completions",  # every route records the OpenAI API it sends
     })
     monkeypatch.setattr(
         cli.live_seams, "bloodhound_empty_state_evidence",

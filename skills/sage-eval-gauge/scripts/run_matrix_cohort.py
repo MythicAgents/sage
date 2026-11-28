@@ -885,7 +885,7 @@ def _prepare(args: argparse.Namespace) -> dict[str, Any]:
         pair._validate_engagement_state_dir(ROOT)
         matrix = pair.load_matrix_contract(args.contract_file)
         route = matrix.route_for(args.route_id)
-        if provider_retry_policy is not None and route.provider != "openai":
+        if provider_retry_policy is not None and not pair.is_family(route.provider):
             raise pair.PilotError("provider retries require the OpenAI-compatible provider adapter")
         # This is the producer's local-only configuration check. It reads the
         # active env and key presence, but never retains or prints the key.
@@ -899,9 +899,9 @@ def _prepare(args: argparse.Namespace) -> dict[str, Any]:
         if args.route_smoke is None:
             raise DriverError("--route-smoke must name a retained response-derived smoke; its sibling matrix-runtime-route-probe.json is also required")
         route_smoke = args.route_smoke.expanduser().resolve()
-        pair._validate_route_smoke(route_smoke, {
-            "api_endpoint": route.api_endpoint, "provider": route.provider, "model": route.model,
-        }, route)
+        smoke_route = {"api_endpoint": route.api_endpoint, "provider": route.provider, "model": route.model}
+        smoke_route["openai_api"] = pair._effective_openai_api(smoke_route, configured.get("openai_api"))
+        pair._validate_route_smoke(route_smoke, smoke_route, route)
         alternate = None
         case_descriptor = None
         if args.case in {"jorah", "balanced"}:

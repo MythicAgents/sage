@@ -121,6 +121,7 @@ def _load_sage_model_environment() -> dict[str, str]:
             "model": profile.model,
             "API_ENDPOINT": profile.api_endpoint,
             "API_KEY": profile.api_key,
+            "openai_api": profile.openai_api,
         }
         return {key: value for key, value in resolved.items() if value}
     finally:

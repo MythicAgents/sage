@@ -8,11 +8,11 @@ channel, two requests, each terminal before the next. One run file (JSON, owner-
   readiness --run-file F --phoenix-db P --channel-id N [--phoenix-url U]
       Read-only. Container deployment parity with this branch (the files match and the process is newer than them);
       the running container uses the local `sage:latest` image; the container's installed packages equal this
-      branch's constraints.txt, with strawberry-graphql 0.327.7 and no langchain-mcp-adapters; Sage consuming; no
-      open chat requests; the channel's latest request terminal and its configuration carrying BLOODHOUND_URL,
-      BLOODHOUND_TOKEN_ID and BLOODHOUND_TOKEN_KEY (presence only); BloodHound CE answering HTTP 200 at that URL
-      (status only); Phoenix readable and answering /healthz; the Mythic task baseline. Verdict: ready_for_live,
-      deployment_required or not_ready with blockers.
+      branch's constraints.txt, with Strawberry, Phoenix, MCP, LangChain and LangGraph at its pins and no
+      langchain-mcp-adapters; Sage consuming; no open chat requests; the channel's latest request terminal and its
+      configuration carrying BLOODHOUND_URL, BLOODHOUND_TOKEN_ID and BLOODHOUND_TOKEN_KEY (presence only);
+      BloodHound CE answering HTTP 200 at that URL (status only); Phoenix readable and answering /healthz; the
+      Mythic task baseline. Verdict: ready_for_live, deployment_required or not_ready with blockers.
   run --run-file F --phoenix-db P --channel-id N --plan PLAN --authorized-by TEXT [--phoenix-url U]
       Runs `sage-line check-attempt PLAN` first and refuses on failure. Marks the Mythic task and Phoenix span
       high-water marks, sends B1 `/bloodhound`, waits for its terminal row, then sends B2 `/mcp tools BloodHound`.
@@ -62,8 +62,8 @@ SERVER = "BloodHound"
 REQUIRED_TOOLS = ("file_upload", "domain_info", "cypher_query")
 INGEST_READY = "**Ingest:** Ready. The connected BloodHound MCP answered an exact-job ingest status read."
 BLOODHOUND_KEYS = ("BLOODHOUND_URL", "BLOODHOUND_TOKEN_ID", "BLOODHOUND_TOKEN_KEY")
-EXPECTED_PACKAGES = {"strawberry-graphql": "0.327.7", "arize-phoenix": "20.21.0", "mcp": "2.3.0",
-                     "langchain": "1.4.6", "langgraph": "1.2.22"}
+# Each must be installed at this branch's constraints.txt pin.
+EXPECTED_PACKAGES = ("strawberry-graphql", "arize-phoenix", "mcp", "langchain", "langgraph")
 RETIRED_ADAPTER = "langchain-mcp-adapters"
 TOOLING = {"pip", "setuptools", "wheel", "uv"}
 HEADING = re.compile(r"^\*\*(?P<server>.+?)\*\* — (?P<count>\d+) tool\(s\)$")
@@ -141,7 +141,7 @@ def container_packages() -> dict[str, Any]:
     differing = {name: [version, pins.get(name)] for name, version in installed.items()
                  if name not in TOOLING and pins.get(name) != version}
     return {"count": len(installed), "differing_from_constraints": differing,
-            "expected": {name: installed.get(name) == version for name, version in EXPECTED_PACKAGES.items()},
+            "expected": {name: name in pins and installed.get(name) == pins[name] for name in EXPECTED_PACKAGES},
             "retired_adapter_installed": RETIRED_ADAPTER in installed}
 
 

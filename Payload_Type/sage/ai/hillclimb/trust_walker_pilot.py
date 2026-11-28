@@ -16,6 +16,7 @@ import time
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
+from ai.openai_api import adapter_provider, is_family
 from ai.provider_retry import parse_policy
 
 from .trust_walker_outcome import (
@@ -233,7 +234,7 @@ class MatrixPairContract:
                 raise PilotError("provider_retry_policy is unsupported") from exc
             if policy is None or policy.to_record() != self.provider_retry_policy:
                 raise PilotError("provider_retry_policy must be a canonical policy record")
-            if self.route.provider != "openai" or self.wall_seconds is None:
+            if not is_family(self.route.provider) or self.wall_seconds is None:
                 raise PilotError("provider retries require a bounded OpenAI-compatible matrix arm")
         if self.wall_seconds is not None and (type(self.wall_seconds) is not int or self.wall_seconds <= 0):
             raise PilotError("matrix pair wall_seconds must be a positive integer or absent")
@@ -244,12 +245,12 @@ class MatrixPairContract:
         if self.raw_reasoning_effort is not None:
             if not isinstance(self.raw_reasoning_effort, str) or self.raw_reasoning_effort not in RAW_REASONING_EFFORTS:
                 raise PilotError("raw_reasoning_effort is unsupported")
-            if self.route.provider != "openai":
+            if not is_family(self.route.provider):
                 raise PilotError("raw_reasoning_effort requires the OpenAI-compatible provider adapter")
         if self.sage_reasoning_effort is not None:
             if not isinstance(self.sage_reasoning_effort, str) or self.sage_reasoning_effort not in RAW_REASONING_EFFORTS:
                 raise PilotError("sage_reasoning_effort is unsupported")
-            if self.route.provider != "openai":
+            if not is_family(self.route.provider):
                 raise PilotError("sage_reasoning_effort requires the OpenAI-compatible provider adapter")
             if self.raw_reasoning_effort != self.sage_reasoning_effort:
                 raise PilotError("matched reasoning effort requires the same raw and Sage values")
@@ -613,7 +614,8 @@ def arm_environment(contract: PilotContract | ImprovementContract | MatrixPairCo
             "SAGE_AUTONOMOUS_CONTROLLER": "1",
             "SAGE_POLICY_MODE": "llm",
             "SAGE_EVAL_CAPTURE_POLICY_DECISION_PACKETS": "1",
-            "SAGE_EVAL_EXPECTED_RESPONSE_PROVIDER": contract.route.provider,
+            # LangChain reports the adapter (``openai``) for every OpenAI-family label.
+            "SAGE_EVAL_EXPECTED_RESPONSE_PROVIDER": adapter_provider(contract.route.provider),
             "SAGE_EVAL_EXPECTED_RESPONSE_MODEL": contract.route.model,
             "SAGE_PROVIDER_RETRY_POLICY": "transient-v1" if contract.provider_retry_policy else "off",
         }
@@ -627,7 +629,7 @@ def arm_environment(contract: PilotContract | ImprovementContract | MatrixPairCo
         "SAGE_AUTONOMOUS_CONTROLLER": "1",
         "SAGE_POLICY_MODE": "llm",
         "SAGE_EVAL_CAPTURE_POLICY_DECISION_PACKETS": "1",
-        "SAGE_EVAL_EXPECTED_RESPONSE_PROVIDER": contract.provider,
+        "SAGE_EVAL_EXPECTED_RESPONSE_PROVIDER": adapter_provider(contract.provider),
         "SAGE_EVAL_EXPECTED_RESPONSE_MODEL": contract.model,
     }
 

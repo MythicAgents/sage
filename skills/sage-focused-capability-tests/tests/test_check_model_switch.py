@@ -52,9 +52,19 @@ def test_declared_model_command_and_usable_keys():
     sage = {"name": "Sage", "metadata": {"slash_commands": [{"name": "mode"}, {"name": "model"}]}}
     assert check.declares_model_command([json.dumps(sage)])
     assert not check.declares_model_command([json.dumps({"name": "Sage", "metadata": {"slash_commands": []}})])
-    assert check.usable_key([{"id": 4, "scopes": ["*"]}])["id"] == 4
-    assert check.usable_key([{"id": 5, "scopes": ["apitoken.write", "chat-ai.write"]}]) is None
-    assert check.usable_key([{"id": 6, "scopes": sorted(check.REQUIRED_KEY_SCOPES)}])["id"] == 6
+    # The runner's own filter: the logged-in operator's key in the current operation with the three scopes.
+    # Mythic stores no "*" scope, so such a row is not reused any more.
+    client = type("Client", (), {"current_operation_id": 1})()
+
+    def row(token_id, scopes, operation_id=1, operator_id=1):
+        return {"id": token_id, "scopes": scopes, "operation_id": operation_id, "operator_id": operator_id,
+                "active": True, "deleted": False}
+
+    required = sorted(check.REQUIRED_KEY_SCOPES)
+    assert check.usable_key(client, [row(4, ["*"])], 1) is None
+    assert check.usable_key(client, [row(5, ["apitoken.write", "chat-ai.write"])], 1) is None
+    assert check.usable_key(client, [row(7, required, operation_id=2), row(8, required, operator_id=2)], 1) is None
+    assert check.usable_key(client, [row(6, required)], 1)["id"] == 6
 
 
 def _request(status, *texts):

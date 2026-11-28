@@ -104,12 +104,6 @@ query SageBloodHoundCheckMessages($rid: Int!) {
 """
 CHANNEL_QUERY = "query SageBloodHoundCheckChannel($id: Int!) { chat_channel_by_pk(id: $id) { id ai_metadata } }"
 OPERATOR_QUERY = "query SageBloodHoundCheckMe($name: String!) { operator(where: {username: {_eq: $name}}) { id } }"
-KEYS_QUERY = """
-query SageBloodHoundCheckKeys($operatorId: Int!) {
-  apitokens(where: {operator_id: {_eq: $operatorId}, active: {_eq: true}, deleted: {_eq: false},
-                    token_type: {_eq: "api"}}, order_by: {id: asc}) { id scopes }
-}
-"""
 
 
 # --------------------------------------------------------------------------------------------------
@@ -274,14 +268,6 @@ def text_of(request: dict[str, Any]) -> str:
     return "\n".join(str(m.get("message") or "") for m in request.get("messages", []))
 
 
-def usable_key(keys: list[dict[str, Any]]) -> dict[str, Any] | None:
-    for key in keys:
-        scopes = set(key.get("scopes") or [])
-        if "*" in scopes or REQUIRED_KEY_SCOPES <= scopes:
-            return key
-    return None
-
-
 def bloodhound_chip(ai_metadata: Any) -> dict[str, Any]:
     items = (((ai_metadata or {}).get("channel_metadata") or {}).get("items") or []) if isinstance(ai_metadata, dict) else []
     chip = next((item for item in items if isinstance(item, dict) and item.get("key") == "bloodhound"), None) or {}
@@ -359,16 +345,18 @@ async def _operator_id(client: Any) -> int:
 
 
 async def _key(client: Any, *, create: bool) -> dict[str, Any] | None:
+    """The logged-in operator's key in the current operation (the runner's filter); created only with ``create``."""
     operator_id = await _operator_id(client)
-    key = usable_key(list((await cor._query(client, KEYS_QUERY, operatorId=operator_id)).get("apitokens") or []))
-    if key is None and create:
-        created = await cor._query(client, nc.CREATE_TOKEN_MUTATION, operatorId=operator_id, name=KEY_NAME,
-                                   scopes=sorted(REQUIRED_KEY_SCOPES))
-        made = created.get("createAPIToken") or {}
-        if made.get("status") != "success":
-            raise SystemExit(f"could not create the channel's API key: {made.get('error')}")
-        key = {"id": made["id"], "created": True}
-    return key
+    if not create:
+        rows = (await cor._query(client, nc.READINESS_QUERY)).get("apitokens") or []
+        usable = nc.usable_bot_tokens(rows, operator_id=operator_id, operation_id=int(client.current_operation_id),
+                                      scopes=REQUIRED_KEY_SCOPES)
+        return usable[0] if usable else None
+    try:
+        made = await nc.ensure_api_token(client, name=KEY_NAME, operator_id=operator_id, scopes=REQUIRED_KEY_SCOPES)
+    except RuntimeError as exc:
+        raise SystemExit(f"could not create the channel's API key: {exc}") from exc
+    return {"id": int(made["api_token"]["id"]), "created": made["created"]}
 
 
 async def _channel(client: Any, container_id: int, key_id: int, name: str, metadata: dict[str, Any]) -> int:

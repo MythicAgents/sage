@@ -1,0 +1,296 @@
+{
+ "provenance": {
+  "builder": ".sage_history/2026/11/diagnostics/eval-provider-family-implementation/build_recorded_bodies.py",
+  "description": "Response bodies recorded by Sage's observation capture in the 2026-11-25 provider-split live checks (LiteLLM Gateway on Chat Completions; OpenAI on Responses) and the 2026-11-22 reasoning-tool live check (the only recorded Responses text reply).",
+  "gap": "No recorded body carries a refusal or a block reply without text; tests derive those from these rows and label them synthetic.",
+  "kind": "recorded provider output (real provider bodies, redacted)",
+  "substitutions": "Reply text replaced with '[redacted reply]'; encrypted reasoning replaced; echoed request parameters (tools, instructions, metadata, safety_identifier, user, prompt_cache_key, prompt_cache_retention, access_programs, billing) removed from Responses bodies. Model names, ids, call ids, function names, arguments, usage and status are unchanged."
+ },
+ "rows": [
+  {
+   "body": {
+    "choices": [
+     {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "message": {
+       "content": "",
+       "role": "assistant",
+       "tool_calls": [
+        {
+         "function": {
+          "arguments": "{}",
+          "name": "list_callbacks"
+         },
+         "id": "tooluse_ihLf8dkS8P6Z798prKrAi3",
+         "index": 0,
+         "type": "function"
+        }
+       ]
+      }
+     }
+    ],
+    "created": 1795631664,
+    "id": "chatcmpl-ee7ad54c-f031-47e5-ae7d-1a29c6379ae4",
+    "model": "bedrock-claude-4-6-sonnet",
+    "object": "chat.completion",
+    "usage": {
+     "cache_creation_input_tokens": 0,
+     "cache_read_input_tokens": 0,
+     "completion_tokens": 37,
+     "completion_tokens_details": {
+      "reasoning_tokens": 0,
+      "text_tokens": 37
+     },
+     "prompt_tokens": 14065,
+     "prompt_tokens_details": {
+      "cache_creation_tokens": 0,
+      "cache_write_tokens": 0,
+      "cached_tokens": 0,
+      "text_tokens": 14065
+     },
+     "total_tokens": 14102
+    }
+   },
+   "frame_sha256": "5e1435cedcc43b92e1722809dc6cfd8ee6a92ad17a7852ee3dbb7792aee819e8",
+   "id": "gateway_chat_tool_call",
+   "request_path": "/chat/completions",
+   "source": ".sage_history/2026/11/diagnostics/openai-provider-split/20261125T183331Z-live-check/wire.jsonl response seq 12895"
+  },
+  {
+   "body": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "[redacted reply]",
+       "role": "assistant"
+      }
+     }
+    ],
+    "created": 1795626665,
+    "id": "chatcmpl-b8156144-d5bf-4cee-8d6c-eee9370e3cdf",
+    "model": "bedrock-claude-4-6-sonnet",
+    "object": "chat.completion",
+    "usage": {
+     "cache_creation_input_tokens": 0,
+     "cache_read_input_tokens": 0,
+     "completion_tokens": 123,
+     "completion_tokens_details": {
+      "reasoning_tokens": 0,
+      "text_tokens": 123
+     },
+     "prompt_tokens": 14170,
+     "prompt_tokens_details": {
+      "cache_creation_tokens": 0,
+      "cache_write_tokens": 0,
+      "cached_tokens": 0,
+      "text_tokens": 14170
+     },
+     "total_tokens": 14293
+    }
+   },
+   "frame_sha256": "1ae6447c8da26b8edebd82500958d8e2edc1796ebf5adaa74a2c4fad55054e33",
+   "id": "gateway_chat_text",
+   "request_path": "/chat/completions",
+   "source": ".sage_history/2026/11/diagnostics/openai-provider-split/20261125T171004Z-live-check/wire.jsonl response seq 13488"
+  },
+  {
+   "body": {
+    "background": false,
+    "completed_at": 1795631715,
+    "created_at": 1795631713,
+    "error": null,
+    "frequency_penalty": 0.0,
+    "id": "resp_097f439cbc421e79016b072a617cd487d2ac89a3abb65ad733",
+    "image": {
+     "context_compression": "disabled"
+    },
+    "incomplete_details": null,
+    "input_transformations": [],
+    "max_output_tokens": 4096,
+    "max_tool_calls": null,
+    "model": "gpt-5.6-sol",
+    "moderation": null,
+    "object": "response",
+    "output": [
+     {
+      "content": [],
+      "encrypted_content": "redacted-encrypted-reasoning",
+      "id": "rs_097f439cbc421e79016b072a63c42887d298d61ea760ca21fe",
+      "summary": [],
+      "type": "reasoning"
+     },
+     {
+      "arguments": "{}",
+      "call_id": "call_ff96b30f55004504b350a227282d56e2",
+      "id": "fc_097f439cbc421e79016b072a63d5c887d2a4b07dfb42cc17f5",
+      "name": "list_callbacks",
+      "status": "completed",
+      "type": "function_call"
+     }
+    ],
+    "parallel_tool_calls": true,
+    "presence_penalty": 0.0,
+    "previous_response_id": null,
+    "reasoning": {
+     "context": "all_turns",
+     "effort": "low",
+     "mode": "standard",
+     "summary": null
+    },
+    "service_tier": "default",
+    "status": "completed",
+    "store": false,
+    "temperature": 1.0,
+    "text": {
+     "format": {
+      "type": "text"
+     },
+     "verbosity": "medium"
+    },
+    "tool_choice": "auto",
+    "tool_usage": {
+     "image_gen": {
+      "input_tokens": 0,
+      "input_tokens_details": {
+       "image_tokens": 0,
+       "text_tokens": 0
+      },
+      "output_tokens": 0,
+      "output_tokens_details": {
+       "image_tokens": 0,
+       "text_tokens": 0
+      },
+      "total_tokens": 0
+     },
+     "web_search": {
+      "num_requests": 0
+     }
+    },
+    "top_logprobs": 0,
+    "top_p": 0.98,
+    "truncation": "disabled",
+    "usage": {
+     "input_tokens": 11414,
+     "input_tokens_details": {
+      "cache_write_tokens": 11411,
+      "cache_write_tokens_details": {
+       "ttl_12h_tokens": 0,
+       "ttl_30m_tokens": 11411
+      },
+      "cached_tokens": 0
+     },
+     "output_tokens": 30,
+     "output_tokens_details": {
+      "reasoning_tokens": 14
+     },
+     "total_tokens": 11444
+    }
+   },
+   "frame_sha256": "51d12176e729460a9bc94ea4849886fa2e96b6fde89b3923f0a410622ae9de16",
+   "id": "openai_responses_reasoning_tool_call",
+   "request_path": "/v1/responses",
+   "source": ".sage_history/2026/11/diagnostics/openai-provider-split/20261125T183331Z-live-check/wire.jsonl response seq 13091"
+  },
+  {
+   "body": {
+    "background": false,
+    "completed_at": 1795389181,
+    "created_at": 1795389179,
+    "error": null,
+    "frequency_penalty": 0.0,
+    "id": "resp_0b60ef61b1a78c05016b0376fba2f887d19dd00c2b6cc8c68f",
+    "image": {
+     "context_compression": "disabled"
+    },
+    "incomplete_details": null,
+    "input_transformations": [],
+    "max_output_tokens": 4096,
+    "max_tool_calls": null,
+    "model": "gpt-6.1-sol",
+    "moderation": null,
+    "object": "response",
+    "output": [
+     {
+      "content": [
+       {
+        "annotations": [],
+        "logprobs": [],
+        "text": "[redacted reply]",
+        "type": "output_text"
+       }
+      ],
+      "id": "msg_0b60ef61b1a78c05016b0376fd9f6887d1aa1f42994f449493",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+     }
+    ],
+    "parallel_tool_calls": true,
+    "presence_penalty": 0.0,
+    "previous_response_id": null,
+    "reasoning": {
+     "context": "all_turns",
+     "effort": "low",
+     "mode": "standard",
+     "summary": null
+    },
+    "service_tier": "default",
+    "status": "completed",
+    "store": false,
+    "temperature": 1.0,
+    "text": {
+     "format": {
+      "type": "text"
+     },
+     "verbosity": "medium"
+    },
+    "tool_choice": "auto",
+    "tool_usage": {
+     "image_gen": {
+      "input_tokens": 0,
+      "input_tokens_details": {
+       "image_tokens": 0,
+       "text_tokens": 0
+      },
+      "output_tokens": 0,
+      "output_tokens_details": {
+       "image_tokens": 0,
+       "text_tokens": 0
+      },
+      "total_tokens": 0
+     },
+     "web_search": {
+      "num_requests": 0
+     }
+    },
+    "top_logprobs": 0,
+    "top_p": 0.98,
+    "truncation": "disabled",
+    "usage": {
+     "input_tokens": 12608,
+     "input_tokens_details": {
+      "cache_write_tokens": 12605,
+      "cache_write_tokens_details": {
+       "ttl_12h_tokens": 0,
+       "ttl_30m_tokens": 12605
+      },
+      "cached_tokens": 0
+     },
+     "output_tokens": 6,
+     "output_tokens_details": {
+      "reasoning_tokens": 0
+     },
+     "total_tokens": 12614
+    }
+   },
+   "frame_sha256": "17f4936b273d6414ca0961913ba2d2f290a5873282388564e81dadec26d52102",
+   "id": "openai_responses_text",
+   "request_path": "/v1/responses",
+   "source": ".sage_history/2026/11/diagnostics/reasoning-tool-compatibility/20261122T231112Z-live-check/wire.jsonl response seq 14206"
+  }
+ ]
+}

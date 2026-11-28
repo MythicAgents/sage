@@ -94,12 +94,6 @@ query SageAcpCheckMessages($rid: Int!) {
 }
 """
 OPERATOR_QUERY = "query SageAcpCheckMe($name: String!) { operator(where: {username: {_eq: $name}}) { id } }"
-KEYS_QUERY = """
-query SageAcpCheckKeys($operatorId: Int!) {
-  apitokens(where: {operator_id: {_eq: $operatorId}, active: {_eq: true}, deleted: {_eq: false},
-                    token_type: {_eq: "api"}}, order_by: {id: asc}) { id scopes }
-}
-"""
 
 
 # --------------------------------------------------------------------------------------------------
@@ -366,16 +360,12 @@ async def _key(client: Any) -> dict[str, Any]:
     operators = (await cor._query(client, OPERATOR_QUERY, name=username)).get("operator") or []
     if len(operators) != 1:
         raise SystemExit(f"could not resolve the logged-in operator {username!r}")
-    operator_id = int(operators[0]["id"])
-    for key in (await cor._query(client, KEYS_QUERY, operatorId=operator_id)).get("apitokens") or []:
-        scopes = set(key.get("scopes") or [])
-        if "*" in scopes or REQUIRED_KEY_SCOPES <= scopes:
-            return {"id": int(key["id"]), "created": False}
-    created = (await cor._query(client, nc.CREATE_TOKEN_MUTATION, operatorId=operator_id, name=KEY_NAME,
-                                scopes=sorted(REQUIRED_KEY_SCOPES))).get("createAPIToken") or {}
-    if created.get("status") != "success":
-        raise SystemExit(f"could not create the channel's API key: {created.get('error')}")
-    return {"id": int(created["id"]), "created": True}
+    try:
+        made = await nc.ensure_api_token(client, name=KEY_NAME, operator_id=int(operators[0]["id"]),
+                                         scopes=REQUIRED_KEY_SCOPES)
+    except RuntimeError as exc:
+        raise SystemExit(f"could not create the channel's API key: {exc}") from exc
+    return {"id": int(made["api_token"]["id"]), "created": made["created"]}
 
 
 async def _channel(client: Any, container_id: int, key_id: int, label: str, mode: str) -> int:

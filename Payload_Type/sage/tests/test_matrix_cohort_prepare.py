@@ -36,6 +36,7 @@ def inputs(tmp_path, monkeypatch):
     smoke = smoke_dir / "route-smoke.json"
     smoke.write_text(json.dumps({"ok": True, "detail": {
         "configured_provider": "openai", "configured_model": "test/model",
+        "configured_openai_api": "chat_completions",  # the smoke records the route's effective API
         "observed_backend": {"effective_backend": "openai:test/model",
                              "observed_provider": "openai", "observed_model": "test/model"},
         "usage": {"total_tokens": 1},

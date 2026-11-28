@@ -29,6 +29,7 @@ from typing import Any, Callable
 from ssl_bootstrap import configure_sage_ssl_cert_file
 from ai import observation_channel, resource_budget, resource_http
 from ai import provider_retry
+from ai.openai_api import adapter_options, adapter_provider, is_family, validate_route
 from ai.model_refusal import refusal_from_message
 
 DirectProbe = Callable[[], bool]
@@ -229,7 +230,11 @@ def parse_model_decision(message: Any) -> dict:
         first = tool_calls[0]
         return {"tool": first.get("name"), "args": first.get("args", {}) or {}}
     content = getattr(message, "content", "") or ""
-    return {"final": content if isinstance(content, str) else str(content)}
+    if isinstance(content, str):
+        return {"final": content}
+    # Responses (output_version="responses/v1") returns content blocks; the reply is their text.
+    text = getattr(message, "text", None)
+    return {"final": text if isinstance(text, str) else str(content)}
 
 
 def _response_backend_record(message: Any) -> dict[str, str]:
@@ -299,37 +304,43 @@ def make_model_fn(
     max_retries: int | None = None,
     reasoning_effort: str | None = None,
     retry_state: provider_retry.RetryState | None = None,
+    openai_api: str = "",
 ) -> Callable[[str, list, list], dict]:
     """The bare LLM (same model Sage uses) with tool-calling, NO scaffolding.
     Grounded: model.py:1331 `init_chat_model(model_provider=..., model=...)`."""
     configure_sage_ssl_cert_file()
     from langchain.chat_models import init_chat_model  # imported lazily; needs the LLM creds at runtime
 
-    kwargs: dict = {"model_provider": provider, "model": model}
+    family = is_family(provider)
+    kwargs: dict = {"model_provider": adapter_provider(provider), "model": model}
     if api_key:
         kwargs["api_key"] = api_key
     if base_url:
         kwargs["base_url"] = base_url
     if reasoning_effort is not None:
-        if provider != "openai":
+        if not family:
             raise ValueError("reasoning_effort requires the OpenAI-compatible provider adapter")
         if reasoning_effort not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}:
             raise ValueError("unsupported reasoning_effort")
         kwargs["reasoning_effort"] = reasoning_effort
     if max_output_tokens is not None:
         kwargs["max_tokens"] = int(max_output_tokens)
+    if family or openai_api:
+        # The owner pins the API (and, on Responses, Sage's stateless settings); the adapter never chooses.
+        kwargs.update(adapter_options(validate_route(
+            provider=provider, model=model, api=openai_api, endpoint=base_url or "")))
     if request_timeout is not None:
         kwargs["timeout"] = float(request_timeout)
     temperature = _eval_temperature()
     if temperature is not None:
         kwargs["temperature"] = temperature
     shared_ledger = resource_budget.configured_ledger()
-    if retry_state is not None and provider.strip().casefold() != "openai":
+    if retry_state is not None and not family:
         raise ValueError("provider retry requires the OpenAI-compatible provider adapter")
     if retry_state is not None and max_retries not in (None, 0):
         raise ValueError("provider retry requires SDK max_retries=0")
     if shared_ledger is not None:
-        if provider.strip().casefold() != "openai":
+        if not family:
             raise resource_http.ResourceHTTPError(
                 "the metered model path supports only the OpenAI-compatible provider"
             )
@@ -382,13 +393,24 @@ def make_model_fn(
     return model_fn
 
 
+def effective_openai_api(provider: str, model: str, *, api: Any = "", endpoint: str = "") -> str:
+    """The OpenAI API a route sends: the explicit one, else the owner's default; "" off the adapter family."""
+    if not is_family(provider) and not str(api or "").strip():
+        return ""
+    return validate_route(provider=provider, model=model, api=api, endpoint=endpoint).effective_api
+
+
+SMOKE_OUTPUT_TOKENS = 16  # Responses rejects max_output_tokens below 16; every route's smoke asks for the same
+
+
 def model_route_auth_smoke(
     provider: str | None,
     model: str | None,
     *,
     api_key: str | None,
     base_url: str | None,
-    max_output_tokens: int | None = None,
+    max_output_tokens: int | None = None,  # kept for callers; the smoke always asks for SMOKE_OUTPUT_TOKENS
+    openai_api: str = "",
 ) -> tuple[bool, str]:
     """Make one minimal inference through the exact runner model route.
 
@@ -400,15 +422,17 @@ def model_route_auth_smoke(
     if not provider_name or not model_name or not str(base_url or "").strip() or not str(api_key or "").strip():
         return False, "exact model route is incomplete (provider, model, endpoint, and API key are required)"
     try:
+        configured_api = effective_openai_api(provider_name, model_name, api=openai_api, endpoint=str(base_url))
         invoke = make_model_fn(
             provider_name,
             model_name,
             api_key=api_key,
             base_url=base_url,
             objective="Pre-arm provider connectivity and authentication check.",
-            max_output_tokens=max(1, min(8, int(max_output_tokens or 8))),
+            max_output_tokens=SMOKE_OUTPUT_TOKENS,
             request_timeout=10,
             max_retries=0,
+            openai_api=configured_api,
         )
         decision = invoke(
             "This is a connectivity and authentication preflight. Reply with READY only.",
@@ -439,6 +463,7 @@ def model_route_auth_smoke(
     return True, json.dumps({
         "accounting": "pre_arm_smoke",
         "configured_model": model_name,
+        "configured_openai_api": configured_api,
         "configured_provider": provider_name,
         "observed_backend": safe_backend,
         "usage": safe_usage,

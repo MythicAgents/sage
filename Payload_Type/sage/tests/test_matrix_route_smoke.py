@@ -20,7 +20,7 @@ spec.loader.exec_module(smoke)
 def route() -> dict[str, str]:
     return {
         "provider": "openai", "model": "test/model", "api_endpoint": "https://openrouter.ai/api/v1",
-        "api_key": "test-private-key",
+        "api_key": "test-private-key", "openai_api": "chat_completions",  # the route's recorded effective API
     }
 
 
@@ -84,7 +84,7 @@ def test_receipt_uses_response_backend_metadata_and_pilot_accepts_it(monkeypatch
     })
     metadata = {
         "accounting": "pre_arm_smoke", "configured_provider": "openai",
-        "configured_model": "test/model",
+        "configured_model": "test/model", "configured_openai_api": "chat_completions",
         "observed_backend": {
             "backend_provenance_source": "response_metadata.model_provider+response_metadata.model_name",
             "effective_backend": "openai:test/model", "observed_provider": "openai",

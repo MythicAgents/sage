@@ -27,6 +27,7 @@ if str(SCRIPTS) not in sys.path:
 import orchestrate
 import run_trust_walker_pilot as pilot
 from ai.hillclimb import live_seams
+from ai.openai_api import adapter_provider, is_family
 from ssl_bootstrap import configure_sage_ssl_cert_file
 
 DEFAULT_CONTRACT = pilot.DEFAULT_MATRIX_CONTRACT
@@ -34,7 +35,7 @@ PRIVATE_ROOT = ROOT / ".sage_history"
 RECEIPT_NAME = "route-smoke.json"
 PROBE_NAME = "matrix-runtime-route-probe.json"
 REQUEST_TIMEOUT_SECONDS = 10
-MAX_OUTPUT_TOKENS = 8
+MAX_OUTPUT_TOKENS = live_seams.SMOKE_OUTPUT_TOKENS
 
 
 class RouteSmokeError(RuntimeError):
@@ -45,7 +46,7 @@ def configured_route(contract_file: Path, route_id: str) -> tuple[Any, dict[str,
     selected = pilot.load_matrix_contract(contract_file).route_for(route_id)
     # Uses exactly the pilot's dotenv precedence and route equality guard.
     route = pilot._route(orchestrate, selected)
-    if route["provider"] != "openai":
+    if not is_family(route["provider"]):
         raise RouteSmokeError("route probe currently supports the OpenAI-compatible adapter only")
     return selected, route
 
@@ -105,7 +106,7 @@ def run_smoke(route: Mapping[str, str]) -> dict[str, Any]:
     ok, value = live_seams.model_route_auth_smoke(
         route["provider"], route["model"],
         api_key=route["api_key"], base_url=route["api_endpoint"],
-        max_output_tokens=MAX_OUTPUT_TOKENS,
+        max_output_tokens=MAX_OUTPUT_TOKENS, openai_api=route["openai_api"],
     )
     if not ok:
         # The helper returns an allowlisted description today. Keep only a fixed
@@ -117,11 +118,12 @@ def run_smoke(route: Mapping[str, str]) -> dict[str, Any]:
         return {"ok": False, "error": "smoke_detail_malformed"}
     backend = detail.get("observed_backend") if isinstance(detail, dict) else None
     usage = detail.get("usage") if isinstance(detail, dict) else None
-    expected_backend = f"{route['provider']}:{route['model']}"
+    observed_provider = adapter_provider(route["provider"])  # LangChain reports the adapter for the family
     accepted = (
         isinstance(backend, dict)
-        and backend.get("effective_backend") == expected_backend
-        and backend.get("observed_provider") == route["provider"]
+        and detail.get("configured_openai_api") == route["openai_api"]
+        and backend.get("effective_backend") == f"{observed_provider}:{route['model']}"
+        and backend.get("observed_provider") == observed_provider
         and backend.get("observed_model") == route["model"]
         and isinstance(usage, dict)
         and type(usage.get("total_tokens")) is int
