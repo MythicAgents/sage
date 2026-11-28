@@ -170,9 +170,24 @@ def test_a_correct_offline_attempt_passes_every_rule(offline_run):
     assert result["verdict"] == "pass", json.dumps(result, indent=1, default=str)
     assert result["criteria"]["P3"]["steps"]["E1"]["paths"] == ["/v1/chat/completions"]
     assert result["criteria"]["P3"]["steps"]["E3"]["paths"] == ["/v1/responses"]
+    assert result["criteria"]["P3"]["steps"]["E3"]["sage_responses_settings"] == [True]
     assert result["criteria"]["P4"]["created"] == [True, False, False]
     assert result["observations"]["E3_response_status"] == ["completed"]
     assert not os.environ.get("SAGE_OBSERVATION_DIRECTORY") and not os.environ.get("provider")
+
+
+def _unpinned_e3(run, wire, _ledger):
+    """E3's request as LangChain alone sends gpt-5.6-sol: still /responses, without Sage's settings (synthetic)."""
+    import base64
+
+    e3 = run["steps"]["E3"]
+    for record in wire:
+        inner = record.get("record") or {}
+        if record.get("kind") == "model_request" and e3["started_ns"] <= int(inner.get("time_ns") or 0) <= e3["ended_ns"]:
+            body = json.loads(base64.b64decode(inner["payload"]["body_base64"]))
+            for name in ("store", "include", "access_programs"):
+                body.pop(name, None)
+            inner["payload"]["body_base64"] = base64.b64encode(json.dumps(body).encode()).decode()
 
 
 @pytest.mark.parametrize(("rule", "mutate"), [
@@ -185,6 +200,7 @@ def test_a_correct_offline_attempt_passes_every_rule(offline_run):
     ("P3", lambda run, wire, ledger: run["steps"]["E3"]["route_identity"].update(openai_api="chat_completions")),
     ("P3", lambda run, wire, ledger: run["steps"]["E1"].update(smoke_openai_api=None)),
     ("P3", lambda run, wire, ledger: run["steps"]["E3"].update(ended_ns=run["steps"]["E3"]["started_ns"])),
+    ("P3", _unpinned_e3),
     ("P4", lambda run, wire, ledger: run["steps"]["T"]["keys"][1].update(created=True)),
     ("P4", lambda run, wire, ledger: run["steps"]["T"]["rows"][0].update(operation_id=2)),
     ("P4", lambda run, wire, ledger: run["steps"]["T"]["rows"][0].update(scopes=["*"])),

@@ -190,14 +190,24 @@ def _smoke_receipt(directory: Path, *, label: str, model: str, api: str, endpoin
     return directory / "route-smoke.json"
 
 
-@pytest.mark.parametrize("label", ("litellm", "openai_compatible", "LiteLLM"))
-def test_cohort_prepare_accepts_a_family_route_with_retries(tmp_path, monkeypatch, label):
+# The operator's profile spelling goes through Sage's own loader (dotenv off), which normalizes it; the contract
+# names the normalized provider. A contract spelled ``LiteLLM`` is refused by the unchanged exact-match guard, as
+# ``OpenAI`` was before this change.
+@pytest.mark.parametrize(("label", "profile_label"), (("litellm", "litellm"), ("openai_compatible", "openai_compatible"),
+                                                      ("litellm", "LiteLLM")))
+def test_cohort_prepare_accepts_a_family_route_with_retries(tmp_path, monkeypatch, label, profile_label):
+    import dotenv_bootstrap
+
+    monkeypatch.setattr(dotenv_bootstrap, "load_sage_dotenv", lambda *_: [])
+    monkeypatch.delenv("SAGE_OPENAI_API", raising=False)
+    for key, value in {"provider": profile_label, "model": SONNET, "API_ENDPOINT": GATEWAY,
+                       "API_KEY": "private-test-key"}.items():
+        monkeypatch.setenv(key, value)
     loaded = cohort._pair_module()
     monkeypatch.setattr(cohort, "_pair_module", lambda: loaded)
     monkeypatch.setattr(cohort, "_private_work_dir", lambda path: path.resolve())
     monkeypatch.setattr(loaded, "_fixture_at", lambda *args: {"ready": True})
-    monkeypatch.setattr(loaded, "_orchestrate", lambda: SimpleNamespace(_load_sage_model_environment=lambda: {
-        "provider": label, "model": SONNET, "API_ENDPOINT": GATEWAY, "API_KEY": "private-test-key"}))
+    monkeypatch.setattr(loaded, "_orchestrate", lambda: smoke.orchestrate)
     catalog = tmp_path / "matrix.json"
     catalog.write_text(json.dumps({"schema": pair.MATRIX_SCHEMA, "routes": [{
         "route_id": "test-route", "provider": label, "model": SONNET, "api_endpoint": GATEWAY}]}))

@@ -234,7 +234,7 @@ def parse_model_decision(message: Any) -> dict:
         return {"final": content}
     # Responses (output_version="responses/v1") returns content blocks; the reply is their text.
     text = getattr(message, "text", None)
-    return {"final": text if isinstance(text, str) else str(content)}
+    return {"final": str(text) if isinstance(text, str) else str(content)}  # a plain str, not LangChain's accessor
 
 
 def _response_backend_record(message: Any) -> dict[str, str]:

@@ -40,7 +40,9 @@ Pass rules (frozen with the plan's live check; read once):
      overrun. E2 went through the retrying transport.
   P3 Each route's recorded OpenAI API is ``chat_completions`` for E1/E2 and ``responses`` for E3, in both the route
      identity and the smoke detail. Every captured request in a step ends ``/chat/completions`` (resp.
-     ``/responses``), and every response body's ``object`` is ``chat.completion`` (resp. ``response``).
+     ``/responses``), and every response body's ``object`` is ``chat.completion`` (resp. ``response``). Every E3
+     request carries Sage's Responses settings (``store`` false, the encrypted-reasoning include, access program
+     ``standard``): LangChain alone already sends ``gpt-5.6-sol`` to ``/responses``, so the path cannot show the pin.
   P4 T raises no refusal. Each returned key's Mythic row has the current operation, the logged-in operator and the
      three scopes. Exactly one key is created; the other two steps reuse its id.
   Observations, not pass criteria: tokens and latency per step, E3's response status (``incomplete`` allowed).
@@ -224,8 +226,16 @@ def step_exchanges(records: list[dict[str, Any]], steps: dict[str, dict[str, Any
         owner = next((name for name, step in steps.items()
                       if step.get("started_ns", 0) <= item["time_ns"] <= step.get("ended_ns", 0)), "?")
         out[owner].append({"path": urlsplit(item["url"]).path, "status": item["status"],
-                           "object": item["reply"].get("object"), "response_status": item["reply"].get("status")})
+                           "object": item["reply"].get("object"), "response_status": item["reply"].get("status"),
+                           "store": item["store"], "include": item["include"],
+                           "access_programs": item["access_programs"]})
     return out
+
+
+def sage_responses_settings(row: dict[str, Any]) -> bool:
+    """Sage's own Responses settings on a request; LangChain's model-name routing alone does not send them."""
+    return (row.get("store") is False and "reasoning.encrypted_content" in (row.get("include") or [])
+            and row.get("access_programs") == {"cyber": "standard"})
 
 
 def ledger_reservations(events: list[dict[str, Any]], window: list[int]) -> list[dict[str, Any]]:
@@ -273,11 +283,14 @@ def evaluate(run: dict[str, Any], wire: list[dict[str, Any]], ledger: list[dict[
             # E2 is a raw-arm request on E1's route, so its smoke detail is E1's.
             "smoke_openai_api": (steps.get("E1") or {}).get("smoke_openai_api") if name == "E2"
             else step.get("smoke_openai_api"),
-            "paths": [row["path"] for row in rows], "objects": [row["object"] for row in rows]}
+            "paths": [row["path"] for row in rows], "objects": [row["object"] for row in rows],
+            "sage_responses_settings": [sage_responses_settings(row) for row in rows]}
     criteria["P3"] = {"passed": bool(all(
         row["route_openai_api"] == STEP_API[name] and row["smoke_openai_api"] == STEP_API[name] and row["paths"]
         and all(path.endswith(API_PATH[STEP_API[name]]) for path in row["paths"])
         and all(obj == API_OBJECT[STEP_API[name]] for obj in row["objects"])
+        # The pinned Responses route carries Sage's settings; the model name alone would also reach /responses.
+        and (STEP_API[name] != "responses" or all(row["sage_responses_settings"]))
         for name, row in api_rows.items()) and not exchanges["?"]), "steps": api_rows,
         "unassigned_exchanges": len(exchanges["?"])}
 
