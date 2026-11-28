@@ -177,19 +177,23 @@ def _supervised(monkeypatch, tmp_path, *, mode: str = "supervised", decision: st
     return asyncio.run(_rescope_run(mt, split_issue, _bound_forge_script(), mode=mode, decision=decision))
 
 
-def test_supervised_accept_issues_nothing_and_reports_the_missing_input(monkeypatch, tmp_path):
+# Changed expectation (pre-card capability checks plan, required outcome):
+# supervised used to card this forge and refuse it after Accept. The executor's own pre-task check now runs before
+# the card, so no card is shown, nothing is issued, and the step outcome names the missing input.
+def test_supervised_refuses_before_the_card_and_reports_the_missing_input(monkeypatch, tmp_path):
     run = _supervised(monkeypatch, tmp_path)
 
-    assert run.cards and run.issued_before_decision == []
+    assert run.cards == [] and run.issued_before_decision == []
     assert run.issued == [], [issue["command_name"] for issue in run.issued]
-    emitted = json.dumps(run.emissions, default=str)
-    assert "kerberos_service_resource" in emitted and "none issued" in emitted
+    [outcome] = run.outcomes
+    assert outcome["status"] == "precondition_unsatisfiable", outcome
+    assert "kerberos_service_resource" in outcome["detail"] and "No task was issued" in outcome["detail"], outcome
 
 
-def test_supervised_reject_issues_nothing(monkeypatch, tmp_path):
+def test_supervised_reject_has_nothing_to_reject(monkeypatch, tmp_path):
     run = _supervised(monkeypatch, tmp_path, decision="reject")
 
-    assert run.cards and run.issued == []
+    assert run.cards == [] and run.issued == []
 
 
 def test_conversation_still_denies(monkeypatch, tmp_path):

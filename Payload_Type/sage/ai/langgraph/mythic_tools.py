@@ -11993,6 +11993,13 @@ class MythicTools:
         to any deferred context/import steps, and verify access before recording achievement. Prompt-built
         Kerberos forge commands are blocked by the engagement gate.
         """
+        return await self._build_capability_commands_json(action, inputs)
+
+    async def _build_capability_commands_json(self, action, inputs, *, read_only: bool = False) -> str:
+        """`build_capability_commands`' implementation. `read_only` builds from inputs that are already bound, without
+        binding them again (Mythic and BloodHound lookups) or registering the built commands as builder-emitted,
+        which the engagement gate reads before admitting a ticket command; the check before the approval card uses it.
+        """
         try:
             try:
                 from . import capabilities
@@ -12012,8 +12019,9 @@ class MythicTools:
                 }, sort_keys=True)
 
             action_obj, _ = self._ensure_capability_transaction_context(action_obj, input_values)
-            await self._augment_capability_runtime_inputs(action_obj, input_values)
-            await self._bind_capability_mythic_adapter(action_obj, input_values)
+            if not read_only:
+                await self._augment_capability_runtime_inputs(action_obj, input_values)
+                await self._bind_capability_mythic_adapter(action_obj, input_values)
             self._validate_capability_ticket_sid_sources(action_obj, input_values)
             input_errors = self._capability_input_errors(input_values)
             if input_errors:
@@ -12030,8 +12038,9 @@ class MythicTools:
             execution_plan = capabilities.build_capability_execution_plan(action_obj, input_values)
             adapter_config = input_values.get("mythic_adapter") if isinstance(input_values.get("mythic_adapter"), dict) else input_values
             command_plan = mythic_capability_adapter.build_mythic_capability_commands(execution_plan, adapter_config)
-            for command_obj in list(getattr(command_plan, "commands", []) or []):
-                self._register_capability_command_context(action_obj, input_values, command_obj)
+            if not read_only:
+                for command_obj in list(getattr(command_plan, "commands", []) or []):
+                    self._register_capability_command_context(action_obj, input_values, command_obj)
             return json.dumps(
                 self._capability_command_plan_payload(action_obj, execution_plan, command_plan),
                 sort_keys=True,
@@ -12418,101 +12427,16 @@ class MythicTools:
             await self._bind_capability_mythic_adapter(action_obj, input_values)
             await self._ensure_capability_executor_proof_target(action_obj, input_values)
             callback_id = self._capability_callback_id(action_obj, input_values)
-            if not callback_id:
-                return self._capability_executor_failure_json({
-                    "ok": False,
-                    "verdict": "failed",
-                    "missing": ["callback_id"],
-                    "reason": "execute_capability needs a target callback id",
-                    "action": asdict(action_obj) if is_dataclass(action_obj) else {},
-                    "issued": [],
-                }, action_obj, input_values, None)
-
-            if self._unresolved_krbtgt_reference(action_obj, input_values):
-                # Stop before the context checks below issue anything: the referenced key is gone.
-                return self._capability_executor_failure_json({
-                    "ok": False,
-                    "verdict": "failed",
-                    "capability": self._capability_text(getattr(action_obj, "name", "")),
-                    "reason": self._krbtgt_missing_proof_reason(action_obj, input_values, ["key"]),
-                    "missing": ["key"],
-                    "action": asdict(action_obj) if is_dataclass(action_obj) else {},
-                    "issued": [],
-                    "recorded_effects": [],
-                }, action_obj, input_values, callback_id)
-
-            host_scope_failure = self._capability_host_scoped_precondition_failure(
-                action_obj,
-                input_values,
-                before_effects,
+            refusal = await self._capability_pretask_refusal(
+                action_obj, input_values, callback_id, before_effects, capabilities,
             )
-            if host_scope_failure:
-                return self._capability_executor_failure_json({
-                    "ok": False,
-                    "verdict": "failed",
-                    "capability": self._capability_text(getattr(action_obj, "name", "")),
-                    "reason": host_scope_failure["reason"],
-                    "missing": host_scope_failure["missing"],
-                    "action": asdict(action_obj) if is_dataclass(action_obj) else {},
-                    "issued": [],
-                    "recorded_effects": [],
-                }, action_obj, input_values, callback_id)
-
-            artifact_scope_failure = self._capability_artifact_scoped_precondition_failure(
-                action_obj,
-                input_values,
-                before_effects,
-            )
-            if artifact_scope_failure:
-                return self._capability_executor_failure_json({
-                    "ok": False,
-                    "verdict": "failed",
-                    "capability": self._capability_text(getattr(action_obj, "name", "")),
-                    "reason": artifact_scope_failure["reason"],
-                    "missing": artifact_scope_failure["missing"],
-                    "suggested_capability": artifact_scope_failure.get("suggested_capability"),
-                    "action": asdict(action_obj) if is_dataclass(action_obj) else {},
-                    "issued": [],
-                    "recorded_effects": [],
-                }, action_obj, input_values, callback_id)
-
-            dcsync_context_failure = self._capability_dcsync_context_precondition_failure(
-                action_obj,
-                input_values,
-                callback_id,
-                capabilities,
-            )
-            if dcsync_context_failure:
-                return self._capability_executor_failure_json({
-                    "ok": False,
-                    "verdict": "failed",
-                    "capability": self._capability_text(getattr(action_obj, "name", "")),
-                    "reason": dcsync_context_failure["reason"],
-                    "missing": dcsync_context_failure["missing"],
-                    "suggested_capability": dcsync_context_failure["suggested_capability"],
-                    "context_actions": dcsync_context_failure["context_actions"],
-                    "action": asdict(action_obj) if is_dataclass(action_obj) else {},
-                    "issued": [],
-                    "recorded_effects": [],
-                }, action_obj, input_values, callback_id)
-
-            injected_blocker = self._capability_executor_injected_blocker(
-                action_obj,
-                input_values,
-                callback_id,
-                capabilities,
-            )
-            if injected_blocker is not None:
-                return injected_blocker
-
-            unbuildable = await self._capability_unbuildable_plan_failure(
-                action_obj,
-                input_values,
-                callback_id,
-                capabilities,
-            )
-            if unbuildable is not None:
-                return unbuildable
+            if refusal is not None:
+                if "result" in refusal:
+                    return refusal["result"]
+                return self._capability_executor_failure_json(
+                    refusal["payload"], action_obj, input_values, refusal["callback_id"],
+                    **refusal.get("failure_kwargs", {}),
+                )
 
             timeout = self._capability_executor_timeout(input_values)
             all_issued: list[dict] = []
@@ -13645,9 +13569,10 @@ class MythicTools:
             out[key] = value
         return out
 
-    async def _capability_build_command_payload(self, action, inputs: dict) -> dict:
+    async def _capability_build_command_payload(self, action, inputs: dict, *, read_only: bool = False) -> dict:
         try:
-            raw = await self.build_capability_commands(action, inputs)
+            raw = await (self._build_capability_commands_json(action, inputs, read_only=True) if read_only
+                         else self.build_capability_commands(action, inputs))
             parsed = json.loads(raw)
             return parsed if isinstance(parsed, dict) else {
                 "ok": False,
@@ -13663,7 +13588,9 @@ class MythicTools:
                 "commands": [],
             }
 
-    def _capability_current_context_preflight_payload(self, action, inputs: dict, capabilities_mod) -> dict:
+    def _capability_current_context_preflight_payload(
+        self, action, inputs: dict, capabilities_mod, *, register: bool = True,
+    ) -> dict:
         try:
             try:
                 from . import mythic_capability_adapter
@@ -13749,8 +13676,9 @@ class MythicTools:
             )
             adapter_config = inputs.get("mythic_adapter") if isinstance(inputs.get("mythic_adapter"), dict) else inputs
             command_plan = mythic_capability_adapter.build_mythic_capability_commands(execution_plan, adapter_config)
-            for command_obj in list(getattr(command_plan, "commands", []) or []):
-                self._register_capability_command_context(action, inputs, command_obj)
+            if register:
+                for command_obj in list(getattr(command_plan, "commands", []) or []):
+                    self._register_capability_command_context(action, inputs, command_obj)
             return self._capability_command_plan_payload(action, execution_plan, command_plan)
         except Exception as exc:
             return {
@@ -16305,17 +16233,119 @@ class MythicTools:
             or "krb-error (62)" in low
         )
 
-    async def _capability_unbuildable_plan_failure(self, action, inputs: dict, callback_id, capabilities_mod):
+    async def _capability_pretask_refusal(
+        self, action, inputs: dict, callback_id, achieved_effects: set[str], capabilities_mod, *,
+        before_card: bool = False,
+    ) -> dict | None:
+        """The executor's refusals before any task, in its order; the first one, or None.
+
+        The executor runs this in every lane (after approval in supervised) and wraps a refusal in its failure result.
+        Grounding runs it before a supervised approval card on a copy of the grounded inputs (`before_card=True`), so
+        the operator is never asked to approve a call this would refuse. Every check here then only reads: the plan
+        build neither re-binds inputs nor registers its commands as builder-emitted, and the eval-injected blocker,
+        which records a failed effect, runs only in the executor. A refusal is {"payload", "callback_id", "failure_kwargs"} for the executor's
+        `_capability_executor_failure_json`, or {"result": <finished result>} for the injected blocker.
+        """
+        action_data = asdict(action) if is_dataclass(action) else {}
+        capability = self._capability_text(getattr(action, "name", ""))
+        if not callback_id:
+            return {"callback_id": None, "payload": {
+                "ok": False, "verdict": "failed", "missing": ["callback_id"],
+                "reason": "execute_capability needs a target callback id", "action": action_data, "issued": [],
+            }}
+
+        def refused(payload: dict, **failure_kwargs) -> dict:
+            return {"callback_id": callback_id, "failure_kwargs": failure_kwargs, "payload": {
+                "ok": False, "verdict": "failed", "capability": capability, **payload, "action": action_data,
+                "issued": [], "recorded_effects": [],
+            }}
+
+        if self._unresolved_krbtgt_reference(action, inputs):
+            # Stop before the context checks below issue anything: the referenced key is gone.
+            return refused({"reason": self._krbtgt_missing_proof_reason(action, inputs, ["key"]), "missing": ["key"]})
+        host_scope = self._capability_host_scoped_precondition_failure(action, inputs, achieved_effects)
+        if host_scope:
+            return refused({"reason": host_scope["reason"], "missing": host_scope["missing"]})
+        artifact_scope = self._capability_artifact_scoped_precondition_failure(action, inputs, achieved_effects)
+        if artifact_scope:
+            return refused({"reason": artifact_scope["reason"], "missing": artifact_scope["missing"],
+                            "suggested_capability": artifact_scope.get("suggested_capability")})
+        dcsync_context = self._capability_dcsync_context_precondition_failure(
+            action, inputs, callback_id, capabilities_mod,
+        )
+        if dcsync_context:
+            return refused({"reason": dcsync_context["reason"], "missing": dcsync_context["missing"],
+                            "suggested_capability": dcsync_context["suggested_capability"],
+                            "context_actions": dcsync_context["context_actions"]})
+        if not before_card:
+            injected_blocker = self._capability_executor_injected_blocker(action, inputs, callback_id, capabilities_mod)
+            if injected_blocker is not None:
+                return {"result": injected_blocker}
+        unbuildable = await self._capability_unbuildable_plan_failure(
+            action, inputs, callback_id, capabilities_mod, read_only=before_card,
+        )
+        if unbuildable is not None:
+            return {"callback_id": callback_id, "payload": unbuildable["payload"],
+                    "failure_kwargs": {"issued": [], "build_payload": unbuildable["build_payload"]}}
+        return None
+
+    async def _capability_precard_refusal(self, action, plan_inputs: dict, capabilities_mod) -> dict | None:
+        """The executor's pre-task refusal for a supervised call, checked before its approval card; None to card it.
+
+        Runs on copies of the action and of the inputs grounding planned from, so nothing it binds reaches the card.
+        A call whose effect the ledger already holds is carded as before (the executor reports it achieved). The
+        reviewed-material check depends on the approval itself and stays after it.
+        """
+        action = copy.deepcopy(action)
+        inputs = copy.deepcopy(plan_inputs)
+        achieved = self._capability_achieved_effects()
+        force_current_refresh = any(self._capability_input_bool(inputs, key) for key in (
+            "refresh_current_context", "force_revalidate", "force_refresh"))
+        if not force_current_refresh and self._capability_action_effects_achieved(action, achieved_effects=achieved):
+            return None
+        await self._bind_capability_mythic_adapter(action, inputs)
+        await self._ensure_capability_executor_proof_target(action, inputs)
+        callback_id = self._capability_callback_id(action, inputs)
+        refusal = await self._capability_pretask_refusal(
+            action, inputs, callback_id, achieved, capabilities_mod, before_card=True,
+        )
+        return None if refusal is None else refusal["payload"]
+
+    def _capability_precard_note(self, action, payload: dict) -> str:
+        """The plain-words note that replaces a call the pre-task checks refused: the executor's own reason, then
+        what it names as missing or as the step to run first, and that nothing was issued."""
+        capability = self._capability_text(getattr(action, "name", "")) or "capability"
+        reason = self._capability_text(payload.get("reason")).strip()
+        if reason and not reason.endswith((".", "!", "?")):
+            reason += "."
+        parts = [reason if reason.startswith(f"`{capability}`") else f"`{capability}` was not offered for approval: "
+                 f"Sage's pre-task check refused it — {reason}"]
+        missing = [self._capability_text(item) for item in payload.get("missing") or [] if self._capability_text(item)]
+        if missing and not all(f"`{item}`" in reason or item in reason for item in missing):
+            parts.append(f"Missing: {', '.join(missing)}.")
+        suggested = self._capability_text(payload.get("suggested_capability"))
+        if suggested and suggested not in reason:
+            parts.append(f"Run `{suggested}` first.")
+        if not re.search(r"\b(?:nothing|no task|no forge) was issued\b", reason, re.IGNORECASE):
+            parts.append("Nothing was issued.")
+        return " ".join(part.rstrip() for part in parts)
+
+    async def _capability_unbuildable_plan_failure(
+        self, action, inputs: dict, callback_id, capabilities_mod, *, read_only: bool = False,
+    ) -> dict | None:
         """Refuse, before any task, a plan whose commands still need an input that no step supplies.
 
         Builds the plan from a copy of the resolved inputs and checks the commands the issue loop would reach:
         leading current-context probes belong to the preflight, and the scan stops at the first step that can reach
         `achieved`. A preflight whose own service proof resolves can achieve first, so it is not refused here. A
         materializing capability or a failed build returns None; the existing path handles both unchanged.
+        `read_only` builds from the inputs as bound, without re-binding them or registering the built commands (the
+        engagement gate admits a registered ticket command), for the check before the approval card. A refusal is
+        {"payload", "build_payload"}.
         """
         if self._capability_needs_runtime_materialization(action, inputs):
             return None
-        payload = await self._capability_build_command_payload(action, copy.deepcopy(inputs))
+        payload = await self._capability_build_command_payload(action, copy.deepcopy(inputs), read_only=read_only)
         if not payload.get("ok"):
             return None
         missing: set[str] = set()
@@ -16332,7 +16362,7 @@ class MythicTools:
         capability = self._capability_text(getattr(action, "name", "")).casefold()
         if capability in {"forge-golden-ticket", "ensure-kerberos-context", "ensure-account-kerberos-context"}:
             preflight = self._capability_current_context_preflight_payload(
-                action, copy.deepcopy(inputs), capabilities_mod,
+                action, copy.deepcopy(inputs), capabilities_mod, register=not read_only,
             )
             if any(
                 self._capability_executor_is_current_context_service_proof(command_obj)
@@ -16355,7 +16385,7 @@ class MythicTools:
                 )
             else:
                 parts.append(f"`{name}`: no input or earlier step supplies it")
-        return self._capability_executor_failure_json({
+        return {"build_payload": payload, "payload": {
             "ok": False,
             "verdict": "failed",
             "capability": self._capability_text(getattr(action, "name", "")),
@@ -16366,7 +16396,7 @@ class MythicTools:
             "issued": [],
             "recorded_effects": [],
             "stopped_after": "unresolved_inputs",
-        }, action, inputs, callback_id, issued=[], build_payload=payload)
+        }}
 
     def _capability_executor_unresolved_placeholders(self, command_obj: dict) -> set[str]:
         placeholders = self._capability_executor_placeholders(command_obj.get("parameters"))

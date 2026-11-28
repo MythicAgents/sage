@@ -3477,9 +3477,10 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
         - Grounding: the executor already fills a capability's known context (foothold identity, graph-derived
           GPO/DC) from state. Running that same binding here, and writing it back into the call, means the
           approval card and the executor plan from the same inputs — the model need not restate context Sage holds.
-        - Recoverable refusal: when the plan genuinely cannot be built (a required input Sage does not hold), the
-          call is dropped and a plain-words note naming the missing input replaces it, so the worker re-proposes
-          or picks another step within its bounds. Previously the unplannable call reached the HITL gate, which
+        - Recoverable refusal: when the plan genuinely cannot be built (a required input Sage does not hold), or the
+          executor's own pre-task checks would refuse it after Accept (`_capability_precard_refusal`, read-only, on a
+          copy), the call is dropped and a plain-words note naming the missing input replaces it, so the worker
+          re-proposes or picks another step within its bounds. Previously the unplannable call reached the HITL gate, which
           ended the whole request with a one-word refusal. The planner never fabricates a value, so an ungroundable
           input becomes a recoverable ask, not an invented command. Fail-open: any error leaves the call untouched.
         """
@@ -3542,7 +3543,23 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
                 args["inputs"] = inputs
                 call["args"] = args
                 plan = capabilities_mod.build_capability_execution_plan(action_obj, plan_inputs)
-                if getattr(plan, "ok", False) and not stale_reference:
+                record = self._record(request)
+                if getattr(plan, "ok", False):
+                    # The executor's own pre-task refusals, run on a copy before the card: a call they refuse is
+                    # removed with their reason instead of costing an approval and refusing after Accept. They include
+                    # the unresolved krbtgt reference, so a stale reference on a buildable plan is refused here.
+                    try:
+                        refusal = await client._capability_precard_refusal(action_obj, plan_inputs, capabilities_mod)
+                    except Exception as exc:
+                        # Fail-open: the card decides, and the executor still refuses after approval.
+                        logger.debug(f"pre-card capability check skipped (fail-open): {exc}")
+                        refusal = None
+                    if refusal is None:
+                        continue
+                    note = client._capability_precard_note(action_obj, refusal)
+                    if record is not None and record.status is None:
+                        record.end(_step_bounds.StepStatus.PRECONDITION_UNSATISFIABLE, "precondition", note)
+                    _remove_tool_calls(message, {str(call.get("id") or "")}, f"[step-boundary] {note}")
                     continue
                 plan_missing = [str(item) for item in getattr(plan, "missing", []) or []]
                 if stale_reference and "key" not in plan_missing:
@@ -3555,7 +3572,6 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
                 note = (missing_proof(action_obj, inputs, plan_missing) if callable(missing_proof)
                         else "") or (f"`{capability}` could not be planned yet — {detail}. Supply that input, or "
                                      f"send a different step. Nothing was issued.")
-                record = self._record(request)
                 if record is not None and record.status is None:
                     record.end(_step_bounds.StepStatus.PRECONDITION_UNSATISFIABLE, "precondition", note)
                 _remove_tool_calls(message, {str(call.get("id") or "")}, f"[step-boundary] {note}")

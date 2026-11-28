@@ -147,8 +147,17 @@ NEAR = {
 }
 
 
+def _any_outcome_text(run) -> str:
+    """The `[step outcome]` the Supervisor read, wherever in the request it read it."""
+    return next(text for messages in run.fake.inputs for m in messages
+                for text in (binding._record_body(str(m.content)),) if text.startswith("[step outcome]"))
+
+
+# Changed expectation (pre-card capability checks plan, required outcome):
+# a forge whose service proof has no target used to reach its card and be refused after Accept; the executor's own
+# pre-task check now removes it before the card, with the same reason and no task.
 @pytest.mark.parametrize("shape", ["none", *NEAR])
-def test_a_missing_or_unusable_host_leaves_todays_card_and_refusal(monkeypatch, tmp_path, shape):
+def test_a_missing_or_unusable_host_leaves_the_forge_refused_before_its_card(monkeypatch, tmp_path, shape):
     said, sent, reason = NEAR.get(shape, ("", "", ""))
     brief = {"targets": _RECORDED["run2-758"]["targets"]} if shape.startswith("unnamed") else {
         # Only the Supervisor's own instruction names the host; the operator's input does not.
@@ -157,13 +166,10 @@ def test_a_missing_or_unusable_host_leaves_todays_card_and_refusal(monkeypatch, 
     run = _forge(monkeypatch, tmp_path, said, **brief, **({"proof_host": sent} if sent else {}))
 
     assert [phase for phase, _ in run.briefs] == ["accepted"], run.briefs
-    [card] = run.cards
-    assert not {"proof_host", "proof_resource_source"} & set(card["data"]["arguments"]["inputs"])
+    assert run.cards == [] and run.issued == []              # refused before the card: the proof has no target
     assert "proof_host" not in _stored(run)
-    assert run.issued == []                                   # today's refusal: the service proof has no target
-    emitted = json.dumps(run.emissions, default=str)
-    assert "kerberos_service_resource" in emitted
-    outcome = _outcome_text(run)
+    outcome = _any_outcome_text(run)
+    assert "kerberos_service_resource" in outcome and "was not offered for approval" in outcome, outcome
     if sent:
         assert f"Sage dropped the proof host `{sent}`" in outcome and reason in outcome, outcome
         dropped = json.loads(_brief_event(run)["proof_host_dropped"])
@@ -179,9 +185,10 @@ def test_a_child_domain_host_never_reaches_a_parent_kerberos_context(monkeypatch
     run = asyncio.run(_run(_no_dc(mt), split, [_select(ENSURE, "domain=lab.local", targets=["lab.local"],
                                                        proof_host="dc02.child.lab.local")]))
 
-    [card] = run.cards
-    assert "proof_host" not in card["data"]["arguments"]["inputs"] and run.issued == []
-    assert "not a host in lab.local" in _outcome_text(run)
+    # Changed expectation (same plan): without a lab.local proof target the context is refused before its card.
+    assert run.cards == [] and run.issued == []
+    outcome = _any_outcome_text(run)
+    assert "not a host in lab.local" in outcome and "kerberos_service_resource" in outcome, outcome
 
 
 # --- (d) a host on a procedure that takes none changes nothing (run5-1186 shape) ----------------------------------

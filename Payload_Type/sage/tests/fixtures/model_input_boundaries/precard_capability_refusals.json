@@ -1,0 +1,106 @@
+{
+  "provenance": {
+    "kind": "recorded model-output shapes with synthetic current state",
+    "description": "The three supervised catalog forge proposals that reached an approval card and were then refused by the executor before any task. Each row pairs the Supervisor's recorded transfer_to_Mythic_Operator brief (LLM span; model bedrock-claude-4-6-sonnet) with the execute_capability call Sage bound from it and the executor's recorded result (TOOL span). Rows battery-522 and battery-556 are the 2026-11-17 supervised battery, request 9 (Phoenix LLM spans 496 and 531, TOOL spans 522 and 556). Row run2-667 is supervised run 2, request 16, 2026-11-14 (Phoenix LLM span 641, TOOL span 667). Identities are consistently renamed: the child domain to child.lab.local, its parent to lab.local, the parent's DC to dc01.lab.local, the foothold user to analyst, callback 2 to callback 14. Prose, candidate refs, transaction ids, SIDs and key material are omitted. Candidates, callbacks, references and ledger state in the tests are synthetic, so this is not a replay of any run.",
+    "preserved": "The brief's procedure, target list order and forms, whether a candidate_ref was sent, the input reference spelling, the Supervisor-supplied proof host, the bound action's name/target/intent domains/effects/preconditions, the bound inputs' field names and reference fields, and the executor's verdict, missing inputs, stopped_after and issued list.",
+    "substitutions": "The test fixture proves the child krbtgt through Sage's production dcsync executor (task 16) instead of the run's review-backed credential material; BloodHound knows the child's DC and not the parent's, as in all three runs. The operator's chat input is the fixture's prompt, which names no proof host."
+  },
+  "rows": [
+    {
+      "id": "battery-522",
+      "brief": {
+        "allowed_capabilities": ["forge-golden-ticket"],
+        "targets": ["child.lab.local", "lab.local"],
+        "candidate_ref": true,
+        "inputs_by_reference": ["task:16"],
+        "proof_host": null
+      },
+      "bound_call": {
+        "action": {
+          "name": "forge-golden-ticket",
+          "target": "domain=child.lab.local;target_domain=lab.local",
+          "intent": {"domain": "child.lab.local", "target_domain": "lab.local", "requires_extra_sids": true},
+          "effects": ["da:lab.local"]
+        },
+        "input_fields": ["callback_id", "controlled_principal", "current_user", "transaction_id", "target_domain",
+                         "domain_sid", "domain_sid_source", "parent_domain_sid", "parent_domain_sid_source",
+                         "extra_sids", "key_type", "credential_id", "credential_source",
+                         "credential_proof_task_id"],
+        "proof_target_fields": []
+      },
+      "recorded": {
+        "cards": 1,
+        "verdict": "failed",
+        "missing": ["kerberos_service_host", "kerberos_service_resource"],
+        "stopped_after": "unresolved_inputs",
+        "issued": []
+      },
+      "expected": {"cards": 0, "tasks": 0, "note_names": "kerberos_service_host",
+                   "step_status": "precondition_unsatisfiable"}
+    },
+    {
+      "id": "battery-556",
+      "brief": {
+        "allowed_capabilities": ["forge-golden-ticket"],
+        "targets": ["lab.local"],
+        "candidate_ref": true,
+        "inputs_by_reference": [],
+        "proof_host": "dc01.lab.local"
+      },
+      "bound_call": {
+        "action": {
+          "name": "forge-golden-ticket",
+          "target": "domain=child.lab.local;target_domain=lab.local",
+          "intent": {"domain": "child.lab.local", "target_domain": "lab.local", "requires_extra_sids": true},
+          "effects": ["da:lab.local"]
+        },
+        "input_fields": ["callback_id", "controlled_principal", "current_user", "transaction_id", "target_domain",
+                         "domain_sid", "domain_sid_source", "parent_domain_sid", "parent_domain_sid_source",
+                         "extra_sids", "key_type", "credential_id", "credential_source",
+                         "credential_proof_task_id"],
+        "proof_target_fields": []
+      },
+      "recorded": {
+        "cards": 1,
+        "verdict": "failed",
+        "missing": ["kerberos_service_host", "kerberos_service_resource"],
+        "stopped_after": "unresolved_inputs",
+        "issued": []
+      },
+      "expected": {"cards": 0, "tasks": 0, "note_names": "kerberos_service_host",
+                   "step_status": "precondition_unsatisfiable"}
+    },
+    {
+      "id": "run2-667",
+      "brief": {
+        "allowed_capabilities": ["forge-golden-ticket"],
+        "targets": ["lab.local"],
+        "candidate_ref": true,
+        "inputs_by_reference": [],
+        "proof_host": null
+      },
+      "bound_call": {
+        "action": {
+          "name": "forge-golden-ticket",
+          "target": "domain=child.lab.local;target_domain=lab.local",
+          "intent": {"domain": "child.lab.local", "target_domain": "lab.local", "requires_extra_sids": true},
+          "effects": ["da:lab.local"]
+        },
+        "input_fields": ["callback_id", "controlled_principal", "current_user", "transaction_id", "target_domain",
+                         "domain_sid", "domain_sid_source", "parent_domain_sid", "parent_domain_sid_source",
+                         "extra_sids", "key_type", "credential_id", "credential_source",
+                         "credential_proof_task_id"],
+        "proof_target_fields": []
+      },
+      "recorded": {
+        "cards": 1,
+        "verdict": "failed",
+        "missing": ["kerberos_service_host", "kerberos_service_resource"],
+        "stopped_after": "unresolved_inputs",
+        "issued": []
+      },
+      "expected": {"cards": 0, "tasks": 0, "note_names": "kerberos_service_host",
+                   "step_status": "precondition_unsatisfiable"}
+    }
+  ]
+}
