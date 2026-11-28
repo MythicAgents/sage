@@ -16345,7 +16345,9 @@ class MythicTools:
         """
         if self._capability_needs_runtime_materialization(action, inputs):
             return None
-        payload = await self._capability_build_command_payload(action, copy.deepcopy(inputs), read_only=read_only)
+        # The executor's call is unchanged; only the check before the card asks for the read-only build.
+        payload = await (self._capability_build_command_payload(action, copy.deepcopy(inputs), read_only=True)
+                         if read_only else self._capability_build_command_payload(action, copy.deepcopy(inputs)))
         if not payload.get("ok"):
             return None
         missing: set[str] = set()
@@ -16361,8 +16363,11 @@ class MythicTools:
             return None
         capability = self._capability_text(getattr(action, "name", "")).casefold()
         if capability in {"forge-golden-ticket", "ensure-kerberos-context", "ensure-account-kerberos-context"}:
-            preflight = self._capability_current_context_preflight_payload(
-                action, copy.deepcopy(inputs), capabilities_mod, register=not read_only,
+            preflight = (
+                self._capability_current_context_preflight_payload(
+                    action, copy.deepcopy(inputs), capabilities_mod, register=False)
+                if read_only else
+                self._capability_current_context_preflight_payload(action, copy.deepcopy(inputs), capabilities_mod)
             )
             if any(
                 self._capability_executor_is_current_context_service_proof(command_obj)

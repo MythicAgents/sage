@@ -351,3 +351,76 @@ def test_a_reference_withdrawn_after_the_card_is_refused_after_accept(monkeypatc
     assert run.issued == [], run.issued
     emitted = json.dumps(run.emissions, default=str)
     assert "no longer resolves" in emitted or "has no proved" in emitted, emitted[-2000:]
+
+
+# --- the live check's pass rule, read over this replay's own emissions --------------------------------------------------
+#
+# Rows are the native chat emissions Sage sent for the replay (content as the row's message, metadata as is), standing
+# in for Mythic's stored rows; spans are the model inputs as Phoenix records them. Both are shapes Sage produced here,
+# not a live run's records.
+
+def _check():
+    import importlib.util
+    import sys
+
+    path = Path(__file__).resolve().parents[3] / "skills/sage-focused-capability-tests/scripts/check_precard_capability_refusals.py"
+    spec = importlib.util.spec_from_file_location("check_precard_capability_refusals", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _records(run) -> tuple[list[dict], list[dict]]:
+    rows = [{"id": index + 1, "author_type": "assistant", "message": str(emission.get("content") or ""),
+             "metadata": emission.get("metadata") or {}, "deleted": False,
+             "created_at": f"2026-11-28T12:00:{index:02d}+00:00", "updated_at": f"2026-11-28T12:00:{index:02d}+00:00"}
+            for index, emission in enumerate(run.emissions)]
+    spans = [{"id": index + 1, "kind": "LLM", "name": "ChatOpenAI", "model": "offline", "tokens": 0,
+              "agent": "Supervisor" if any("[step outcome]" in str(m.content) for m in messages) else "Mythic_Operator",
+              "texts": [str(m.content) for m in messages]}
+             for index, messages in enumerate(run.fake.inputs)]
+    return [{"id": 1, "channel_id": 1, "status": "complete", "rows": rows}], spans
+
+
+def _refusal_span(span_id: int) -> dict:
+    recorded = ROWS["battery-522"]["recorded"]
+    return {"id": span_id, "kind": "TOOL", "name": "execute_capability", "agent": "Mythic_Operator",
+            "result": {"ok": False, "verdict": recorded["verdict"], "issued": [], "capability": FORGE,
+                       "missing": recorded["missing"], "stopped_after": recorded["stopped_after"]}}
+
+
+def test_the_live_checks_rule_passes_this_replay_and_fails_each_violation(monkeypatch, tmp_path):
+    check = _check()
+    mt, split = _child_forge_client(monkeypatch, tmp_path)
+    run = asyncio.run(_run(mt, split, [_replay("battery-522"), AIMessage(content="Read.")]))
+    requests, spans = _records(run)
+
+    passed = check.evaluate(requests, [], spans)
+    assert passed["verdict"] == "pass" and passed["criteria"] == {"C": True, "P1": True, "P2": True}, passed
+    [removal] = passed["removals"]
+    assert removal["capability"] == FORGE and removal["missing"] == ["kerberos_service_host",
+                                                                     "kerberos_service_resource"], removal
+
+    # P1: an accepted call refused before any task anywhere in the window.
+    assert check.evaluate(requests, [], spans + [_refusal_span(99)])["criteria"]["P1"] is False
+    # P2: the Supervisor never read the outcome; or a task was created inside the delegation's window.
+    unread = [dict(span, texts=[t for t in span["texts"] if "[step outcome]" not in t]) for span in spans]
+    assert check.evaluate(requests, [], unread)["criteria"]["P2"] is False
+    window = removal["window"]
+    assert check.evaluate(requests, [{"display_id": 7, "command_name": "shell", "timestamp": window[0]}],
+                          spans)["criteria"]["P2"] is False
+
+
+def test_the_live_checks_rule_reads_the_recorded_failure_as_a_fail_and_silence_as_not_run(monkeypatch, tmp_path):
+    check = _check()
+    monkeypatch.setattr(MythicTools, "_capability_precard_refusal", _no_precard_check)
+    mt, split = _child_forge_client(monkeypatch, tmp_path)
+    run = asyncio.run(_run(mt, split, [_replay("battery-522"), AIMessage(content="Read.")]))
+    requests, spans = _records(run)
+
+    # The recorded failure: carded, then refused after Accept. The condition arose and the code did not act.
+    failed = check.evaluate(requests, [], spans + [_refusal_span(99)])
+    assert failed["verdict"] == "fail" and failed["criteria"] == {"C": False, "P1": False, "P2": False}, failed
+    # Neither a removal nor a refusal: the check did not run.
+    assert check.evaluate(requests, [], spans)["verdict"] == "not_run"
