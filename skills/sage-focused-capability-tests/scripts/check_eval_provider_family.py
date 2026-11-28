@@ -15,8 +15,9 @@ tokens and may create one Mythic API token; it needs the operator's authorizatio
       (provider ``litellm``, the route file's GATEWAY_MODEL, an API Endpoint that is not OpenAI's, an API key, no
       OpenAI API), proved by a keyed, verified-TLS ``GET /models`` listing GATEWAY_MODEL. The OpenAI credential: the
       ``# OpenAI`` block's ``API_KEY`` in the same file (commented), proved by a keyed, verified-TLS ``GET /models`` on
-      OpenAI's endpoint listing OPENAI_MODEL. Mythic: the current operation, the logged-in operator, and that
-      operator's usable three-scope keys there (there must be none). Names, booleans, ids and status codes only.
+      OpenAI's endpoint listing OPENAI_MODEL. Mythic: the current operation, the logged-in operator, that operator's
+      usable three-scope keys there (there must be none), and Mythic's API-token scope catalog (status ``success``,
+      defining the three scopes), recorded in the run for P4. Names, booleans, ids and status codes only.
       Verdict: ``ready_for_live`` or ``not_ready``.
   run --run-file F --route-file R --plan PLAN --authorized-by TEXT
       Runs ``sage-line check-attempt PLAN`` and refuses on failure, then re-proves both credentials (a failure here is
@@ -43,8 +44,9 @@ Pass rules (frozen with the plan's live check; read once):
      ``/responses``), and every response body's ``object`` is ``chat.completion`` (resp. ``response``). Every E3
      request carries Sage's Responses settings (``store`` false, the encrypted-reasoning include, access program
      ``standard``): LangChain alone already sends ``gpt-5.6-sol`` to ``/responses``, so the path cannot show the pin.
-  P4 T raises no refusal. Each returned key's Mythic row has the current operation, the logged-in operator and the
-     three scopes. Exactly one key is created; the other two steps reuse its id.
+  P4 T raises no refusal. Each returned key's Mythic row has the current operation, the logged-in operator and
+     stored scopes equal to the closure of the three scopes under the scope catalog readiness read in this run file
+     (Mythic stores each requested scope's implications). Exactly one key is created; the other two steps reuse its id.
   Observations, not pass criteria: tokens and latency per step, E3's response status (``incomplete`` allowed).
   Not run (not an attempt): readiness did not pass, or a credential proof failed before E1.
 
@@ -94,6 +96,11 @@ SHADOWING_ENV = ("provider", "model", "API_ENDPOINT", "API_KEY", "SAGE_OPENAI_AP
 TOKEN_ROWS_QUERY = """
 query SageEvalFamilyTokens($ids: [Int!]!) {
   apitokens(where: {id: {_in: $ids}}) { id active deleted scopes operator_id operation_id token_type }
+}
+"""
+SCOPE_CATALOG_QUERY = """
+query SageEvalFamilyScopeCatalog {
+  apiTokenScopeDefinitions { status error scopes { name includes } }
 }
 """
 
@@ -247,6 +254,17 @@ def ledger_reservations(events: list[dict[str, Any]], window: list[int]) -> list
             and "provider_requests" in (e.get("amounts") or {})]
 
 
+def scope_closure(scopes: list[str], includes: dict[str, list[str]]) -> list[str]:
+    """The scopes Mythic stores for a request: each scope's ``includes``, followed once per newly found scope."""
+    closure, pending = set(scopes), list(scopes)
+    while pending:
+        for implied in includes.get(pending.pop()) or []:
+            if implied not in closure:
+                closure.add(implied)
+                pending.append(implied)
+    return sorted(closure)
+
+
 def evaluate(run: dict[str, Any], wire: list[dict[str, Any]], ledger: list[dict[str, Any]]) -> dict[str, Any]:
     if not (run.get("readiness") or {}).get("ready"):
         return {"verdict": "not_run", "reason": "readiness did not pass"}
@@ -298,14 +316,19 @@ def evaluate(run: dict[str, Any], wire: list[dict[str, Any]], ledger: list[dict[
     rows = {row.get("id"): row for row in keys.get("rows") or []}
     expected_owner = (keys.get("operator_id"), keys.get("operation_id"))
     created = [bool(item.get("created")) for item in results]
+    catalog = (run.get("readiness") or {}).get("scope_catalog") or {}
+    includes = catalog.get("includes") or {}
+    expected_scopes = (scope_closure(REQUIRED_SCOPES, includes) if catalog.get("status") == "success"
+                       and all(scope in includes for scope in REQUIRED_SCOPES) else None)
     criteria["P4"] = {"passed": bool(
         not keys.get("error") and len(results) == 3 and created.count(True) == 1 and created[0]
-        and len({item.get("id") for item in results}) == 1
+        and len({item.get("id") for item in results}) == 1 and expected_scopes
         and all((rows.get(item.get("id")) or {}).get("operation_id") == expected_owner[1]
                 and (rows.get(item.get("id")) or {}).get("operator_id") == expected_owner[0]
-                and sorted((rows.get(item.get("id")) or {}).get("scopes") or []) == REQUIRED_SCOPES
+                and sorted((rows.get(item.get("id")) or {}).get("scopes") or []) == expected_scopes
                 for item in results)),
-        "error": keys.get("error"), "created": created, "ids": [item.get("id") for item in results]}
+        "error": keys.get("error"), "created": created, "ids": [item.get("id") for item in results],
+        "catalog_status": catalog.get("status"), "expected_scopes": expected_scopes}
 
     observations = {name: {"tokens": (steps.get(name) or {}).get("tokens"),
                            "seconds": (steps.get(name) or {}).get("seconds")} for name in STEP_API}
@@ -327,15 +350,30 @@ async def _key_state(client: Any) -> dict[str, Any]:
             "usable_key_present": usable is not None}
 
 
+async def _scope_catalog(client: Any) -> dict[str, Any]:
+    """Mythic's API-token scope catalog, as ``name -> includes``; a refused query is recorded by its class."""
+    try:
+        catalog = (await _script("check_model_switch").cor._query(client, SCOPE_CATALOG_QUERY)
+                   ).get("apiTokenScopeDefinitions") or {}
+    except Exception as exc:  # noqa: BLE001 - a readiness blocker, recorded without Mythic's text
+        return {"status": type(exc).__name__, "error": None, "includes": {}}
+    return {"status": catalog.get("status"), "error": catalog.get("error"),
+            "includes": {row["name"]: sorted(row.get("includes") or []) for row in catalog.get("scopes") or []}}
+
+
 async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     route = read_route(Path(args.route_file))
     credentials = prove_credentials(route)
     keys = await _key_state(client)
+    catalog = await _scope_catalog(client)
     blockers = list(credentials["blockers"])
     if keys["usable_key_present"]:
         blockers.append("the logged-in operator already has a usable three-scope key in the current operation")
-    report = {"identity": _identity(), "credentials": credentials, "mythic": keys, "blockers": blockers,
-              "ready": not blockers, "verdict": "ready_for_live" if not blockers else "not_ready"}
+    if catalog["status"] != "success" or not set(REQUIRED_SCOPES) <= set(catalog["includes"]):
+        blockers.append("Mythic's API-token scope catalog did not read, or it does not define the three scopes")
+    report = {"identity": _identity(), "credentials": credentials, "mythic": keys, "scope_catalog": catalog,
+              "blockers": blockers, "ready": not blockers,
+              "verdict": "ready_for_live" if not blockers else "not_ready"}
     run["readiness"] = report
     return report
 

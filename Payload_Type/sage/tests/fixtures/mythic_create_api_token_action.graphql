@@ -25,3 +25,25 @@ type createAPITokenResponse {
   scopes: [String!]
   creation_time: String!
 }
+
+# Mythic's API-token scope catalog query and its output types, cut verbatim from the same file. Mythic writes each
+# Query entry as its own type block, which Hasura merges; here it extends the root above.
+extend type Query {
+  apiTokenScopeDefinitions: APITokenScopeDefinitionsOutput!
+}
+
+type APITokenScopeDefinitionsOutput {
+  status: String!
+  error: String
+  scopes: [APITokenScopeDefinition!]!
+  grantable_wildcards: [String!]!
+}
+
+type APITokenScopeDefinition {
+  name: String!
+  display_name: String!
+  description: String!
+  resource: String!
+  access: String!
+  includes: [String!]
+}

@@ -405,9 +405,24 @@ def test_raw_arm_passes_the_routes_api_to_the_factory(monkeypatch):
 
 OPERATOR = {"id": 1, "username": "mythic_admin"}
 REQUIRED = ["apitoken.write", "callback.read", "chat-ai.write"]
+# What Mythic stored for REQUIRED on the live key (row 252), recorded 2026-11-28: the closure, never the bare request.
+CLOSURE = ["apitoken.read", "apitoken.write", "callback.read", "chat-ai.read", "chat-ai.write"]
 
 
-def _token(token_id: int, *, operation_id: int = 1, operator_id: int = 1, scopes=REQUIRED) -> dict:
+def _mythic_stores(requested: list[str]) -> list[str]:
+    """Mythic's createAPIToken stores the request's implication closure under its scope catalog (api_tokens.go)."""
+    catalog = json.loads((FIXTURES / "eval_provider_family/mythic_scope_catalog.json").read_text())
+    includes = {row["name"]: row["includes"] or [] for row in catalog["scopes"]}
+    stored, pending = set(requested), list(requested)
+    while pending:
+        for implied in includes[pending.pop()]:
+            if implied not in stored:
+                stored.add(implied)
+                pending.append(implied)
+    return sorted(stored)
+
+
+def _token(token_id: int, *, operation_id: int = 1, operator_id: int = 1, scopes=CLOSURE) -> dict:
     return {"id": token_id, "name": "existing", "active": True, "deleted": False, "token_type": "api",
             "scopes": list(scopes), "operator_id": operator_id, "operation_id": operation_id}
 
@@ -424,8 +439,8 @@ def _mythic(monkeypatch, module, tokens: list[dict]) -> list[dict]:
         def createAPIToken(_info, **args):
             row = {"id": 80 + len(created), "name": args.get("name"), "status": "success", "error": "",
                    "operator_id": args.get("operator_id"), "operation_id": args["operation_id"],
-                   "scopes": args["scopes"], "token_type": "api"}
-            created.append(row)
+                   "scopes": _mythic_stores(args["scopes"]), "token_type": "api"}
+            created.append({**row, "request": list(args["scopes"])})
             return row
 
     async def execute(_client, query, variables=None):
@@ -468,7 +483,8 @@ def test_check_creates_its_key_in_the_current_operation(monkeypatch, module):
     key = asyncio.run(_resolve(module))
     assert len(created) == 1 and key["id"] == created[0]["id"] and key["created"] is True
     assert created[0]["operation_id"] == 1 and created[0]["operator_id"] == 1
-    assert sorted(created[0]["scopes"]) == REQUIRED
+    # The check asks for exactly its three scopes; Mythic's row holds their closure.
+    assert sorted(created[0]["request"]) == REQUIRED and created[0]["scopes"] == CLOSURE
 
 
 @pytest.mark.parametrize("module", CHECKS, ids=lambda module: module.__name__)

@@ -1,0 +1,203 @@
+{
+ "source": "Mythic-v4.0.0 d8a94943 apiTokenScopeDefinitions (hasura-docker/metadata/actions.graphql), read read-only from a live Mythic on 2026-11-28 and cut to name and includes",
+ "status": "success",
+ "error": "",
+ "scopes": [
+  {
+   "name": "apitoken.read",
+   "includes": null
+  },
+  {
+   "name": "apitoken.write",
+   "includes": [
+    "apitoken.read"
+   ]
+  },
+  {
+   "name": "c2.read",
+   "includes": null
+  },
+  {
+   "name": "c2.write",
+   "includes": [
+    "c2.read"
+   ]
+  },
+  {
+   "name": "callback.read",
+   "includes": null
+  },
+  {
+   "name": "callback.write",
+   "includes": [
+    "callback.read"
+   ]
+  },
+  {
+   "name": "chat.read",
+   "includes": null
+  },
+  {
+   "name": "chat.write",
+   "includes": [
+    "chat.read"
+   ]
+  },
+  {
+   "name": "chat-ai.read",
+   "includes": null
+  },
+  {
+   "name": "chat-ai.write",
+   "includes": [
+    "chat-ai.read"
+   ]
+  },
+  {
+   "name": "container_file.read",
+   "includes": null
+  },
+  {
+   "name": "container_file.write",
+   "includes": [
+    "container_file.read"
+   ]
+  },
+  {
+   "name": "credential.read",
+   "includes": null
+  },
+  {
+   "name": "credential.write",
+   "includes": [
+    "credential.read"
+   ]
+  },
+  {
+   "name": "credential.value.read",
+   "includes": [
+    "credential.read"
+   ]
+  },
+  {
+   "name": "browser.read",
+   "includes": null
+  },
+  {
+   "name": "browser.write",
+   "includes": [
+    "browser.read"
+   ]
+  },
+  {
+   "name": "eventlog.read",
+   "includes": null
+  },
+  {
+   "name": "eventlog.write",
+   "includes": [
+    "eventlog.read"
+   ]
+  },
+  {
+   "name": "eventing.read",
+   "includes": null
+  },
+  {
+   "name": "eventing.write",
+   "includes": [
+    "eventing.read"
+   ]
+  },
+  {
+   "name": "file.read",
+   "includes": null
+  },
+  {
+   "name": "file.write",
+   "includes": [
+    "file.read"
+   ]
+  },
+  {
+   "name": "mythic.read",
+   "includes": null
+  },
+  {
+   "name": "mythic.write",
+   "includes": [
+    "mythic.read"
+   ]
+  },
+  {
+   "name": "operation.read",
+   "includes": null
+  },
+  {
+   "name": "operation.write",
+   "includes": [
+    "operation.read"
+   ]
+  },
+  {
+   "name": "operator.read",
+   "includes": null
+  },
+  {
+   "name": "operator.write",
+   "includes": [
+    "operator.read"
+   ]
+  },
+  {
+   "name": "payload.read",
+   "includes": null
+  },
+  {
+   "name": "payload.write",
+   "includes": [
+    "payload.read"
+   ]
+  },
+  {
+   "name": "response.read",
+   "includes": null
+  },
+  {
+   "name": "response.write",
+   "includes": [
+    "response.read"
+   ]
+  },
+  {
+   "name": "tag.read",
+   "includes": null
+  },
+  {
+   "name": "tag.write",
+   "includes": [
+    "tag.read"
+   ]
+  },
+  {
+   "name": "task.read",
+   "includes": null
+  },
+  {
+   "name": "task.write",
+   "includes": [
+    "task.read"
+   ]
+  },
+  {
+   "name": "webhook.read",
+   "includes": null
+  },
+  {
+   "name": "webhook.write",
+   "includes": [
+    "webhook.read"
+   ]
+  }
+ ]
+}

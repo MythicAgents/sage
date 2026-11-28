@@ -4,7 +4,9 @@ The run test drives the check's real ``run`` stage: the pilot's route smoke and 
 transport and observation channel, the transient-v1 retrying transport and the check's own wire receiver, over a
 stand-in provider that answers with recorded provider bodies (``Payload_Type/sage/tests/fixtures/eval_provider_family``,
 real and redacted). The focused checks' key steps run against Mythic's recorded ``createAPIToken`` signature with
-graphql-core. The pass-rule tests mutate that run's own evidence to prove each rule can fail.
+graphql-core, and the stand-in stores what Mythic stores: the closure of the requested scopes under Mythic's scope
+catalog (recorded read-only from a live Mythic), not the request. The pass-rule tests mutate that run's own evidence to
+prove each rule can fail.
 """
 
 from __future__ import annotations
@@ -36,6 +38,21 @@ BODIES = {row["id"]: row["body"] for row in json.loads(
 GATEWAY = "https://gateway.invalid/v1"
 ROUTE = dict(check.EXPECTED_ROUTE)
 REQUIRED = ["apitoken.write", "callback.read", "chat-ai.write"]
+CATALOG = json.loads((FIXTURES / "eval_provider_family/mythic_scope_catalog.json").read_text())
+# The scopes Mythic stored for REQUIRED on the live key (row 252), recorded 2026-11-28.
+CLOSURE = ["apitoken.read", "apitoken.write", "callback.read", "chat-ai.read", "chat-ai.write"]
+
+
+def _mythic_stores(requested: list[str], catalog: dict = CATALOG) -> list[str]:
+    """Mythic's createAPIToken stores the request's implication closure (database/api_tokens.go)."""
+    includes = {row["name"]: row["includes"] or [] for row in catalog["scopes"]}
+    stored, pending = set(requested), list(requested)
+    while pending:
+        for implied in includes[pending.pop()]:
+            if implied not in stored:
+                stored.add(implied)
+                pending.append(implied)
+    return sorted(stored)
 
 
 def _route_file(tmp_path: Path, **values) -> Path:
@@ -57,7 +74,8 @@ def test_route_file_is_private_credential_free_and_exact(tmp_path):
         check.read_route(path)
 
 
-def _mythic(monkeypatch, tokens: list[dict]) -> list[dict]:
+def _mythic(monkeypatch, tokens: list[dict], catalog: dict | Exception = CATALOG) -> list[dict]:
+    """Mythic's reads and createAPIToken; each created row carries its ``request`` beside the stored ``scopes``."""
     from graphql import build_schema, graphql_sync
     from mythic import mythic
 
@@ -69,14 +87,20 @@ def _mythic(monkeypatch, tokens: list[dict]) -> list[dict]:
         def createAPIToken(_info, **args):
             row = {"id": 80 + len(created), "name": args.get("name"), "status": "success", "error": "",
                    "operator_id": args.get("operator_id"), "operation_id": args["operation_id"],
-                   "scopes": args["scopes"], "token_type": "api", "active": True, "deleted": False}
-            created.append(row)
+                   "scopes": _mythic_stores(args["scopes"]), "token_type": "api", "active": True, "deleted": False}
+            created.append({**row, "request": list(args["scopes"])})
             tokens.append(row)
             return row
 
+        @staticmethod
+        def apiTokenScopeDefinitions(_info):
+            if isinstance(catalog, Exception):
+                raise catalog
+            return catalog
+
     async def execute(_client, query, variables=None):
         variables = variables or {}
-        if "createAPIToken" in query:
+        if "createAPIToken" in query or "apiTokenScopeDefinitions" in query:
             result = graphql_sync(schema, query, root_value=Root(), variable_values=variables)
             if result.errors:
                 raise RuntimeError(f"Mythic refused the mutation: {[error.message for error in result.errors]}")
@@ -147,15 +171,17 @@ def offline_run(tmp_path, monkeypatch):
     tokens: list[dict] = []
     created = _mythic(monkeypatch, tokens)
     observation_channel._reset_after_fork()
-    run = {"readiness": {"ready": True}}
+    run: dict = {}
     args = SimpleNamespace(route_file=str(_route_file(tmp_path)), plan="plan.md", authorized_by="offline test")
     client = SimpleNamespace(current_operation_id=1, username="mythic_admin")
+    assert asyncio.run(check.cmd_readiness(client, run, args))["ready"] is True
     try:
         summary = asyncio.run(check.cmd_run(client, run, args))
     finally:
         observation_channel._reset_after_fork()
     assert summary["stopped"] is None, summary
-    assert len(created) == 1
+    # The model-switch step asked for the three scopes; Mythic stored their closure; the other two steps reused it.
+    assert [(row["request"], row["scopes"]) for row in created] == [(REQUIRED, CLOSURE)]
     return run, Path(run["evidence_dir"])
 
 
@@ -172,6 +198,8 @@ def test_a_correct_offline_attempt_passes_every_rule(offline_run):
     assert result["criteria"]["P3"]["steps"]["E3"]["paths"] == ["/v1/responses"]
     assert result["criteria"]["P3"]["steps"]["E3"]["sage_responses_settings"] == [True]
     assert result["criteria"]["P4"]["created"] == [True, False, False]
+    assert result["criteria"]["P4"]["expected_scopes"] == CLOSURE
+    assert [sorted(row["scopes"]) for row in run["steps"]["T"]["rows"]] == [CLOSURE]
     assert result["observations"]["E3_response_status"] == ["completed"]
     assert not os.environ.get("SAGE_OBSERVATION_DIRECTORY") and not os.environ.get("provider")
 
@@ -204,6 +232,13 @@ def _unpinned_e3(run, wire, _ledger):
     ("P4", lambda run, wire, ledger: run["steps"]["T"]["keys"][1].update(created=True)),
     ("P4", lambda run, wire, ledger: run["steps"]["T"]["rows"][0].update(operation_id=2)),
     ("P4", lambda run, wire, ledger: run["steps"]["T"]["rows"][0].update(scopes=["*"])),
+    # The stored set must equal the closure: Mythic never stores the bare request, and no superset or subset passes.
+    ("P4", lambda run, wire, ledger: run["steps"]["T"]["rows"][0].update(scopes=list(REQUIRED))),
+    ("P4", lambda run, wire, ledger: run["steps"]["T"]["rows"][0].update(scopes=CLOSURE + ["task.write"])),
+    ("P4", lambda run, wire, ledger: run["steps"]["T"]["rows"][0].update(
+        scopes=[scope for scope in CLOSURE if scope != "chat-ai.read"])),
+    ("P4", lambda run, wire, ledger: run["readiness"].pop("scope_catalog")),
+    ("P4", lambda run, wire, ledger: run["readiness"]["scope_catalog"].update(status="error")),
 ])
 def test_each_rule_fails_on_its_falsifier(offline_run, rule, mutate):
     run, evidence = offline_run
@@ -213,6 +248,29 @@ def test_each_rule_fails_on_its_falsifier(offline_run, rule, mutate):
     mutate(run, wire, ledger)
     result = check.evaluate(run, wire, ledger)
     assert result["verdict"] == "fail" and result["criteria"][rule]["passed"] is False
+
+
+def _readiness(monkeypatch, tmp_path, catalog) -> dict:
+    monkeypatch.setattr(check, "prove_credentials", lambda _route: {"passed": True, "blockers": []})
+    _mythic(monkeypatch, [], catalog)
+    args = SimpleNamespace(route_file=str(_route_file(tmp_path)))
+    return asyncio.run(check.cmd_readiness(SimpleNamespace(current_operation_id=1, username="mythic_admin"), {}, args))
+
+
+def test_readiness_records_mythics_scope_catalog(monkeypatch, tmp_path):
+    report = _readiness(monkeypatch, tmp_path, CATALOG)
+    assert report["ready"] is True and report["scope_catalog"]["status"] == "success"
+    assert report["scope_catalog"]["includes"]["chat-ai.write"] == ["chat-ai.read"]
+
+
+@pytest.mark.parametrize("catalog", [
+    RuntimeError("Cannot query field 'apiTokenScopeDefinitions' on type 'Query'."),
+    {**CATALOG, "status": "error", "error": "not authorized", "scopes": []},
+    {**CATALOG, "scopes": [row for row in CATALOG["scopes"] if row["name"] != "callback.read"]},
+], ids=["query-raises", "status-error", "omits-callback-read"])
+def test_readiness_is_not_ready_without_a_catalog_defining_the_three_scopes(monkeypatch, tmp_path, catalog):
+    report = _readiness(monkeypatch, tmp_path, catalog)
+    assert report["ready"] is False and any("scope catalog" in blocker for blocker in report["blockers"])
 
 
 def test_failed_readiness_or_credential_proof_is_not_run():
