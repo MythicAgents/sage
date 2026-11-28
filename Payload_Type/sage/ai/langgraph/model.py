@@ -1898,37 +1898,13 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
             return None
         return None if allowed else reason
 
-    def _with_canonical_control_state(
-        self,
-        request: Any,
-    ) -> tuple[Any, str]:
-        """Bind a managed control call to the exact canonical subgoal."""
+    def _canonical_control_error(self, request: Any) -> str:
+        """Refuse a managed control call when the request contract has no canonical subgoal; "" admits it."""
         if not _is_control_tool(_tool_name_from_request(request)):
-            return request, ""
-        projection = self._model._canonical_subgoal_projection()
-        if not projection:
-            if getattr(self._model, "_request_contract", None) is not None:
-                return request, "managed control call has no canonical subgoal projection"
-            return request, ""
-        state = getattr(request, "state", None)
-        if not isinstance(state, dict):
-            return request, "managed control call has no dictionary runtime state"
-        if "_subgoal_state" in state:
-            if state.get("_subgoal_state") != projection:
-                return request, "managed control call supplied a malformed or stale subgoal projection"
-            return request, ""
-        override = getattr(request, "override", None)
-        if not callable(override):
-            return request, "managed control call cannot bind canonical subgoal state"
-        bound = override(state={**state, "_subgoal_state": projection})
-        # The binding is checked here and stays on the request. langgraph-prebuilt 1.1.3 also copies an overridden
-        # state into the tool's ToolRuntime, which earlier releases never did, so put back the runtime the tool
-        # node built: the handoff tool's subgoal scheduling would otherwise run for the first time and refuse a
-        # supervised step that follows another step on the same worker.
-        runtime = getattr(request, "runtime", None)
-        if getattr(bound, "runtime", runtime) is not runtime:
-            bound = bound.override(runtime=runtime)
-        return bound, ""
+            return ""
+        if self._model._canonical_subgoal_projection() or getattr(self._model, "_request_contract", None) is None:
+            return ""
+        return "managed control call has no canonical subgoal projection"
 
     @staticmethod
     def _post_arbitration_control_error(request: Any) -> str:
@@ -2356,7 +2332,7 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
     async def awrap_tool_call(self, request, handler):
         from sage_chat.hitl import approval_action_fingerprint
 
-        request, control_reason = self._with_canonical_control_state(request)
+        control_reason = self._canonical_control_error(request)
         if control_reason:
             return self._blocked_tool_message(request, control_reason)
         reason = self._pre_tool_block_reason(request)
@@ -2428,7 +2404,7 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
     def wrap_tool_call(self, request, handler):
         from sage_chat.hitl import approval_action_fingerprint
 
-        request, control_reason = self._with_canonical_control_state(request)
+        control_reason = self._canonical_control_error(request)
         if control_reason:
             return self._blocked_tool_message(request, control_reason)
         reason = self._pre_tool_block_reason(request)
@@ -3344,22 +3320,15 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
         delegated = self._delegated_message(state_messages)
         brief = getattr(delegated, "additional_kwargs", {}).get("_handoff_brief")
         offered = "execute_capability" in {_offered_tool_name(tool) for tool in getattr(request, "tools", None) or []}
-        if offered and _needs_catalog_binding(brief) and self._model._catalog_binding_active():
-            # The Supervisor selected one current candidate: Sage proposes exactly its action, re-derived now.
-            candidate, error = self._current_candidate(brief)
-            if candidate is None:
-                note = (f"Sage did not propose this catalog step: {error}. No approval card was offered and no Mythic "
-                        "task was issued; the Supervisor can select a current candidate or other work.")
-                record.end(_step_bounds.StepStatus.PRECONDITION_UNSATISFIABLE, "precondition", note)
-                return AIMessage(content=note, name=self._agent_name)
-            call = {"action": json.loads(json.dumps(candidate.action)), "inputs": json.loads(json.dumps(candidate.inputs))}
-        else:
-            try:
-                hosts = _handoff_brief.known_scope(getattr(self._model, "mythic_client", None)).hosts
-            except Exception:
-                return None
-            call = _step_bounds.bound_procedure_call(brief, hosts)
-        if call is None or not offered:
+        if not offered:
+            return None
+        call, error = self._model._bound_step_call(brief)
+        if error:
+            note = (f"Sage did not propose this catalog step: {error}. No approval card was offered and no Mythic "
+                    "task was issued; the Supervisor can select a current candidate or other work.")
+            record.end(_step_bounds.StepStatus.PRECONDITION_UNSATISFIABLE, "precondition", note)
+            return AIMessage(content=note, name=self._agent_name)
+        if call is None:
             return None
         record.procedure_dispatched = True
         try:
@@ -3383,8 +3352,7 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
 
     def _current_candidate(self, brief: Mapping[str, Any]) -> tuple[Any, str]:
         """The current candidate a delegated brief selects, re-derived from a fresh snapshot; (None, reason) if none."""
-        found, reason = self._model._catalog_candidates()
-        return _catalog_binding.bind(_handoff_brief.HandoffBrief.from_args(**brief), found, reason=reason)
+        return self._model._brief_candidate(brief)
 
     def _refused_unsupported_candidate(self, request: Any) -> ToolMessage | None:
         """Refuse an approved catalog call whose candidate current evidence no longer supports, or that is not that
@@ -5717,10 +5685,16 @@ def _terminal_execute_capability_payload(messages: list[AnyMessage]) -> dict[str
     return payloads[-1] if payloads else None
 
 
-def _terminal_execute_capability_payloads(messages: list[AnyMessage]) -> list[dict[str, Any]]:
-    """Every terminal execute_capability JSON payload in `messages`, in order."""
+def _terminal_execute_capability_payloads(
+    messages: list[AnyMessage], *, with_action_digest: bool = False,
+) -> list[dict[str, Any]]:
+    """Every terminal execute_capability JSON payload in `messages`, in order. With `with_action_digest`, each also
+    carries `action_digest`: the approval fingerprint of the call it answers (paired by tool call id; "" when that call
+    is not in `messages`), the same digest the approval card and the guarded-action reservation use."""
     terminal_verdicts = {"achieved", "failed", "blocked", "partial"}
     payloads: list[dict[str, Any]] = []
+    calls = {call.get("id"): call for msg in messages if with_action_digest and isinstance(msg, AIMessage)
+             for call in msg.tool_calls or [] if call.get("name") == "execute_capability" and call.get("id")}
     for msg in messages:
         if not isinstance(msg, ToolMessage):
             continue
@@ -5748,8 +5722,23 @@ def _terminal_execute_capability_payloads(messages: list[AnyMessage]) -> list[di
         normalized = dict(payload)
         normalized["capability"] = capability
         normalized["verdict"] = verdict or ("achieved" if ok else "unknown")
+        if with_action_digest:
+            normalized["action_digest"] = _execute_capability_digest(calls.get(getattr(msg, "tool_call_id", None)))
         payloads.append(normalized)
     return payloads
+
+
+def _execute_capability_digest(call: Mapping[str, Any] | None) -> str:
+    """The approval fingerprint of one `execute_capability` tool call; "" when there is none."""
+    from sage_chat.hitl import approval_action_fingerprint
+
+    args = call.get("args") if isinstance(call, Mapping) else None
+    if not isinstance(args, dict):
+        return ""
+    try:
+        return approval_action_fingerprint({"name": "execute_capability", "args": args})
+    except ValueError:
+        return ""
 
 
 def _current_delegation_messages(messages: list[AnyMessage]) -> list[AnyMessage]:
@@ -7238,7 +7227,6 @@ class Model:
             },
             "authority": {
                 "denied_action_keys": sorted(getattr(self, "_denied_action_keys", set()) or ()),
-                "repeat_refusals": int(getattr(self, "_supervised_repeat_refusals", 0) or 0),
                 "execution_digest": str(getattr(self, "_request_execution_digest", "") or ""),
                 "admitted_action_digests": sorted(
                     getattr(self, "_request_admitted_action_digests", set()) or ()),
@@ -7312,7 +7300,9 @@ class Model:
             for name in ("denied_action_keys", "admitted_action_digests", "settled_action_digests")
         }
         if any(not isinstance(values, list) or any(not isinstance(v, str) for v in values)
-               for values in string_lists.values()) or type(authority.get("repeat_refusals")) is not int:
+               for values in string_lists.values()) or (
+                   # Written by releases before the back-to-back refusal was retired; still accepted, then ignored.
+                   "repeat_refusals" in authority and type(authority["repeat_refusals"]) is not int):
             raise ValueError("saved request authority is invalid")
         restored_snapshots = []
         for entry in snapshots:
@@ -7368,7 +7358,6 @@ class Model:
         self._execution_activity_seq = lifecycle["execution_activity_seq"]
         self._active_delegations = restored_delegations
         self._denied_action_keys = set(string_lists["denied_action_keys"])
-        self._supervised_repeat_refusals = authority["repeat_refusals"]
         if authority.get("execution_digest") == contract.digest:
             self._request_admitted_action_digests = set(string_lists["admitted_action_digests"])
             self._request_settled_action_digests = set(string_lists["settled_action_digests"])
@@ -7790,7 +7779,7 @@ class Model:
             procedures=(kwargs.get("_handoff_brief") or {}).get("allowed_capabilities") or (),
             unused_references=kwargs.get("_handoff_unused_references") or (),
             dropped_proof_host=kwargs.get("_handoff_dropped_proof_host") or {},
-            executor_results=_terminal_execute_capability_payloads(delegation),
+            executor_results=_terminal_execute_capability_payloads(delegation, with_action_digest=True),
         )
         self._step_records.pop((record.request_id, worker, record.delegation_seq), None)
         # Kept for this request's closing (_lead_with_step_verdicts): the stream after an approval resume does not
@@ -7865,6 +7854,33 @@ class Model:
         reason = reason or "no operator input of this chat names it"
         return replace(brief, proof_host="", dropped_proof_host=(sent, reason)), {
             "proof_host_dropped": json.dumps({"host": sent, "reason": reason}, sort_keys=True)}
+
+    def _brief_candidate(self, brief: Mapping[str, Any]) -> tuple[Any, str]:
+        """The current catalog candidate a step's brief selects, from a fresh snapshot; (None, reason) if none."""
+        found, reason = self._catalog_candidates()
+        return _catalog_binding.bind(_handoff_brief.HandoffBrief.from_args(**brief), found, reason=reason)
+
+    def _bound_step_call(self, brief: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, str]:
+        """The `execute_capability` arguments Sage itself proposes for a step whose brief binds its action, and why it
+        cannot when a selected candidate is no longer current: (call, ""), (None, "") for a step that binds no action,
+        or (None, reason).
+
+        A catalog step runs exactly its current candidate's action; a step whose brief fully binds one procedure
+        (`collect-graph`) runs `bound_procedure_call`. The step middleware proposes this call, and the handoff's repeat
+        check derives the same call to compare with what already ran, so both read this one derivation."""
+        if not isinstance(brief, Mapping):
+            return None, ""
+        if _needs_catalog_binding(brief) and self._catalog_binding_active():
+            candidate, error = self._brief_candidate(brief)
+            if candidate is None:
+                return None, error or "no current candidate"
+            return {"action": json.loads(json.dumps(candidate.action)),
+                    "inputs": json.loads(json.dumps(candidate.inputs))}, ""
+        try:
+            hosts = _handoff_brief.known_scope(getattr(self, "mythic_client", None)).hosts
+        except Exception:
+            return None, ""
+        return _step_bounds.bound_procedure_call(brief, hosts), ""
 
     def _check_handoff_brief(
         self, worker: str, brief: "_handoff_brief.HandoffBrief", instruction: str, title: str = "",
@@ -8372,16 +8388,21 @@ class Model:
             self._answered_step = {"request_id": request_id, "keys": sorted(keys), "answer": answer,
                                    "refusals": 0, "outcome": ending}
 
-    def _answered_step_repeat(self, worker: str, title: str, brief: Any) -> tuple[str, int, str] | None:
-        """The prior answer, the refusal count and the outcome to end with when a delegation re-sends the step that
-        just answered; None dispatches it.
+    def _answered_step_repeat(
+        self, worker: str, title: str, brief: Any,
+    ) -> tuple[str, int, str] | tuple[str, int, str, bool] | None:
+        """The prior result, the refusal count and the outcome to end with when a delegation re-sends a step whose
+        result Sage already holds; None dispatches it. A fourth element, True, marks a completed action.
 
-        Identity is the worker, the step's structural brief and its card title, compared exactly. A step that
-        changed nothing returns the same answer when sent again, so live Supervisors re-sent an answered read, a
-        worker's report that it needed the operator, and an "already achieved" capability verdict until the
-        no-progress stop. A BloodHound analysis step (one naming no guarded tool) is one step whatever its title or
-        instruction: live Supervisors re-asked a complete BloodHound answer under new titles until the neutral cap.
-        Any other delegation clears the record, so only a back-to-back repeat is refused.
+        First, the step that just answered without changing anything. Identity is the worker, the step's structural
+        brief and its card title, compared exactly. A step that changed nothing returns the same answer when sent
+        again, so live Supervisors re-sent an answered read, a worker's report that it needed the operator, and an
+        "already achieved" capability verdict until the no-progress stop. A BloodHound analysis step (one naming no
+        guarded tool) is one step whatever its title or instruction: live Supervisors re-asked a complete BloodHound
+        answer under new titles until the neutral cap. Any other delegation clears that record, so only a
+        back-to-back repeat of an answer is refused.
+
+        Then, an action that already completed in this request (`_completed_action_repeat`).
         """
         answered = getattr(self, "_answered_step", None)
         request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
@@ -8390,11 +8411,51 @@ class Model:
         if (not isinstance(answered, dict) or not key or answered.get("request_id") != request_id
                 or key not in answered.get("keys", ())):
             self._answered_step = None
-            return None
+            return self._completed_action_repeat(worker, metadata, request_id)
         answered["refusals"] = int(answered.get("refusals", 0)) + 1
         logger.info(f"🔒 [handoff] {worker} step re-sent after it answered; not dispatched "
                     f"({answered['refusals']}/{_SUPERVISED_REPEAT_REFUSAL_CAP})")
         return str(answered["answer"]), answered["refusals"], str(answered.get("outcome") or _TURN_OUTCOME_CHECKPOINT)
+
+    def _completed_action_repeat(
+        self, worker: str, brief: Mapping[str, Any] | None, request_id: str,
+    ) -> tuple[str, int, str, bool] | None:
+        """Sage's record of the step whose action this delegation would run again, when that action already completed
+        in this request; None dispatches the delegation.
+
+        Only a step that names its action is compared: Sage derives the call it would propose (`_bound_step_call`) and
+        its approval fingerprint, and looks for the latest step of this request that ran that exact call. Wording,
+        title and worker are not identity, so a paraphrase of the same action matches and a step that merely shares a
+        procedure, callback or domain does not. Only Sage's record of a whole completed action returns the earlier
+        result (`_step_bounds.action_state`); a partial, unconfirmed, pending or unread one, a status read, a
+        tool-scoped step and another request's action are all dispatched to their own approval card as before.
+        """
+        if not request_id or not brief or "execute_capability" not in _worker_guarded_tool_names(worker):
+            return None
+        try:
+            call, _error = self._bound_step_call(brief)
+        except Exception:  # the step middleware derives the same call and reports its failure; dispatch as before
+            logger.debug("completed-action repeat check could not derive the step's call", exc_info=True)
+            return None
+        digest = _execute_capability_digest({"args": call}) if call else ""
+        if not digest:
+            return None
+        for outcome_request, outcome in reversed(getattr(self, "_request_step_outcomes", []) or []):
+            state = _step_bounds.action_state(outcome, digest) if outcome_request == request_id else ""
+            if state == "incomplete":
+                return None
+            if state == "complete":
+                break
+        else:
+            return None
+        counts = {key: value for key, value in (getattr(self, "_completed_action_refusals", {}) or {}).items()
+                  if key[0] == request_id}
+        counts[(request_id, digest)] = counts.get((request_id, digest), 0) + 1
+        self._completed_action_refusals = counts
+        refusals = counts[(request_id, digest)]
+        logger.info(f"🔒 [handoff] {worker} step would run an action that already completed in this request; "
+                    f"not dispatched ({refusals}/{_SUPERVISED_REPEAT_REFUSAL_CAP})")
+        return _step_bounds.render_outcome(outcome), refusals, _TURN_OUTCOME_CHECKPOINT, True
 
     def _pending_task_receipt_for_request(self) -> dict[str, Any] | None:
         """Return a trusted unfinished-task receipt for this supervised graph request."""
@@ -8561,7 +8622,6 @@ class Model:
                 self._subgoal_authority = subgoal
                 self._subgoal_evidence_records = set()
                 # Request-scoped, like the subgoal itself: a new operator message is a new plan.
-                self._supervised_repeat_refusals = 0
                 self._denied_action_keys = set()
                 self._controller_hitl_denied_keys = set()
                 self._controller_hitl_operator_steer = ""
@@ -9347,61 +9407,6 @@ class Model:
                 return {}
             return canonical.to_dict()
 
-    def _supervised_back_to_back_refusal(self, candidate: Any, owner: str) -> str | None:
-        """Prior result to hand back when a supervised handoff repeats the last executor.
-
-        `assign_and_admit` already refuses a duplicate execution tuple, but its key includes
-        `state_revision`, and the revision advances on accumulated evidence — so finishing the
-        work is precisely what makes a repeat look new. A live request re-delegated the whole
-        SharpHound-collect-and-ingest job to `Mythic_Operator` immediately after it reported
-        DONE, and every guard in the system waved it through: the delegation cap counts returns
-        rather than identity, and the no-progress backstops reset because the repeat issued real
-        Mythic tasks.
-
-        The check here is deliberately typed — the requested owner against the owner of the most
-        recent admitted execution. It reads no instruction text, because the two handoffs in that
-        request were paraphrases of one objective sharing almost no wording, and a text digest
-        would have missed it entirely.
-
-        Returns None (allow) unless this is a supervised back-to-back repeat. A→B→A stays legal:
-        hitting the same specialist twice in a request is fine, doing it consecutively is not.
-        """
-        try:
-            from .request_contract import RequestLane
-
-            # Supervised lane ONLY, by exact enum identity. In autonomous mode a consecutive
-            # re-delegation to the same specialist is the recovery path after a blocker, so
-            # refusing it would take away the agent's ability to retry. Anything that is not
-            # provably the supervised lane — including a missing or unreadable contract — is
-            # left alone rather than gated.
-            contract = getattr(self, "_request_contract", None)
-            if getattr(contract, "lane", None) is not RequestLane.SUPERVISED_WORKFLOW:
-                return None
-        except Exception:  # pragma: no cover - a lane we cannot read is not one we gate
-            return None
-
-        target = str(owner or "")
-        if not target or target == "Supervisor":
-            return None
-
-        last_admitted = ""
-        for transition in reversed(tuple(getattr(candidate, "transitions", ()) or ())):
-            if str(getattr(transition, "kind", "")) == "execution_admitted":
-                last_admitted = str(getattr(transition, "owner", "") or "")
-                break
-        if not last_admitted or last_admitted != target:
-            return None
-
-        for message in reversed(list(getattr(self, "state", {}).get("supervisor_messages", []) or [])):
-            if (
-                isinstance(message, AIMessage)
-                and message.additional_kwargs.get("_is_completion_header")
-                and isinstance(message.content, str)
-                and message.content.strip()
-            ):
-                return message.content.strip()
-        return ""
-
     def _schedule_subgoal_transition(
         self,
         *,
@@ -9410,7 +9415,8 @@ class Model:
         requested_owner: str,
         admitted: tuple[dict[str, Any], str] | None,
     ) -> dict[str, Any]:
-        """Atomically advance the one canonical request-scoped subgoal."""
+        """Atomically advance the one canonical request-scoped subgoal. Its caller is the supervised collection
+        controller's terminal projection (`_project_private_collection_terminal`); no handoff calls it."""
         from .subgoal_state import (
             DuplicateAdmissionError,
             SubgoalState,
@@ -9475,29 +9481,6 @@ class Model:
                         "summary": summary,
                     }
                 owner = candidate.owner
-
-            repeat_summary = self._supervised_back_to_back_refusal(candidate, owner)
-            if repeat_summary is not None:
-                # Persist the handback that genuinely happened, but admit no execution.
-                self._subgoal_authority = candidate
-                self._subgoal_evidence_records = evidence_records
-                self._record_subgoal_control_events(candidate)
-                self._supervised_repeat_refusals = (
-                    int(getattr(self, "_supervised_repeat_refusals", 0)) + 1
-                )
-                logger.info(
-                    "🔒 [Supervisor] back-to-back re-delegation to %s refused (%s); "
-                    "handing the prior result back",
-                    owner,
-                    self._supervised_repeat_refusals,
-                )
-                return {
-                    "disposition": "repeat",
-                    "owner": owner,
-                    "state": candidate.to_dict(),
-                    "summary": repeat_summary or summary,
-                    "refusals": self._supervised_repeat_refusals,
-                }
 
             try:
                 scheduled = assign_and_admit(
@@ -16851,7 +16834,6 @@ class Model:
                     getattr(getattr(self, "_request_contract", None), "request_id", "") or ""
                 ),
                 description="Delegate payload creation task to Mythic_Payload agent. Use when privilege escalation, lateral movement, or persistence requires a new payload. Always include the source/reference callback display_id in handoff_instruction so Mythic_Payload can inherit working C2 config, e.g. 'inherit C2 config from reference callback 22'.",
-                subgoal_scheduler=self._schedule_subgoal_transition,
             )
 
             tools = mythic_tools + [handback_tool, handback_to_supervisor_tool, transfer_to_payload]
@@ -17096,7 +17078,6 @@ class Model:
             description="Assign task to Generalist for general questions, explanations, advice, and tasks that don't require Mythic operations or external tools.",
             autonomous_redirect=self._autonomous_handoff_step_redirect,
             worker_outcome_lookup=self._latest_admitted_worker_handoff,
-            subgoal_scheduler=self._schedule_subgoal_transition,
             assisted_operator_lookup=self._assisted_operator_input_for_handoff,
         )
 
@@ -17106,7 +17087,6 @@ class Model:
                 description="Assign task to Mythic Operator for ALL Mythic C2 operations: callbacks, agents, tasks, commands, files, reconnaissance. ALWAYS use this for Mythic-related queries instead of the BloodHound agent.",
                 autonomous_redirect=self._autonomous_handoff_step_redirect,
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
-                subgoal_scheduler=self._schedule_subgoal_transition,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
 
@@ -17116,7 +17096,6 @@ class Model:
                 description="Assign task to Mythic Payload for creating Mythic payloads, configuring C2 profiles, and build options.",
                 autonomous_redirect=self._autonomous_handoff_step_redirect,
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
-                subgoal_scheduler=self._schedule_subgoal_transition,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
 
@@ -17126,7 +17105,6 @@ class Model:
                 description="Assign to the BloodHound agent for the BloodHound attack-graph: INGEST a staged SharpHound/AzureHound collection (file_upload) then VERIFY it, and attack-path ANALYSIS (shortest path, ADCS/ESC paths, Cypher, object detail). NOTE: the Operator auto-hands-off freshly-staged collections to BloodHound; route here for any BloodHound/graph work, to re-attempt a failed ingest, or for path analysis. Do NOT route BloodHound work to Mythic_Operator.",
                 autonomous_redirect=self._autonomous_handoff_step_redirect,
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
-                subgoal_scheduler=self._schedule_subgoal_transition,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
 
@@ -17136,7 +17114,6 @@ class Model:
                 description="Assign to the general-purpose MCP Manager for tools from ARBITRARY third-party MCP servers a user has connected (web fetching, external APIs, non-Mythic integrations) — anything that is NOT BloodHound, NOT Mythic C2, and NOT a payload build. For BloodHound/graph work use the BloodHound agent; for Mythic operations use Mythic_Operator.",
                 autonomous_redirect=self._autonomous_handoff_step_redirect,
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
-                subgoal_scheduler=self._schedule_subgoal_transition,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
 
@@ -17146,7 +17123,6 @@ class Model:
                 description="Assign to the Sandbox agent for isolated LOCAL scratch execution only: run shell/Python snippets, parse/transform text, test regexes, or perform ad-hoc computation in Sage's isolated sandbox (a throwaway container, or a confined local process). Do NOT use this for Mythic, BloodHound, target-facing actions, payload work, or proof.",
                 autonomous_redirect=self._autonomous_handoff_step_redirect,
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
-                subgoal_scheduler=self._schedule_subgoal_transition,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
 
@@ -19999,10 +19975,9 @@ def _create_handoff_tool(
     description: str | None = None,
     autonomous_redirect: Callable[[str, str, dict], _HandoffDirective | tuple[str, str] | dict[str, str] | None] | None = None,
     worker_outcome_lookup: Callable[[dict[str, Any]], tuple[dict[str, Any], str] | None] | None = None,
-    subgoal_scheduler: Callable[..., dict[str, Any]] | None = None,
     assisted_operator_lookup: Callable[[], str | None] | None = None,
     brief_check: Callable[..., tuple | None] | None = None,
-    repeat_check: Callable[[str, str, Any], tuple[str, int, str] | None] | None = None,
+    repeat_check: Callable[[str, str, Any], tuple[str, int, str] | tuple[str, int, str, bool] | None] | None = None,
     first_step: Callable[..., tuple[str, Any, str, str, str] | None] | None = None,
 ):
     """Create a handoff tool to transfer control to another agent.
@@ -20092,7 +20067,6 @@ def _create_handoff_tool(
                 return _answered_step_repeat_command(runtime, name, delegate_to, *repeated,
                                                      channels=channel_map.values())
         redirect = None
-        raw_subgoal = runtime.state.get("_subgoal_state")
         admitted = worker_outcome_lookup(runtime.state) if worker_outcome_lookup is not None else None
         subgoal_caller = ""
         outcome = ""
@@ -20132,140 +20106,7 @@ def _create_handoff_tool(
         actual_agent_name = "Supervisor" if terminal_redirect else directive.agent_name
         actual_instruction = directive.instruction
         actual_title = directive.title
-        subgoal_state = None
-        if isinstance(raw_subgoal, dict) and raw_subgoal and not terminal_redirect:
-            if subgoal_scheduler is None:
-                raise RuntimeError(
-                    "typed subgoal projection requires the canonical Model scheduler"
-                )
-            decision = subgoal_scheduler(
-                raw_subgoal=raw_subgoal,
-                runtime_state=runtime.state,
-                requested_owner=actual_agent_name,
-                admitted=admitted,
-            )
-            disposition = str(decision.get("disposition") or "invalid")
-            subgoal_state = decision.get("state")
-            if disposition == "repeat":
-                # Hand the prior result back INTO the Supervisor's own react loop: no goto, no
-                # PARENT, no `_is_final_report`. The Supervisor keeps control and can answer the
-                # operator or route somewhere genuinely different. Terminating here instead would
-                # throw away a request whose work had actually succeeded.
-                prior = str(decision.get("summary") or "").strip()
-                refusals = int(decision.get("refusals") or 0)
-                if refusals >= _SUPERVISED_REPEAT_REFUSAL_CAP:
-                    # It ignored the hand-back. Stop asking and close the request with the result
-                    # it already had, rather than trading refusals until the step budget dies.
-                    max_seq = max(
-                        (
-                            _get_seq(message)
-                            for channel_key in channel_map.values()
-                            for message in runtime.state.get(channel_key, [])
-                        ),
-                        default=0,
-                    )
-                    tool_message = ToolMessage(
-                        content=(
-                            f"`{actual_agent_name}` has already completed this work in this "
-                            "request and was re-delegated again; ending with the existing result."
-                        ),
-                        name=name,
-                        tool_call_id=runtime.tool_call_id,
-                    )
-                    final_message = AIMessage(
-                        content=prior or "The requested actions have been completed.",
-                        name="Supervisor",
-                        additional_kwargs={
-                            "_is_final_report": True,
-                            "_turn_outcome": _TURN_OUTCOME_COMPLETED,
-                        },
-                    )
-                    _tag_msg(tool_message, max_seq + 1)
-                    _tag_msg(final_message, max_seq + 2)
-                    update = {
-                        "messages": [tool_message, final_message],
-                        "supervisor_messages": [tool_message, final_message],
-                        "_message_seq": max_seq + 3,
-                        "recursion_handback": True,
-                    }
-                    if isinstance(subgoal_state, dict):
-                        update["_subgoal_state"] = subgoal_state
-                    return Command(goto="__end__", update=update, graph=Command.PARENT)
-
-                handback = ToolMessage(
-                    content=(
-                        f"`{actual_agent_name}` was the last agent to execute and has already "
-                        "returned for this request, so it was NOT delegated to again. Its result "
-                        "is below — use it.\n\nRespond to the operator with it, or delegate to a "
-                        f"DIFFERENT specialist if something genuinely remains.\n\n{prior}".rstrip()
-                    ),
-                    name=name,
-                    tool_call_id=runtime.tool_call_id,
-                )
-                repeat_update: dict[str, Any] = {"messages": [handback]}
-                if isinstance(subgoal_state, dict):
-                    repeat_update["_subgoal_state"] = subgoal_state
-                return Command(update=repeat_update)
-            if disposition == "route":
-                actual_agent_name = str(decision.get("owner") or "")
-                if admitted is not None:
-                    actual_instruction = str(
-                        decision.get("summary") or actual_instruction
-                    )
-            else:
-                max_seq = max(
-                    (
-                        _get_seq(message)
-                        for channel_key in channel_map.values()
-                        for message in runtime.state.get(channel_key, [])
-                    ),
-                    default=0,
-                )
-                completed = disposition == "complete"
-                blocked = disposition in {"blocked", "duplicate"}
-                if completed or blocked:
-                    label = "Objective complete" if completed else "Blocked"
-                    detail = str(decision.get("summary") or outcome_summary or "").strip()
-                    tool_text = (
-                        f"Typed worker outcome terminalized the subgoal as {disposition}."
-                        if disposition in {"blocked", "complete"}
-                        else "Typed subgoal state denied duplicate execution at the same semantic revision."
-                    )
-                else:
-                    label = "Blocked"
-                    detail = str(decision.get("reason") or "Canonical subgoal authority rejected the transition.")
-                    tool_text = detail
-                tool_message = ToolMessage(
-                    content=tool_text,
-                    name=name,
-                    tool_call_id=runtime.tool_call_id,
-                )
-                final_message = AIMessage(
-                    content=f"**{label}**\n\n{detail}".rstrip(),
-                    name="Supervisor",
-                    additional_kwargs={
-                        "_is_final_report": True,
-                        "_turn_outcome": (
-                            _TURN_OUTCOME_COMPLETED if completed else _TURN_OUTCOME_BLOCKED
-                        ),
-                    },
-                )
-                _tag_msg(tool_message, max_seq + 1)
-                _tag_msg(final_message, max_seq + 2)
-                update = {
-                    "messages": [tool_message, final_message],
-                    "supervisor_messages": [tool_message, final_message],
-                    "_message_seq": max_seq + 3,
-                    "recursion_handback": True,
-                }
-                if isinstance(subgoal_state, dict):
-                    update["_subgoal_state"] = subgoal_state
-                return Command(
-                    goto="__end__",
-                    update=update,
-                    graph=Command.PARENT,
-                )
-        elif admitted is not None and outcome in {"blocked", "complete"}:
+        if admitted is not None and outcome in {"blocked", "complete"}:
             max_seq = max(
                 (
                     _get_seq(message)
@@ -20376,8 +20217,6 @@ def _create_handoff_tool(
             "messages": [acknowledgment, injected_human],
             "_message_seq": current_seq,
         }
-        if isinstance(subgoal_state, dict):
-            update_state["_subgoal_state"] = subgoal_state
         if terminal_redirect:
             update_state["recursion_handback"] = True
 
@@ -20388,11 +20227,7 @@ def _create_handoff_tool(
         # Track who is calling this agent so responses can be copied back
         # Store the calling agent's name in state for response routing
         # We need to detect the current agent from the message history
-        current_agent = (
-            subgoal_caller
-            if isinstance(raw_subgoal, dict) and raw_subgoal and subgoal_caller
-            else caller_agent_name if caller_agent_name != actual_agent_name else None
-        )
+        current_agent = caller_agent_name if caller_agent_name != actual_agent_name else None
         if current_agent is None:
             for channel_name, channel_key in channel_map.items():
                 if runtime.state.get(channel_key) and len(runtime.state.get(channel_key, [])) > 0:
@@ -20556,16 +20391,22 @@ def _answered_step_repeat_command(
     answer: str,
     refusals: int,
     outcome: str = _TURN_OUTCOME_CHECKPOINT,
+    completed: bool = False,
     *,
     channels: Iterable[str],
 ) -> Command:
-    """Refuse re-sending a step that already answered: hand its answer back once, then end the request with it."""
+    """Refuse re-sending a step whose result Sage holds (an answer without effect, or a completed action): hand the
+    result back once, then end the request with it."""
     if refusals < _SUPERVISED_REPEAT_REFUSAL_CAP:
+        reason = ("this step would run an action that already completed in this request: the same approved action, "
+                  "with executor verdict `achieved` and every task it issued completed by Sage's Mythic read. It was "
+                  "not run again. Sage's record of that step is below" if completed else
+                  "this is the step that just returned, sent again unchanged, and it issued no Mythic task, so it "
+                  "would return the same result. Its result is below")
         return Command(update={"messages": [ToolMessage(
-            content=(f"Delegation to {agent_name} was not dispatched: this is the step that just returned, sent "
-                     "again unchanged, and it issued no Mythic task, so it would return the same result. Its result "
-                     "is below. Answer the operator with respond_to_user, or send a different step if something "
-                     f"remains.\n\n{answer}"),
+            content=(f"Delegation to {agent_name} was not dispatched: {reason}. Answer the operator with "
+                     "respond_to_user, or send a different step if something remains."
+                     f"\n\n{answer}"),
             name=tool_name,
             tool_call_id=runtime.tool_call_id,
         )]})
@@ -20574,7 +20415,8 @@ def _answered_step_repeat_command(
         default=0,
     )
     tool_message = ToolMessage(
-        content=f"{agent_name} was sent the step that already answered again; ending with its result.",
+        content=(f"{agent_name} was sent the action that already completed again; ending with Sage's record of it."
+                 if completed else f"{agent_name} was sent the step that already answered again; ending with its result."),
         name=tool_name,
         tool_call_id=runtime.tool_call_id,
     )

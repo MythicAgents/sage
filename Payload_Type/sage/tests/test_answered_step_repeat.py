@@ -20,10 +20,12 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import StructuredTool, ToolException, tool
+from langgraph.checkpoint.memory import InMemorySaver
 import pytest
 
 _HARNESS_PATH = Path(__file__).resolve().with_name("test_scripted_handoff.py")
@@ -36,6 +38,9 @@ from ai.langgraph import model as model_module  # noqa: E402
 from ai.langgraph import step_bounds as sb  # noqa: E402
 from tests import test_step_bounds as native  # noqa: E402
 from tests.test_step_bounds import probe  # noqa: E402,F401
+from sage_chat.headless import build_chat_request  # noqa: E402
+from sage_chat.service import bind_channel_thread_id  # noqa: E402
+from sage_chat.session import drop_channel_session  # noqa: E402
 
 READ = {"handoff_title": "Fetch task 88 output", "handoff_instruction": "Fetch task 88 output.",
         "allowed_capabilities": ["control_plane"], "expected_result": "Task 88 output."}
@@ -234,6 +239,196 @@ def test_an_already_achieved_verdict_is_not_delegated_again(monkeypatch):
     assert "task=41" in str(final.content)  # the existing proof is named
     assert final.additional_kwargs["_turn_outcome"] == "checkpoint"
     assert _stops(captured) == []
+
+
+# --- assembled: native chat, an action that already completed is not executed again ------------------------------
+#
+# A step that names its action (Sage itself proposes a collect-graph step's call, or a selected candidate's) and that
+# already completed in this request is not executed again: Sage derives the call it would propose, compares its
+# approval fingerprint with the call that ran, and reads Sage's own record of how that step ended (executor verdict,
+# declared effects, Mythic task reads). Only a complete record returns the original result; anything less dispatches
+# the step to its own approval card, as before.
+#
+# Recorded: the collect-graph brief shape of a retained supervised run's first Supervisor step (one procedure, one
+# callback, the domain as its only target; Phoenix TOOL span 101 of the 2026-11-10 run), with the domain renamed, and
+# that run's re-send titles for the paraphrase. Synthetic: the repeats, the capability result, the Mythic task reads
+# and every mutation below. The scripted Supervisor proves the handoff boundary, not that a real model re-sends.
+
+COLLECTED = {
+    "ok": True, "verdict": "achieved", "capability": "collect-graph",
+    "action": {"name": "collect-graph", "target": "north.test", "effects": ["graph-built:north.test"]},
+    "issued": [{"task_id": 41, "command": "sharphound"}], "recorded_effects": ["graph-built:north.test"],
+    "achieved_effects": ["graph-built:north.test"],
+}
+TASK_DONE = {"status": "success", "completed": True, "command_name": "sharphound"}
+RECORDED_COLLECT = {"handoff_title": "Collect BloodHound data for north.test", **native.BRIEF,
+                    "handoff_instruction": "Collect BloodHound data for north.test from our callback.",
+                    "allowed_capabilities": ["collect-graph"], "targets": ["north.test"],
+                    "expected_result": "SharpHound collection ZIP ingested into BloodHound covering north.test"}
+PARAPHRASE = {**RECORDED_COLLECT, "handoff_title": "SharpHound collection for north.test",
+              "handoff_instruction": "Run SharpHound for north.test and ingest the results.",
+              "expected_result": "A fresh graph of north.test."}
+
+
+async def _collect_native(script: list, *, payload: dict, task: dict, follow_up: str = "") -> SimpleNamespace:
+    """The native step-bounds driver with an inert collect-graph capability and Sage's Mythic task reads, accepting
+    the first card only; `follow_up` sends a new operator message once the first request has ended."""
+    ran: list = []
+
+    @tool
+    async def execute_capability(action: dict | str, inputs: dict | str | None = None) -> str:
+        """Run one catalog capability."""
+        ran.append(action)
+        model.mythic_client._task_source_request_ids = {"41": "1"}
+        return json.dumps(payload)
+
+    model = model_module.Model(
+        provider="openai", model="gpt-4o-mini", system_prompt="offline completed action",
+        config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
+        task_id=0, agent_task_id="completed-action", mode="supervised", operation_id=1, channel_id=1, apitoken_id=0,
+    )
+    sink = MagicMock()
+    sink.get_tools.side_effect = lambda names: [execute_capability] if "execute_capability" in names else []
+    sink._recon_snapshot_cache = {("list_callbacks", "all"): [{"id": 5, "host": "WORKSTATION-5"}]}
+    sink._engagement_footholds = [
+        SimpleNamespace(callback_id="5", host="WORKSTATION-5", forest="north.test", identity="NORTH\\operator"),
+        SimpleNamespace(callback_id="5", host="WORKSTATION-5", forest="south.test", identity="SOUTH\\operator"),
+    ]
+    sink._task_source_request_ids = {}
+
+    async def records(ids):
+        return {41: dict(task)} if task else {}
+
+    async def rows(task_id):
+        if not task:
+            raise RuntimeError("task read failed")
+        return ([{"response_text": "collection staged"}], None)
+
+    sink._step_task_records = records
+    sink._task_output_rows = rows
+    model.mythic_client = sink
+    model._payload_names = []
+    model.memory = InMemorySaver()
+    fake = native._NativeScriptedModel(messages=iter(script))
+    model._get_base_chat_model = lambda *a, **k: fake
+    model._native_chat_explicit_hitl = True
+    model.command_name = "chat"
+    model._rebuild_graph()
+    chat = native._NativeDriverChat(model)
+    try:
+        first = build_chat_request(native.ORIGINAL, channel_id=1, operation_id=1, request_id=1,
+                                   config={"mode": "supervised"})
+        bind_channel_thread_id(first, model)
+        await chat.chat(first)
+        cards = native._cards(chat)
+        if cards:
+            second = build_chat_request("", channel_id=1, operation_id=1, request_id=2, config={"mode": "supervised"})
+            second.InputResponse = native._input_response("accept", cards[0])
+            await chat.chat(second)
+        if follow_up:
+            await chat.chat(build_chat_request(follow_up, channel_id=1, operation_id=1, request_id=3,
+                                               config={"mode": "supervised"}))
+        snapshot = await model.graph.aget_state(model._graph_run_config(model._session_thread_id()))
+        values = snapshot.values
+        return SimpleNamespace(
+            executions=len(ran),
+            cards=sum(1 for card in native._cards(chat) if card.get("status") == "pending"),
+            dispatches=sum(1 for m in values.get("mythic_operator_messages", []) if isinstance(m, HumanMessage)
+                           and m.additional_kwargs.get("_delegated_to") == "Mythic_Operator"),
+            supervisor=list(values.get("supervisor_messages", [])),
+        )
+    finally:
+        await drop_channel_session(build_chat_request("", channel_id=1, operation_id=1))
+
+
+def _collect(script: list, *, payload: dict = COLLECTED, task: dict = TASK_DONE, follow_up: str = "") -> SimpleNamespace:
+    return asyncio.run(_collect_native(script, payload=payload, task=task, follow_up=follow_up))
+
+
+def _completed_handbacks(messages: list) -> list:
+    return [m for m in messages if isinstance(m, ToolMessage) and m.name == "transfer_to_Mythic_Operator"
+            and "already completed" in str(m.content)]
+
+
+@pytest.mark.parametrize("repeat", [RECORDED_COLLECT, PARAPHRASE], ids=["unchanged", "paraphrase"])
+def test_a_completed_action_sent_again_returns_its_verified_result_without_running_again(repeat):
+    run = _collect([native._call("transfer_to_Mythic_Operator", RECORDED_COLLECT, 1),
+                    native._call("transfer_to_Mythic_Operator", repeat, 2),
+                    AIMessage(content="The north.test graph was collected in task 41."), AIMessage(content="spare")])
+
+    assert (run.executions, run.cards, run.dispatches) == (1, 1, 1)
+    [handback] = _completed_handbacks(run.supervisor)
+    # Sage's own record of the original step, not the worker's prose.
+    assert sb.STEP_OUTCOME_MARKER in str(handback.content)
+    assert "task 41" in str(handback.content).casefold()
+    assert str(_final(run.supervisor).content) == "The north.test graph was collected in task 41."
+    assert _stops(run.supervisor) == []
+
+
+def test_a_second_repeat_of_a_completed_action_ends_the_request_with_its_result():
+    run = _collect([native._call("transfer_to_Mythic_Operator", RECORDED_COLLECT, 1),
+                    native._call("transfer_to_Mythic_Operator", PARAPHRASE, 2),
+                    native._call("transfer_to_Mythic_Operator", RECORDED_COLLECT, 3),
+                    AIMessage(content="never reached")])
+
+    assert (run.executions, run.cards, run.dispatches) == (1, 1, 1)
+    final = _final(run.supervisor)
+    assert sb.STEP_OUTCOME_MARKER in str(final.content)
+    assert final.additional_kwargs["_turn_outcome"] == "checkpoint"  # the request may want more than this action
+    assert _stops(run.supervisor) == []
+
+
+@pytest.mark.parametrize(("payload", "task"), [
+    ({**COLLECTED, "verdict": "partial", "ok": False}, TASK_DONE),
+    ({**COLLECTED, "missing_effects": ["graph-built:north.test"]}, TASK_DONE),
+    (COLLECTED, {**TASK_DONE, "completed": False, "status": "processing"}),
+    (COLLECTED, {**TASK_DONE, "status": "error"}),
+    (COLLECTED, None),
+], ids=["partial-verdict", "unconfirmed-effect", "task-pending", "task-error", "task-unread"])
+def test_a_repeat_of_an_action_not_known_complete_reaches_its_own_card(payload, task):
+    """Sage keeps what it knows and the uncertainty: no record short of complete returns the earlier result, and a
+    repeat is never run without the operator's own decision on its card."""
+    run = _collect([native._call("transfer_to_Mythic_Operator", RECORDED_COLLECT, 1),
+                    native._call("transfer_to_Mythic_Operator", RECORDED_COLLECT, 2),
+                    AIMessage(content="spare"), AIMessage(content="spare")], payload=payload, task=task)
+
+    assert (run.executions, run.cards, run.dispatches) == (1, 2, 2)
+    assert _completed_handbacks(run.supervisor) == []
+
+
+def test_a_status_read_after_a_completed_action_is_dispatched():
+    status = {"handoff_title": "Check collection task 41", "handoff_instruction": "Read task 41's current status.",
+              "allowed_capabilities": ["control_plane"], "expected_result": "Task 41's status."}
+    run = _collect([native._call("transfer_to_Mythic_Operator", RECORDED_COLLECT, 1),
+                    native._call("transfer_to_Mythic_Operator", status, 2),
+                    AIMessage(content="Task 41 is complete.", name="Mythic_Operator"),
+                    AIMessage(content="Final answer."), AIMessage(content="spare")])
+
+    assert (run.executions, run.cards, run.dispatches) == (1, 1, 2)
+    assert _completed_handbacks(run.supervisor) == []
+
+
+def test_a_different_action_on_the_same_worker_reaches_its_own_card():
+    """Same procedure, worker and callback, another domain: a different action (the recorded near-matches were the
+    same capability, callback and domain with another account or ticket)."""
+    other = {**RECORDED_COLLECT, "targets": ["south.test"], "handoff_title": "Collect BloodHound data for south.test"}
+    run = _collect([native._call("transfer_to_Mythic_Operator", RECORDED_COLLECT, 1),
+                    native._call("transfer_to_Mythic_Operator", other, 2),
+                    AIMessage(content="spare"), AIMessage(content="spare")])
+
+    assert (run.executions, run.cards, run.dispatches) == (1, 2, 2)
+    assert _completed_handbacks(run.supervisor) == []
+
+
+def test_the_same_action_in_a_new_request_reaches_its_own_card():
+    run = _collect([native._call("transfer_to_Mythic_Operator", RECORDED_COLLECT, 1),
+                    AIMessage(content="The north.test graph was collected in task 41."),
+                    native._call("transfer_to_Mythic_Operator", RECORDED_COLLECT, 2),
+                    AIMessage(content="spare"), AIMessage(content="spare")],
+                   follow_up="Collect the north.test graph again.")
+
+    assert run.executions == 1 and run.cards == 2
+    assert _completed_handbacks(run.supervisor) == []
 
 
 # --- BloodHound: an answered analysis is not asked again --------------------------------------------------------

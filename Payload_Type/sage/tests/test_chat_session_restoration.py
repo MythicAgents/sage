@@ -692,6 +692,27 @@ def test_spent_steps_and_denials_survive_a_restored_resume():
     assert len(second.effects) == 1
 
 
+@pytest.mark.parametrize("saved_by", ["current", "earlier-release"])
+def test_a_card_saved_with_or_without_the_retired_repeat_counter_resumes_once(saved_by):
+    """Releases before the handoff's back-to-back refusal was retired saved its refusal count with a pending card; a
+    card saved by one still resumes after an upgrade, and the current release no longer saves the count."""
+    async def scenario():
+        first, card = await _raise_card()
+        record = await load_channel_session_record(OPERATION, CHANNEL)
+        authority = record["pending"]["lifecycle"]["authority"]
+        saved = "repeat_refusals" in authority
+        if saved_by == "earlier-release":
+            authority["repeat_refusals"] = 1
+            await chat_session.save_channel_session_record(record)
+        second = _Process(_after_card_script())
+        await second.chat.chat(_decided_answer("accept", card))
+        return saved, second
+
+    saved, second = asyncio.run(scenario())
+    assert saved is False
+    assert len(second.effects) == 1
+
+
 def test_an_exported_ledger_never_carries_text_bodies():
     from ai.langgraph.request_events import RequestEventLedger
 

@@ -29,7 +29,8 @@ from . import task_evidence
 # 3: it also carries the step's resolved bounds and their sources, blocked calls, and the final-answer status.
 # 4: a step rejected by scope also carries Sage's display-safe record of the refused proposal.
 # 5: it also carries each terminal executor result of the step (`executor_results`).
-STEP_OUTCOME_VERSION = 5
+# 6: an executor result also carries the approval fingerprint of the call that produced it (`action_digest`).
+STEP_OUTCOME_VERSION = 6
 QUEUED_PREFIX = "[Queued]"
 
 # Sage's reserved step-report forms: distinctive, bracketed strings that only Sage's own code emits when a step runs
@@ -489,6 +490,9 @@ def executor_result(payload: Mapping[str, Any]) -> dict[str, Any]:
               "task_ids": [row["task_id"] for row in payload.get("issued") or []
                            if isinstance(row, Mapping) and row.get("task_id") is not None],
               "recorded": recorded, "unconfirmed": unconfirmed}
+    if payload.get("action_digest"):
+        # The approval fingerprint of the executed call, paired by the caller: what a repeat is compared with.
+        result["action_digest"] = str(payload["action_digest"])
     intent = action.get("intent") if isinstance(action.get("intent"), Mapping) else {}
     if isinstance(intent.get("credential_material"), Mapping):
         # The reviewed material the operator approved as this step's input: references only, never a value.
@@ -498,6 +502,32 @@ def executor_result(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 VERIFICATION_LEAD = "**Sage verification:**"
+
+
+def task_succeeded(task: Mapping[str, Any]) -> bool:
+    """Whether Sage's own Mythic read of one task (a step reference) shows it completed with a success status."""
+    status = str(task.get("status") or "").strip().casefold()
+    return task.get("read") == "ok" and task.get("completed") is True and status in task_evidence._SUCCESS_STATES
+
+
+def action_state(outcome: Mapping[str, Any], action_digest: str) -> str:
+    """How this step outcome records the call with this approval fingerprint: "" when the step ran no such call,
+    "complete" when Sage's record shows the whole action done, else "incomplete".
+
+    Complete means the executor verdict is `achieved`, none of its declared effects is unconfirmed, the step ended
+    without a pending or unknown submission, and every task the action or the step issued has Sage's own read showing
+    it completed with a success status. A worker's "done", a pending receipt or a settled reservation is not one."""
+    digest = str(action_digest or "")
+    result = next((item for item in outcome.get("executor_results") or []
+                   if digest and item.get("action_digest") == digest), None)
+    if result is None:
+        return ""
+    tasks = {str(task.get("task_id")): task for task in (outcome.get("references") or {}).get("tasks") or []}
+    issued = {str(task_id) for task_id in [*result.get("task_ids", []), *(outcome.get("tasks_issued") or [])]}
+    complete = (result.get("verdict") == "achieved" and not result.get("unconfirmed")
+                and outcome.get("status") not in {StepStatus.TASK_PENDING.value, StepStatus.SUBMISSION_UNKNOWN.value}
+                and all(task_succeeded(tasks.get(task_id) or {}) for task_id in issued))
+    return "complete" if complete else "incomplete"
 
 
 def verdict_lines(outcomes: Iterable[Mapping[str, Any]]) -> list[str]:
@@ -530,7 +560,7 @@ def verdict_lines(outcomes: Iterable[Mapping[str, Any]]) -> list[str]:
             # Output can be read when the record is not (`read: ok`, no status): that status is still unread.
             if task.get("read") != "ok" or not status.strip() or task.get("completed") is None:
                 statuses.append(f"task {task_id} status not read")
-            elif task.get("completed") is not True or status.strip().casefold() not in task_evidence._SUCCESS_STATES:
+            elif not task_succeeded(task):
                 statuses.append(f"task {task_id} `{status}`"
                                 + ("" if task.get("completed") is True else " (not completed)"))
         if statuses:

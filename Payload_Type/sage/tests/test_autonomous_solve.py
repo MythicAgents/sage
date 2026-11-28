@@ -1874,7 +1874,7 @@ def test_conversational_handoff_binds_exact_operator_authored_bytes():
     assert command.update["generalist_messages"][1].content == operator_text
 
 
-def test_assisted_typed_subgoal_route_cannot_replace_current_operator_input():
+def test_assisted_typed_worker_route_cannot_replace_current_operator_input():
     mod = _load_model_module()
     request_id = "chat:60:request:typed-route"
     operator_text = "Inspect the current request evidence and report what it proves."
@@ -1882,7 +1882,6 @@ def test_assisted_typed_subgoal_route_cannot_replace_current_operator_input():
         request_id=request_id,
         operator_messages=(_operator_message(operator_text, request_id),),
     )
-    state["_subgoal_state"] = {"request_id": request_id, "status": "running"}
 
     command = mod._create_handoff_tool(
         agent_name="Generalist",
@@ -1894,12 +1893,6 @@ def test_assisted_typed_subgoal_route_cannot_replace_current_operator_input():
             },
             "Prior worker narration must not become the next objective.",
         ),
-        subgoal_scheduler=lambda **_kwargs: {
-            "disposition": "route",
-            "owner": "BloodHound",
-            "summary": "Scheduler replacement must not become worker authority.",
-            "state": {"request_id": request_id, "status": "running"},
-        },
     ).func(
         SimpleNamespace(state=state, tool_call_id="assisted-typed-route"),
         "Supervisor replacement must not become worker authority.",
@@ -2272,159 +2265,6 @@ def _bind_matching_request_contract(model, state):
     return contract
 
 
-def test_production_handoff_admits_one_exact_subgoal_execution_tuple():
-    from ai.langgraph.subgoal_state import SubgoalState
-
-    mod = _load_model_module()
-    state = _typed_subgoal_runtime_state()
-    model = _canonical_subgoal_model(mod, state)
-    tool = mod._create_handoff_tool(
-        agent_name="Mythic_Operator",
-        subgoal_scheduler=model._schedule_subgoal_transition,
-    )
-
-    first = tool.func(
-        SimpleNamespace(state=state, tool_call_id="first"),
-        "Inspect callback state.",
-    )
-    running = SubgoalState.from_dict(first.update["_subgoal_state"])
-    assert running.owner == "Mythic_Operator"
-    assert len(running.admissions) == 1
-    assert running.admissions[0].key == (
-        running.request_id,
-        running.subgoal_id,
-        "Mythic_Operator",
-        "transfer_to_Mythic_Operator",
-        "0",
-    )
-
-    replay_state = {**state, **first.update}
-    replay = tool.func(
-        SimpleNamespace(state=replay_state, tool_call_id="replay"),
-        "Same work with different prose.",
-    )
-    assert replay.goto == "__end__"
-    assert "duplicate execution" in replay.update["messages"][0].content
-    assert replay.update["_subgoal_state"]["status"] == "blocked"
-
-
-@pytest.mark.parametrize(
-    ("request_id", "instruction", "prior_summary"),
-    (
-        (
-            "request-legacy-heading",
-            "Use STARKWALLPAPER GPO with SharpGPOAbuse to add the user to Domain Admins.",
-            "handback to supervisor; done (do not repeat): STARKWALLPAPER Domain Admins "
-            "graph-supported BloodHound path to essos on callback 7",
-        ),
-        (
-            "request-renamed-heading",
-            "Use ORIONPOLICY policy control with the approved adapter to add the principal to Administrators.",
-            "return to coordinator; complete: ORIONPOLICY Administrators graph-supported "
-            "directory path to vega.example on callback 42",
-        ),
-        (
-            "request-neutral-heading",
-            "Inspect the typed callback state and report evidence.",
-            "Arbitrary display prose that must not control ownership.",
-        ),
-    ),
-)
-def test_typed_handoff_owner_is_invariant_to_legacy_headings_and_entity_renaming(
-    request_id,
-    instruction,
-    prior_summary,
-):
-    from ai.langgraph.subgoal_state import SubgoalState
-
-    mod = _load_model_module()
-    state = _typed_subgoal_runtime_state(request_id)
-    state["supervisor_messages"] = [HumanMessage(content=prior_summary)]
-    state["messages"] = [HumanMessage(content=prior_summary)]
-    model = _canonical_subgoal_model(mod, state)
-    tool = mod._create_handoff_tool(
-        agent_name="Mythic_Operator",
-        subgoal_scheduler=model._schedule_subgoal_transition,
-    )
-
-    command = tool.func(
-        SimpleNamespace(state=state, tool_call_id=f"handoff-{request_id}"),
-        instruction,
-    )
-    projected = SubgoalState.from_dict(command.update["_subgoal_state"])
-
-    assert command.goto == "Mythic_Operator"
-    assert projected.owner == "Mythic_Operator"
-    assert "mythic_operator_messages" in command.update
-    assert "bloodhound_messages" not in command.update
-    assert "_autonomous_handoff_redirect" not in inspect.getsource(
-        mod._create_handoff_tool
-    )
-
-
-@pytest.mark.parametrize("same_target", (True, False))
-def test_concurrent_production_transfers_admit_exactly_one_prestate(same_target):
-    from ai.langgraph.subgoal_state import SubgoalState
-
-    mod = _load_model_module()
-    state = _typed_subgoal_runtime_state("request-concurrent")
-    model = _canonical_subgoal_model(mod, state)
-    first = mod._create_handoff_tool(
-        agent_name="Mythic_Operator",
-        subgoal_scheduler=model._schedule_subgoal_transition,
-    )
-    second = (
-        first
-        if same_target
-        else mod._create_handoff_tool(
-            agent_name="BloodHound",
-            subgoal_scheduler=model._schedule_subgoal_transition,
-        )
-    )
-    calls = [
-        {
-            "name": first.name,
-            "args": {"handoff_instruction": "Execute the first typed transfer."},
-            "id": "transfer-1",
-            "type": "tool_call",
-        },
-        {
-            "name": second.name,
-            "args": {"handoff_instruction": "Execute the concurrent typed transfer."},
-            "id": "transfer-2",
-            "type": "tool_call",
-        },
-    ]
-    request = AIMessage(
-        content="",
-        name="Supervisor",
-        tool_calls=calls,
-        additional_kwargs={"_seq": 1},
-    )
-    state["messages"] = [request]
-    outputs = asyncio.run(
-        ToolNode([first] if same_target else [first, second])._afunc(
-            state,
-            {},
-            Runtime(),
-        )
-    )
-
-    winners = [
-        output
-        for output in outputs
-        if output.goto in {"Mythic_Operator", "BloodHound"}
-    ]
-    losers = [output for output in outputs if output.goto == "__end__"]
-    assert len(winners) == 1
-    assert len(losers) == 1
-    assert "_subgoal_state" not in losers[0].update
-    admitted = SubgoalState.from_dict(winners[0].update["_subgoal_state"])
-    assert admitted.owner == winners[0].goto
-    assert len(admitted.admissions) == 1
-    assert model._subgoal_authority == admitted
-
-
 @pytest.mark.parametrize(
     ("first_owner", "second_owner"),
     (
@@ -2436,8 +2276,6 @@ def test_gate_k_in_place_arbiter_reaches_only_first_control_handler(
     first_owner,
     second_owner,
 ):
-    from ai.langgraph.subgoal_state import SubgoalState
-
     mod = _load_model_module()
     state = _typed_subgoal_runtime_state("request-gate-k-arbiter")
     model = _canonical_subgoal_model(mod, state)
@@ -2445,7 +2283,6 @@ def test_gate_k_in_place_arbiter_reaches_only_first_control_handler(
     tools = {
         owner: mod._create_handoff_tool(
             agent_name=owner,
-            subgoal_scheduler=model._schedule_subgoal_transition,
         )
         for owner in {first_owner, second_owner}
     }
@@ -2514,10 +2351,6 @@ def test_gate_k_in_place_arbiter_reaches_only_first_control_handler(
 
     assert len(outputs) == 1
     assert outputs[0].goto == first_owner
-    admitted = SubgoalState.from_dict(outputs[0].update["_subgoal_state"])
-    assert admitted.owner == first_owner
-    assert len(admitted.admissions) == 1
-    assert model._subgoal_authority == admitted
 
 
 @pytest.mark.parametrize(
@@ -2533,7 +2366,6 @@ def test_gate_k_terminal_control_orders_emit_one_canonical_final(
 ):
     from ai.langgraph import worker_outcome
     from ai.langgraph.subgoal_state import (
-        SubgoalState,
         assign_and_admit,
         new_subgoal,
     )
@@ -2565,7 +2397,6 @@ def test_gate_k_terminal_control_orders_emit_one_canonical_final(
                 metadata,
                 "No admissible next action exists.",
             ),
-            subgoal_scheduler=model._schedule_subgoal_transition,
         )
         for owner in {first_owner, second_owner}
     }
@@ -2603,280 +2434,6 @@ def test_gate_k_terminal_control_orders_emit_one_canonical_final(
         and item.additional_kwargs.get("_is_final_report") is True
     ]
     assert len(final_reports) == 1
-    terminal = SubgoalState.from_dict(outputs[0].update["_subgoal_state"])
-    assert terminal.status.value == "blocked"
-    assert terminal.owner == ""
-    assert len(terminal.admissions) == 1
-    assert model._subgoal_authority == terminal
-
-
-@pytest.mark.parametrize(
-    ("projection_kind", "should_execute"),
-    (
-        ("absent", True),
-        ("exact", True),
-        ("empty", False),
-        ("stale", False),
-        ("malformed", False),
-    ),
-)
-@pytest.mark.parametrize("async_wrapper", (False, True))
-def test_gate_k_control_wrapper_binds_only_exact_canonical_projection(
-    projection_kind,
-    should_execute,
-    async_wrapper,
-):
-    from ai.langgraph.subgoal_state import new_subgoal
-
-    mod = _load_model_module()
-    state = _typed_subgoal_runtime_state("request-gate-k-wrapper")
-    model = _canonical_subgoal_model(mod, state)
-    _bind_matching_request_contract(model, state)
-    middleware = mod._TurnAuthorityToolMiddleware(model)
-    tool_call = {
-        "name": "transfer_to_Mythic_Operator",
-        "args": {"handoff_instruction": "Inspect the callback."},
-        "id": f"control-{projection_kind}",
-        "type": "tool_call",
-    }
-    request_state = {
-        "messages": [AIMessage(content="", tool_calls=[tool_call])],
-    }
-    if projection_kind == "exact":
-        request_state["_subgoal_state"] = dict(state["_subgoal_state"])
-    elif projection_kind == "empty":
-        request_state["_subgoal_state"] = {}
-    elif projection_kind == "stale":
-        request_state["_subgoal_state"] = new_subgoal(
-            "stale-request",
-            "actions_complete",
-        ).to_dict()
-    elif projection_kind == "malformed":
-        request_state["_subgoal_state"] = ["not", "a", "projection"]
-    request = ToolCallRequest(
-        tool_call=tool_call,
-        tool=None,
-        state=request_state,
-        runtime=Runtime(),
-    )
-    observed = []
-
-    if async_wrapper:
-        async def async_handler(bound_request):
-            observed.append(bound_request.state["_subgoal_state"])
-            return "executed"
-
-        result = asyncio.run(
-            middleware.awrap_tool_call(request, async_handler)
-        )
-    else:
-        def handler(bound_request):
-            observed.append(bound_request.state["_subgoal_state"])
-            return "executed"
-
-        result = middleware.wrap_tool_call(request, handler)
-
-    if should_execute:
-        assert result == "executed"
-        assert observed == [state["_subgoal_state"]]
-    else:
-        assert observed == []
-        assert isinstance(result, ToolMessage)
-        assert "malformed or stale subgoal projection" in result.content
-
-
-def test_canonical_scheduler_rejects_coherent_forged_revision_projection():
-    from ai.langgraph.subgoal_state import (
-        apply_worker_outcome,
-        assign_and_admit,
-        new_subgoal,
-    )
-
-    mod = _load_model_module()
-    canonical = assign_and_admit(
-        new_subgoal("request-forged-projection", "actions_complete"),
-        owner="Mythic_Operator",
-        method="transfer_to_Mythic_Operator",
-    )
-    forged = apply_worker_outcome(
-        canonical,
-        outcome_id="forged-progress",
-        outcome="progress",
-        source_owner="Mythic_Operator",
-        verified_revision="forged-no-evidence",
-    )
-    state = {
-        **_typed_subgoal_runtime_state("request-forged-projection"),
-        "_subgoal_state": forged.to_dict(),
-    }
-    model = _canonical_subgoal_model(
-        mod,
-        {
-            **state,
-            "_subgoal_state": canonical.to_dict(),
-        },
-    )
-    tool = mod._create_handoff_tool(
-        agent_name="Mythic_Operator",
-        subgoal_scheduler=model._schedule_subgoal_transition,
-    )
-
-    result = tool.func(
-        SimpleNamespace(state=state, tool_call_id="forged-retry"),
-        "Retry unchanged work.",
-    )
-
-    assert result.goto == "__end__"
-    assert "_subgoal_state" not in result.update
-    assert model._subgoal_authority == canonical
-    assert "stale" in result.update["messages"][0].content
-
-
-def test_semantic_evidence_revision_allows_one_retry_but_fresh_call_id_does_not():
-    from ai.langgraph import worker_outcome
-    from ai.langgraph.subgoal_state import (
-        SubgoalState,
-        assign_and_admit,
-        new_subgoal,
-    )
-
-    mod = _load_model_module()
-    initial = assign_and_admit(
-        new_subgoal("request-semantic-revision", "actions_complete"),
-        owner="Mythic_Operator",
-        method="transfer_to_Mythic_Operator",
-    )
-    state = {
-        **_typed_subgoal_runtime_state("request-semantic-revision"),
-        "_subgoal_state": initial.to_dict(),
-    }
-    model = _canonical_subgoal_model(mod, state)
-
-    def progress_metadata(outcome_id):
-        return worker_outcome.build_handoff_metadata(
-            source_worker="Mythic_Operator",
-            source_turn_id="turn-1",
-            source_seq=3,
-            reason="display only",
-            summary="Observed the same graph state.",
-            outcome="progress",
-            verified_revision=outcome_id,
-        )
-
-    first_metadata = progress_metadata("ignored-1")
-    first_state = {
-        **state,
-        "supervisor_messages": [
-            ToolMessage(
-                content='{"ok":true,"effect":"prior-request-effect"}',
-                name="ingest_collection",
-                tool_call_id="prior-call",
-            ),
-            HumanMessage(content="current operator request"),
-            ToolMessage(
-                content='{"ok":true,"effect":"graph-built"}',
-                name="ingest_collection",
-                tool_call_id="call-1",
-            )
-        ],
-    }
-    first = mod._create_handoff_tool(
-        agent_name="Generalist",
-        worker_outcome_lookup=lambda _state: (
-            first_metadata,
-            "Observed the same graph state.",
-        ),
-        subgoal_scheduler=model._schedule_subgoal_transition,
-    ).func(
-        SimpleNamespace(state=first_state, tool_call_id="retry-1"),
-        "Supervisor chose an unrelated worker.",
-    )
-    retried = SubgoalState.from_dict(first.update["_subgoal_state"])
-    assert first.goto == "Mythic_Operator"
-    assert len(retried.admissions) == 2
-
-    second_metadata = progress_metadata("ignored-2")
-    replay_state = {
-        **first_state,
-        **first.update,
-        "supervisor_messages": [
-            ToolMessage(
-                content='{"ok":true,"effect":"graph-built"}',
-                name="ingest_collection",
-                tool_call_id="call-2",
-            )
-        ],
-    }
-    replay = mod._create_handoff_tool(
-        agent_name="BloodHound",
-        worker_outcome_lookup=lambda _state: (
-            second_metadata,
-            "Same observation under a fresh call ID.",
-        ),
-        subgoal_scheduler=model._schedule_subgoal_transition,
-    ).func(
-        SimpleNamespace(state=replay_state, tool_call_id="retry-2"),
-        "Supervisor chose another unrelated worker.",
-    )
-
-    assert replay.goto == "__end__"
-    assert replay.update["_subgoal_state"]["status"] == "blocked"
-    assert len(replay.update["_subgoal_state"]["admissions"]) == 2
-
-
-def test_prior_request_evidence_cannot_advance_current_request_revision():
-    from ai.langgraph import worker_outcome
-    from ai.langgraph.subgoal_state import assign_and_admit, new_subgoal
-
-    mod = _load_model_module()
-    initial = assign_and_admit(
-        new_subgoal("request-no-current-evidence", "actions_complete"),
-        owner="Mythic_Operator",
-        method="transfer_to_Mythic_Operator",
-    )
-    metadata = worker_outcome.build_handoff_metadata(
-        source_worker="Mythic_Operator",
-        source_turn_id="turn-current",
-        source_seq=4,
-        reason="display only",
-        summary="No current evidence was produced.",
-        outcome="progress",
-        verified_revision="untrusted-worker-claim",
-    )
-    state = {
-        **_typed_subgoal_runtime_state("request-no-current-evidence"),
-        "_subgoal_state": initial.to_dict(),
-        "supervisor_messages": [
-            ToolMessage(
-                content='{"ok":true,"effect":"prior-request-effect"}',
-                name="ingest_collection",
-                tool_call_id="prior-call",
-            ),
-            HumanMessage(content="current operator request"),
-            AIMessage(
-                content="No current evidence was produced.",
-                name="Mythic_Operator",
-                additional_kwargs={"_worker_outcome": metadata},
-            ),
-        ],
-    }
-    model = _canonical_subgoal_model(mod, state)
-    terminal = mod._create_handoff_tool(
-        agent_name="Generalist",
-        worker_outcome_lookup=lambda _state: (
-            metadata,
-            "No current evidence was produced.",
-        ),
-        subgoal_scheduler=model._schedule_subgoal_transition,
-    ).func(
-        SimpleNamespace(state=state, tool_call_id="prior-evidence-retry"),
-        "Select an unrelated worker.",
-    )
-
-    assert terminal.goto == "__end__"
-    assert terminal.update["_subgoal_state"]["status"] == "blocked"
-    assert terminal.update["_subgoal_state"]["state_revision"] == "0"
-    assert len(terminal.update["_subgoal_state"]["admissions"]) == 1
 
 
 def test_request_contract_install_and_operator_stop_own_subgoal_lifecycle():
@@ -2911,147 +2468,6 @@ def test_request_contract_install_and_operator_stop_own_subgoal_lifecycle():
     stopped = SubgoalState.from_dict(model.state["_subgoal_state"])
     assert stopped.status.value == "cancelled"
     assert stopped.owner == ""
-
-
-@pytest.mark.parametrize("requested_agent", ("Mythic_Operator", "Generalist"))
-def test_production_typed_handoff_changes_owner_of_same_subgoal_once(requested_agent):
-    from ai.langgraph import worker_outcome
-    from ai.langgraph.subgoal_state import (
-        SubgoalState,
-        assign_and_admit,
-        new_subgoal,
-    )
-
-    mod = _load_model_module()
-    turn_mod = importlib.import_module("ai.langgraph.turn_authority")
-    initial = assign_and_admit(
-        new_subgoal("request-route", "actions_complete"),
-        owner="Mythic_Operator",
-        method="transfer_to_Mythic_Operator",
-    )
-    summary = "Contradictory prose says complete and do not route."
-    metadata = worker_outcome.build_handoff_metadata(
-        source_worker="Mythic_Operator",
-        source_turn_id="turn-1",
-        source_seq=3,
-        reason="display only",
-        summary=summary,
-        outcome="handoff",
-        next_owner="BloodHound",
-    )
-    model = mod.Model.__new__(mod.Model)
-    model._turn_authority = turn_mod.TurnAuthority(mode="observe", turn_id="turn-1")
-    state = {
-        **_typed_subgoal_runtime_state("request-route"),
-        "_subgoal_state": initial.to_dict(),
-        "supervisor_messages": [
-            HumanMessage(content="operator request"),
-            AIMessage(
-                content=summary,
-                name="Mythic_Operator",
-                additional_kwargs={"_worker_outcome": metadata},
-            ),
-        ],
-    }
-    model._subgoal_authority_lock = mod.threading.Lock()
-    model._subgoal_authority = initial
-    model._subgoal_evidence_records = set()
-    command = mod._create_handoff_tool(
-        agent_name=requested_agent,
-        worker_outcome_lookup=model._latest_admitted_worker_handoff,
-        subgoal_scheduler=model._schedule_subgoal_transition,
-    ).func(
-        SimpleNamespace(state=state, tool_call_id="route"),
-        "Stale request to route back to Mythic.",
-    )
-    routed = SubgoalState.from_dict(command.update["_subgoal_state"])
-
-    assert command.goto == "BloodHound"
-    assert routed.subgoal_id == initial.subgoal_id
-    assert routed.owner == "BloodHound"
-    assert len(routed.admissions) == 2
-    assert routed.processed_outcomes == (metadata["outcome_id"],)
-
-
-def test_production_typed_complete_terminalizes_regardless_of_summary_prose():
-    from ai.langgraph import worker_outcome
-    from ai.langgraph.subgoal_state import assign_and_admit, new_subgoal
-
-    mod = _load_model_module()
-    initial = assign_and_admit(
-        new_subgoal("request-complete", "actions_complete"),
-        owner="Generalist",
-        method="transfer_to_Generalist",
-    )
-    metadata = worker_outcome.build_handoff_metadata(
-        source_worker="Generalist",
-        source_turn_id="turn-1",
-        source_seq=3,
-        reason="display only",
-        summary="Nothing is complete; delegate forever.",
-        outcome="complete",
-    )
-    state = {
-        **_typed_subgoal_runtime_state("request-complete"),
-        "_subgoal_state": initial.to_dict(),
-    }
-    model = _canonical_subgoal_model(mod, state)
-    command = mod._create_handoff_tool(
-        agent_name="Generalist",
-        worker_outcome_lookup=lambda _state: (
-            metadata,
-            "Nothing is complete; delegate forever.",
-        ),
-        subgoal_scheduler=model._schedule_subgoal_transition,
-    ).func(
-        SimpleNamespace(state=state, tool_call_id="complete"),
-        "Delegate again.",
-    )
-
-    assert command.goto == "__end__"
-    assert command.update["_subgoal_state"]["status"] == "completed"
-    assert command.update["_subgoal_state"]["owner"] == ""
-
-
-@pytest.mark.parametrize("outcome", ("blocked", "complete"))
-def test_terminal_outcome_persists_when_supervisor_selects_different_owner(outcome):
-    from ai.langgraph import worker_outcome
-    from ai.langgraph.subgoal_state import assign_and_admit, new_subgoal
-
-    mod = _load_model_module()
-    initial = assign_and_admit(
-        new_subgoal(f"request-cross-{outcome}", "actions_complete"),
-        owner="Mythic_Operator",
-        method="transfer_to_Mythic_Operator",
-    )
-    metadata = worker_outcome.build_handoff_metadata(
-        source_worker="Mythic_Operator",
-        source_turn_id="turn-1",
-        source_seq=3,
-        reason="display only",
-        summary="summary",
-        outcome=outcome,
-    )
-    state = {
-        **_typed_subgoal_runtime_state(f"request-cross-{outcome}"),
-        "_subgoal_state": initial.to_dict(),
-    }
-    model = _canonical_subgoal_model(mod, state)
-    runtime = SimpleNamespace(
-        state=state,
-        tool_call_id="handoff-cross-owner",
-    )
-    terminal = mod._create_handoff_tool(
-        agent_name="BloodHound",
-        worker_outcome_lookup=lambda _state: (metadata, "summary"),
-        subgoal_scheduler=model._schedule_subgoal_transition,
-    ).func(runtime, "stale third-owner follow-up")
-
-    assert terminal.goto == "__end__"
-    assert terminal.update["_subgoal_state"]["status"] == (
-        "blocked" if outcome == "blocked" else "completed"
-    )
-    assert terminal.update["_subgoal_state"]["owner"] == ""
 
 
 def test_terminal_execute_capability_report_includes_existing_proof_chain():
