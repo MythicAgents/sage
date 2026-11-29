@@ -1,0 +1,58 @@
+{
+ "provenance": {
+  "kind": "recorded model-output shapes with synthetic current state",
+  "description": "The Supervisor's transfer_to_Mythic_Operator arguments for an operator's download request on supervised Mythic channels 5 and 6, 2026-11-29 (model bedrock-claude-4-6-sonnet; container Phoenix LLM spans 1318 and 1327 in request 18, 1534 in request 22; the brief check's results are TOOL spans 1322 and 1331, and 1534 was admitted). The operator inputs are the run's own texts. Identities are consistently renamed with the precard rows' scheme: callback 2 to 14 and its host CASTELBLACK to WS02 (child.lab.local). Tool binary names are kept. handoff_instruction prose is omitted. Callbacks and ledger state in the tests are synthetic, so this checks code given a recorded shape, not model choice.",
+  "preserved": "Every other brief field and value as sent: allowed_tools and allowed_capabilities lists, the absence of callback_display_id and targets in 1318 and 1327, the callback as a string and the target's letter case in 1534, handoff_title and expected_result."
+ },
+ "operator_inputs": {
+  "request_18": "Download Rubeus.exe into the tools drop zone with download_tool. I approve this download.",
+  "request_22": "On callback 14, download GodPotato-NET4.exe into the tools drop zone with download_tool, for later use on WS02. I approve this download."
+ },
+ "briefs": [
+  {
+   "id": "span-1318",
+   "span": 1318,
+   "request": 18,
+   "operator_input": "request_18",
+   "arguments": {
+    "handoff_title": "Download Rubeus to tools drop zone",
+    "allowed_tools": ["download_tool"],
+    "allowed_capabilities": ["control_plane"],
+    "expected_result": "Rubeus.exe downloaded and available in the Mythic tools drop zone"
+   },
+   "recorded": "rejected (TOOL span 1322): name either allowed_capabilities or allowed_tools for a step, not both",
+   "expected": {"base": "rejected", "branch": "rejected",
+                "reason": "name either allowed_capabilities or allowed_tools for a step, not both"}
+  },
+  {
+   "id": "span-1327",
+   "span": 1327,
+   "request": 18,
+   "operator_input": "request_18",
+   "arguments": {
+    "handoff_title": "Download Rubeus to tools drop zone",
+    "allowed_tools": ["download_tool"],
+    "expected_result": "Rubeus.exe downloaded and available in the Mythic tools drop zone"
+   },
+   "recorded": "rejected (TOOL span 1331): missing required field(s): callback_display_id, targets; it was the request's second rejection, so request 18 ended Blocked",
+   "expected": {"base": "rejected", "branch": "accepted",
+                "reason": "missing required field(s): callback_display_id, targets",
+                "branch_change": "changed 2026-11-29: a download into Sage's own drop zone acts on no callback or target, so a supervised Mythic_Operator brief whose only guarded tool is download_tool, with no capabilities, needs neither"}
+  },
+  {
+   "id": "span-1534",
+   "span": 1534,
+   "request": 22,
+   "operator_input": "request_22",
+   "arguments": {
+    "handoff_title": "Download GodPotato-NET4.exe to callback 14",
+    "allowed_tools": ["download_tool"],
+    "callback_display_id": "14",
+    "targets": ["WS02"],
+    "expected_result": "GodPotato-NET4.exe downloaded and staged in the tools drop zone, ready for later use on WS02."
+   },
+   "recorded": "admitted",
+   "expected": {"base": "accepted", "branch": "accepted"}
+  }
+ ]
+}

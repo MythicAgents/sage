@@ -242,6 +242,63 @@ def test_sharphound_pin_passes_the_check_before_the_card_when_absent(monkeypatch
     assert asyncio.run(mt._download_tool_precard_refusal("SharpHound.exe")) is None
 
 
+# --- A download step's brief names no callback or target (recorded brief 1327) -----------------------------------
+
+BRIEF_1327 = next(row for row in json.loads((Path(__file__).parent / "fixtures/model_input_boundaries/"
+                                             "download_tool_briefs.json").read_text())["briefs"]
+                  if row["id"] == "span-1327")["arguments"]
+
+
+def _download_from_brief_1327(monkeypatch, tmp_path, binary: str, decision: str = "accept"):
+    """Recorded brief 1327 (no callback, no targets) under request 18's text with `binary` in it; the worker's
+    `download_tool(binary)` is scripted (wiring only). SYNTHETIC: SharpHound.exe already sits in the drop zone, and
+    every network fetch is recorded and refused."""
+    import requests
+
+    from ai.langgraph import ttp_library
+
+    mt, split = _client(monkeypatch, tmp_path)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "SharpHound.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(ttp_library, "TOOLS_DIR", tools)
+    fetched = []
+
+    def refuse_fetch(url, *args, **kwargs):
+        fetched.append(url)
+        raise AssertionError("download_tool attempted a network fetch")
+
+    monkeypatch.setattr(requests, "get", refuse_fetch)
+    prompt = f"Download {binary} into the tools drop zone with download_tool. I approve this download."
+    script = [_call("transfer_to_Mythic_Operator", dict(BRIEF_1327), 1),
+              _call("download_tool", {"binary_filename": binary}, 2)]
+    run = asyncio.run(_run(mt, split, script, decision=decision, prompt=prompt))
+    assert [phase for phase, _content in run.briefs] == ["accepted"], run.briefs
+    assert run.issued == [] and fetched == []
+    return run
+
+
+def test_brief_1327_is_admitted_carded_once_and_its_accepted_download_finds_the_binary_present(monkeypatch, tmp_path):
+    run = _download_from_brief_1327(monkeypatch, tmp_path, "SharpHound.exe")
+
+    _carded_once_and_ran_once(run, task=False)
+    assert json.loads(_tool_results(run)[0])["status"] == "already_present"
+
+
+def test_brief_1327_rejected_at_its_card_runs_nothing(monkeypatch, tmp_path):
+    run = _download_from_brief_1327(monkeypatch, tmp_path, "SharpHound.exe", decision="reject")
+
+    assert len(run.cards) == 1
+    assert not any("already_present" in result for result in _tool_results(run))
+
+
+def test_brief_1327_with_an_unpinned_binary_is_refused_before_the_card(monkeypatch, tmp_path):
+    run = _download_from_brief_1327(monkeypatch, tmp_path, "Rubeus.exe")
+
+    assert run.cards == [] and _tool_results(run) == []
+    assert '"status": "no_download_metadata"' in _later_inputs_text(run, 2)
+
+
 # --- Each other moved refusal: one refusing case, one passing case ------------------------------------------------
 
 def _dead_after(mt, monkeypatch, *, dead: bool):

@@ -223,6 +223,71 @@ def test_rejection_count_is_consecutive():
     assert hb.rejection_count(events[:2]) == 0
 
 
+# --- a step that acts on no callback or target -----------------------------------------------------------------
+
+DOWNLOAD_ONLY = {"allowed_tools": ["download_tool"], "expected_result": "SharpHound.exe is in the tools drop zone."}
+
+
+@pytest.mark.parametrize("absent", [{}, {"callback_display_id": None, "targets": None},
+                                    {"callback_display_id": "", "targets": []}, {"allowed_tools": "download_tool"}])
+def test_a_download_only_step_needs_no_callback_or_targets(absent):
+    """Equivalent forms at the normalizer. The handoff tool's own schema rejects a bare-string tool list first."""
+    assert _errors(hb.HandoffBrief.from_args(**{**DOWNLOAD_ONLY, **absent})) == ()
+
+
+def test_a_download_step_that_names_a_callback_or_target_still_has_each_checked():
+    assert _errors(hb.HandoffBrief.from_args(**DOWNLOAD_ONLY, callback_display_id=3,
+                                             targets=["meereen.essos.local"])) == ()
+    for named, scope, field in (({"callback_display_id": 9}, _scope(), "callback_display_id"),
+                                ({"callback_display_id": 3}, _scope(bound="4"), "callback_display_id"),
+                                ({"targets": ["braavos.essos.local"]}, _scope(), "targets")):
+        errors = _errors(hb.HandoffBrief.from_args(**DOWNLOAD_ONLY, **named), scope)
+        assert len(errors) == 1 and errors[0].startswith(f"{field}:"), errors
+
+
+@pytest.mark.parametrize("fields, missing", [
+    ({"allowed_tools": ["download_tool", "issue_task_and_waitfor_task_output"]}, "callback_display_id, targets"),
+    ({"allowed_tools": ["add_credential"]}, "callback_display_id, targets"),
+    ({"allowed_tools": ["ingest_collection"]}, "callback_display_id, targets"),
+    ({"expected_result": ""}, "expected_result"),
+])
+def test_a_download_near_match_still_needs_what_it_lacks(fields, missing):
+    errors = _errors(hb.HandoffBrief.from_args(**{**DOWNLOAD_ONLY, **fields}))
+    assert len(errors) == 1 and errors[0].startswith(f"missing required field(s): {missing};"), errors
+    assert "allowed_tools are only `download_tool` acts on no callback or target" in errors[0]
+
+
+@pytest.mark.parametrize("capability", ["control_plane", "collect-graph"])
+def test_a_download_step_that_also_names_a_capability_is_rejected(capability):
+    errors = _errors(hb.HandoffBrief.from_args(**DOWNLOAD_ONLY, allowed_capabilities=[capability]))
+    assert "name either allowed_capabilities or allowed_tools for a step, not both" in errors
+
+
+def _acts_on_no_callback_or_target(name: str) -> bool:
+    import inspect
+
+    from ai.langgraph.mythic_tools import SCOPE_REQUIREMENTS, MythicTools
+
+    parameters = inspect.signature(getattr(MythicTools, name)).parameters
+    return (name in model_module._worker_guarded_tool_names("Mythic_Operator") and name not in SCOPE_REQUIREMENTS
+            and not any("callback" in parameter or "target" in parameter for parameter in parameters))
+
+
+def test_each_untargeted_tool_is_a_guarded_operator_tool_with_no_callback_target_or_mythic_route():
+    assert hb.UNTARGETED_TOOLS and all(_acts_on_no_callback_or_target(name) for name in hb.UNTARGETED_TOOLS)
+    # The invariant can fail: a tool that takes a callback, or writes through a Mythic route, may not join.
+    assert not any(_acts_on_no_callback_or_target(name) for name in ("ingest_collection", "add_credential",
+                                                                     "issue_task_and_waitfor_task_output"))
+
+
+def test_the_built_handoff_tool_names_the_step_that_needs_no_callback_or_targets():
+    tool = model_module._create_handoff_tool(agent_name="Mythic_Operator", brief_check=lambda *a: None)
+    properties = tool.tool_call_schema.model_json_schema()["properties"]
+    for field in ("callback_display_id", "targets"):
+        assert ("or allowed_tools names only `download_tool`, which acts on no callback or target"
+                in properties[field]["description"]), properties[field]["description"]
+
+
 # --- assembled graph -------------------------------------------------------------------------------------------
 
 def _handoff(args: dict, call_id: str = "call_handoff_1", worker: str = "Mythic_Operator") -> AIMessage:

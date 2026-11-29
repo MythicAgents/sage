@@ -30,7 +30,15 @@ CONTROL_PLANE = "control_plane"
 # catalog step in an ordinary supervised request binds one current candidate (`catalog_binding`).
 BRIEF_COMPILED_PROCEDURES = frozenset({"collect-graph"})
 TARGET_FACING_WORKERS = frozenset({"Mythic_Operator"})
+# Guarded tools whose one action acts on no callback or target, so a step scoped to them alone names neither.
+# `download_tool` fetches a pinned, hash-checked binary into Sage's own tools/ and issues no Mythic task.
+UNTARGETED_TOOLS = frozenset({"download_tool"})
 REJECTIONS_BEFORE_STOP = 2
+
+
+def untargeted_tools_text() -> str:
+    """`UNTARGETED_TOOLS` as the brief's rejection text and the handoff tool's argument descriptions name them."""
+    return " or ".join(f"`{name}`" for name in sorted(UNTARGETED_TOOLS))
 
 _REFERENCE_RE = re.compile(r"^(task|@?cred):(\d+)$")
 _TASK_IN_TEXT_RE = re.compile(r"\btask\s*#?\s*(\d+)\b", re.IGNORECASE)
@@ -112,6 +120,11 @@ class HandoffBrief:
     @property
     def control_plane_only(self) -> bool:
         return self.allowed_capabilities == (CONTROL_PLANE,)
+
+    @property
+    def untargeted(self) -> bool:
+        """A step that names no procedure and only guarded tools that act on no callback or target."""
+        return bool(self.allowed_tools) and not self.allowed_capabilities and set(self.allowed_tools) <= UNTARGETED_TOOLS
 
     @property
     def off_catalog(self) -> bool:
@@ -454,16 +467,17 @@ def validate_brief(brief: HandoffBrief, *, worker: str, require_scope: bool, sco
         missing = ["expected_result"] if not brief.expected_result else []
         if not brief.control_plane_only:
             missing = [name for name, value in (
-                ("callback_display_id", brief.callback_display_id),
-                ("targets", brief.targets or candidate_bound),
+                ("callback_display_id", brief.callback_display_id or brief.untargeted),
+                ("targets", brief.targets or candidate_bound or brief.untargeted),
                 ("allowed_capabilities or allowed_tools", brief.allowed_capabilities or brief.allowed_tools),
             ) if not value] + missing
         if missing:
             errors.append(
                 f"missing required field(s): {', '.join(missing)}; a supervised {worker} step must name its "
                 "callback, targets, what its one guarded action may use (catalog procedures or tools) and its "
-                f"expected result, or set allowed_capabilities to [`{CONTROL_PLANE}`] for a step that only reads "
-                "Mythic or BloodHound records"
+                f"expected result (a step whose allowed_tools are only {untargeted_tools_text()} acts on no callback "
+                f"or target and names neither), or set allowed_capabilities to [`{CONTROL_PLANE}`] for a step that "
+                "only reads Mythic or BloodHound records"
             )
     if brief.callback_display_id:
         if scope.bound_callback and brief.callback_display_id != scope.bound_callback:

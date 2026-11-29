@@ -372,3 +372,27 @@ def test_requested_dcsync_accounts_parses_recorded_operator_forms(row):
     assert got == sorted(row["expected_accounts"]), (row["id"], got)
     assert result.refresh is row["expected_refresh"], (row["id"], result.refresh)
     assert result.note == row["expected_note"], (row["id"], result.note)
+
+
+# --- A download step names no callback or target (download_tool_briefs.json) ------------------------------------
+
+DOWNLOAD = json.loads((FIXTURES / "download_tool_briefs.json").read_text())
+
+
+@pytest.mark.parametrize("row", DOWNLOAD["briefs"], ids=[row["id"] for row in DOWNLOAD["briefs"]])
+def test_recorded_download_briefs_reach_the_brief_check_through_the_built_handoff_tool(
+        monkeypatch, tmp_path, no_network, row):
+    """Each recorded brief, under its request's operator input, through the built graph's handoff tool and brief
+    check. SYNTHETIC: the precard rows' live callbacks 13 (DC01) and 14 (WS02); no step reaches a guarded call."""
+    from tests.test_hitl_steer_current_intent import _call
+    from tests.test_precard_raw_task_refusals import _client as precard_client
+
+    mt, split = precard_client(monkeypatch, tmp_path)
+    run = asyncio.run(_run(mt, split, [_call("transfer_to_Mythic_Operator", dict(row["arguments"]), 1)],
+                           prompt=DOWNLOAD["operator_inputs"][row["operator_input"]]))
+
+    expected = row["expected"]
+    assert [phase for phase, _content in run.briefs] == [expected["branch"]], run.briefs
+    if expected["branch"] == "rejected":
+        assert expected["reason"] in run.briefs[0][1]
+    assert run.cards == [] and run.issued == []
