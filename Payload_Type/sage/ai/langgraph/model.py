@@ -45,6 +45,7 @@ from .mythic_tools import (
     GUARDED_TOOLS,
     collection_capability_binding,
     SAGE_TASK_HEARTBEAT_INTERVAL,
+    TaskPreIssueRefusal,
     _env_positive_int,
 )
 from .command_builder import TaskPreparationSchemaError
@@ -2204,6 +2205,21 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
     def after_model(self, state, runtime):
         return self._after_model_update(state)
 
+    async def _precard_refusal(self, check: str, argument) -> str | None:
+        """Run one of the issue path's pre-card checks on MythicTools. Any error means no refusal (fail-open): the
+        call goes to its card, and the issue path still decides after Accept."""
+        method = getattr(getattr(self._model, "mythic_client", None), check, None)
+        if not callable(method):
+            return None
+        try:
+            refusal = await method(argument)
+        except _COLLECTION_CONTROL_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.debug(f"pre-card check {check} skipped (fail-open): {type(exc).__name__}: {exc}")
+            return None
+        return refusal if isinstance(refusal, str) and refusal else None
+
     @hook_config(can_jump_to=["model"])
     async def aafter_model(self, state, runtime):
         prepared_message = None
@@ -2229,15 +2245,27 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
                 for index, call in enumerate(last_ai.tool_calls):
                     if (control_proposed or index != selected_guarded
                             or not isinstance(call, dict)
-                            or call.get("name") != "issue_task_and_waitfor_task_output"):
+                            or call.get("name") not in {"issue_task_and_waitfor_task_output", "download_tool"}):
                         kept.append(call)
                         continue
                     try:
+                        if call.get("name") == "download_tool":
+                            # The result download_tool would return after Accept without downloading anything.
+                            refusal = await self._precard_refusal(
+                                "_download_tool_precard_refusal", (call.get("args") or {}).get("binary_filename"))
+                            if refusal:
+                                raise TaskPreIssueRefusal(refusal)
+                            kept.append(call)
+                            continue
                         if not callable(preparer):
                             raise ValueError("task preparation is unavailable")
                         prepared = await preparer(call.get("args") or {})
                         call["args"] = prepared
                         prepared_message = last_ai
+                        # The issue path's own read-only refusals, on the arguments it will receive after Accept.
+                        refusal = await self._precard_refusal("_raw_task_precard_refusal", prepared)
+                        if refusal:
+                            raise TaskPreIssueRefusal(refusal)
                         kept.append(call)
                     except (TypeError, ValueError) as exc:
                         prepared_message = last_ai
@@ -2246,7 +2274,7 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
                         # wrong group) are correctable by the proposer from the refusal text, so both go back
                         # to it under the same repair budget and loop-breaker instead of ending its turn.
                         recoverable_verb_error = isinstance(
-                            exc, (UnsupportedExecutableVerbError, TaskPreparationSchemaError)
+                            exc, (UnsupportedExecutableVerbError, TaskPreparationSchemaError, TaskPreIssueRefusal)
                         )
                         note = f"[task preparation] Approval was not requested: {exc}"
                         last_ai.content = f"{_message_content_as_text(last_ai.content)}\n{note}".strip()

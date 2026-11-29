@@ -13,6 +13,7 @@ Run: PYTHONPATH=Payload_Type/sage .venv/bin/python -m pytest -q tests/test_task_
 from __future__ import annotations
 
 import asyncio
+import inspect
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -226,11 +227,15 @@ def test_control_plane_reads_stay_available_after_a_deferral():
     with _defer_after_issue():
         _issue(tools)
     assert tools._deferred_task_issue_blocker("whoami", 11), "sanity: the tasking path IS blocked"
-    # The blocker is reachable only from the task-issue path; no control-plane reader calls it.
+    # The blocker is reachable only from the task-issue path; no control-plane reader calls it. Its callers are the
+    # issue path itself and the issue path's check before a raw task's approval card, which runs the same block on
+    # the prepared task so a call the issue path would refuse is never carded.
     source = Path(mythic_tools.__file__).read_text()
-    assert source.count("_deferred_task_issue_blocker(") == 2, (
+    assert source.count("_deferred_task_issue_blocker(") == 3, (
         "the deferral cap gained a caller; it must gate the task-issue path and nothing else"
     )
+    precard = inspect.getsource(mythic_tools.MythicTools._raw_task_precard_refusal)
+    assert precard.count("_deferred_task_issue_blocker(") == 1
 
 
 def test_a_new_operator_turn_clears_the_deferral():

@@ -653,6 +653,44 @@ class _LedgerView:
         self.hops = hops
         self.corrected_hops = corrected_hops
         self.graph_facts = graph_facts
+
+
+class _EngagementDecision:
+    """The engagement gate's decision for one proposed task, before anything is applied.
+
+    ``refusal`` is the gate's text (``dcsync_block`` names the (technique, domain) cap it counts toward); otherwise the
+    issue path grants and queues ``collection_key``'s collection, or records ``hop`` as the pending hop."""
+
+    __slots__ = ("refusal", "dcsync_block", "collection_key", "hop")
+
+    def __init__(self, *, refusal: str = "", dcsync_block: tuple | None = None, collection_key: str = "",
+                 hop: tuple | None = None):
+        self.refusal = refusal
+        self.dcsync_block = dcsync_block
+        self.collection_key = collection_key
+        self.hop = hop
+
+
+class _IssuePathChecks:
+    """One run of the issue path's post-liveness checks: the normalized task, its failure key and the first refusal.
+    ``clears_transition`` and ``effect_denial`` name the issue-time side effects that refusal carries."""
+
+    __slots__ = ("command", "parameters", "executable_binding", "fail_key", "refusal", "clears_transition",
+                 "effect_denial")
+
+    def __init__(self, command, parameters, executable_binding=None, fail_key=None, *, refusal: str = "",
+                 clears_transition: bool = False, effect_denial: bool = False):
+        self.command = command
+        self.parameters = parameters
+        self.executable_binding = executable_binding
+        self.fail_key = fail_key
+        self.refusal = refusal
+        self.clears_transition = clears_transition
+        self.effect_denial = effect_denial
+
+
+class TaskPreIssueRefusal(ValueError):
+    """A proposed task or download the issue path would refuse after Accept, found before its approval card."""
 import asyncio
 import ast
 import base64
@@ -6851,24 +6889,7 @@ class MythicTools:
         )
         if collection_reservation_blocker:
             return collection_reservation_blocker
-        # Deterministically normalize a dcsync target /user to NETBIOS\sAMAccountName (NORTH\krbtgt) no matter
-        # how the agent built the command — the bare/FQDN/DN forms cause CrackNames ERROR_NOT_UNIQUE / BAD_DN.
-        try:
-            parameters = self._qualify_dcsync_params(command, parameters)
-        except Exception:
-            pass  # fail-open: never block the issue path on normalization
-        # A native `dcsync` from the model is often a freeform string or a dc-less dict that Apollo rejects
-        # ("No mimikatz command given"); coerce it into the proven {domain, user:NETBIOS\\acct, dc} dict.
-        try:
-            parameters = await self._coerce_native_dcsync_to_working_form(command, parameters)
-        except _issuer_control_exceptions():
-            raise
-        except Exception:
-            pass  # fail-open
-        try:
-            parameters = self._normalize_sharphound_assembly_params(command, parameters)
-        except Exception:
-            pass  # fail-open: never block the issue path on SharpHound argument normalization
+        parameters = await self._pre_hook_normalized_parameters(command, parameters)
         try:
             _hook_result = await self._engagement_issue_hook(command, parameters, callback_display_id)
         except _issuer_control_exceptions():
@@ -6895,97 +6916,13 @@ class MythicTools:
             # above established that this specific callback sleeps longer than that base allows.
             timeout = self._derive_task_timeout(callback_display_id)
 
-        # Normalize "no arguments" to an empty string. Argument-less Apollo commands (rev2self,
-        # whoami) SUCCEED with parameters="" but FAIL with parameters={} ("rev2self takes no command
-        # line arguments") because an empty dict serializes to a non-empty argument. Collapse every
-        # empty form to "".
-        if parameters is None or parameters == {} or (
-            isinstance(parameters, str) and parameters.strip() in ("", "{}", '""', "''")
-        ):
-            parameters = ""
-
-        # If the model passed parameters as a JSON OBJECT string (e.g. '{"command": "gpupdate /force"}'),
-        # parse it to a dict so the deterministic resolver below applies. Otherwise a string-form param with
-        # prior-key names bypasses the resolver (isinstance dict == False) and reaches Mythic literally — which
-        # is exactly how {"command": ...} got stringified into a "'{\"command\":' is not recognized" failure.
-        # Only JSON objects are parsed; bare command-lines ("gpupdate /force") and dash-strings ("-path /x")
-        # do not start with "{" and pass through unchanged for Mythic's own CLI parsing.
-        if isinstance(parameters, str):
-            _stripped = parameters.strip()
-            if _stripped.startswith("{") and _stripped.endswith("}"):
-                try:
-                    _parsed = json.loads(_stripped)
-                    if isinstance(_parsed, dict):
-                        parameters = _parsed
-                except (ValueError, TypeError):
-                    pass
-
-        # Apollo `run` executes a native binary. Shell builtins/chains (`dir`, `&&`, `cmd.exe /c ...`) must go
-        # through `shell`; otherwise Mythic starts a process named "dir" or sends a literal JSON object to cmd.
-        try:
-            command, parameters = self._rewrite_shell_like_run(command, parameters)
-            parameters = await self._coerce_shell_parameters_from_schema(command, parameters, callback_display_id)
-        except _issuer_control_exceptions():
-            raise
-        except Exception:
-            pass
-        try:
-            live_command = await self._authenticate_live_command(command, callback_display_id)
-            if live_command.get("status") == "missing":
+        checks = await self._issue_path_task_checks(command, parameters, callback_display_id)
+        command, parameters = checks.command, checks.parameters
+        executable_binding, fail_key = checks.executable_binding, checks.fail_key
+        if checks.refusal:
+            if checks.clears_transition:
                 self._pending_task_backed_transition = None
-                return self._missing_live_command_message(command, live_command.get("payload_type"), callback_display_id)
-            if live_command.get("status") == "available" and live_command.get("command"):
-                command = live_command["command"]
-        except _issuer_control_exceptions():
-            raise
-        except Exception:
-            pass
-        executable_binding = None
-        try:
-            executable_schema = (
-                await self._fetch_enrolled_executable_schema(command, callback_display_id)
-                if str(command or "").strip() in {"execute_assembly", "inline_assembly"}
-                else None
-            )
-            parameters, executable_binding = await self._validated_executable_parameters(
-                command, parameters, callback_display_id, executable_schema
-            )
-        except (
-            ValueError,
-            executable_contracts.ExecutableContractError,
-        ) as exc:
-            self._pending_task_backed_transition = None
-            return self._note_effect_denial(
-                f"STOP — known executable construction failure: {exc}"
-            )
-        raw_gpo_blocker = self._raw_gpo_mutation_blocker(command, parameters)
-        if raw_gpo_blocker:
-            self._pending_task_backed_transition = None
-            return raw_gpo_blocker
-
-        # Circuit breaker: refuse to re-issue a command that has already failed repeatedly
-        # with the same (normalized) parameters on the same callback. Without this, a
-        # transient "Failed to create task" or a parse error sends the model into an
-        # unbounded retry loop (cosmetic param permutations) that explodes context and
-        # exhausts the recursion limit.
-        fail_key = self._task_failure_key(command, callback_display_id, parameters)
-        if executable_binding is not None and fail_key in self._enrolled_construction_failures:
-            return (
-                f"STOP — equivalent enrolled executable invocation for '{command}' on callback "
-                f"{callback_display_id} already produced a construction failure. Obtain new compatibility "
-                "evidence and select a revised contract before retrying."
-            )
-        if self._task_failure_counts.get(fail_key, 0) >= 2:
-            return (
-                f"STOP — command '{command}' on callback {callback_display_id} with these parameters has already "
-                f"failed {self._task_failure_counts[fail_key]} times. Do NOT re-issue it with cosmetically different "
-                f"empty parameters ({{}}, '', '\"\"' are all equivalent to 'no arguments'). The parameter format is "
-                f"likely wrong or the failure is environmental. Report this to the operator, consult "
-                f"get_all_commands_for_payloadtype for the correct parameter schema, or choose a different approach."
-            )
-        _shape_refusal = self._task_failure_shape_refusal(command, callback_display_id)
-        if _shape_refusal:
-            return _shape_refusal
+            return self._note_effect_denial(checks.refusal) if checks.effect_denial else checks.refusal
 
         # Registered-file commands often expose a ChooseOne selector whose choices are populated from Mythic
         # filemeta. Satisfy that control-plane prerequisite before argument resolution; otherwise the resolver
@@ -7819,8 +7756,200 @@ class MythicTools:
                 )
             return error_result
 
+    async def _pre_hook_normalized_parameters(self, command, parameters):
+        """The issue path's normalizations before the engagement gate, each fail-open. The check before the approval
+        card runs the same ones on the prepared call."""
+        # Deterministically normalize a dcsync target /user to NETBIOS\sAMAccountName (NORTH\krbtgt) no matter
+        # how the agent built the command — the bare/FQDN/DN forms cause CrackNames ERROR_NOT_UNIQUE / BAD_DN.
+        try:
+            parameters = self._qualify_dcsync_params(command, parameters)
+        except Exception:
+            pass  # fail-open: never block the issue path on normalization
+        # A native `dcsync` from the model is often a freeform string or a dc-less dict that Apollo rejects
+        # ("No mimikatz command given"); coerce it into the proven {domain, user:NETBIOS\\acct, dc} dict.
+        try:
+            parameters = await self._coerce_native_dcsync_to_working_form(command, parameters)
+        except _issuer_control_exceptions():
+            raise
+        except Exception:
+            pass  # fail-open
+        try:
+            parameters = self._normalize_sharphound_assembly_params(command, parameters)
+        except Exception:
+            pass  # fail-open: never block the issue path on SharpHound argument normalization
+        return parameters
+
+    async def _issue_path_task_checks(self, command, parameters, callback_display_id) -> "_IssuePathChecks":
+        """The issue path's normalization after the liveness check and the read-only refusals that follow it: missing
+        live command, known executable construction failure, raw GPO mutation, and the failure breakers. Returns the
+        normalized task and the first refusal, if any; the caller applies the issue-time side effects the result names.
+        The check before the approval card runs this on the prepared call."""
+        # Normalize "no arguments" to an empty string. Argument-less Apollo commands (rev2self,
+        # whoami) SUCCEED with parameters="" but FAIL with parameters={} ("rev2self takes no command
+        # line arguments") because an empty dict serializes to a non-empty argument. Collapse every
+        # empty form to "".
+        if parameters is None or parameters == {} or (
+            isinstance(parameters, str) and parameters.strip() in ("", "{}", '""', "''")
+        ):
+            parameters = ""
+
+        # If the model passed parameters as a JSON OBJECT string (e.g. '{"command": "gpupdate /force"}'),
+        # parse it to a dict so the deterministic resolver below applies. Otherwise a string-form param with
+        # prior-key names bypasses the resolver (isinstance dict == False) and reaches Mythic literally — which
+        # is exactly how {"command": ...} got stringified into a "'{\"command\":' is not recognized" failure.
+        # Only JSON objects are parsed; bare command-lines ("gpupdate /force") and dash-strings ("-path /x")
+        # do not start with "{" and pass through unchanged for Mythic's own CLI parsing.
+        if isinstance(parameters, str):
+            _stripped = parameters.strip()
+            if _stripped.startswith("{") and _stripped.endswith("}"):
+                try:
+                    _parsed = json.loads(_stripped)
+                    if isinstance(_parsed, dict):
+                        parameters = _parsed
+                except (ValueError, TypeError):
+                    pass
+
+        # Apollo `run` executes a native binary. Shell builtins/chains (`dir`, `&&`, `cmd.exe /c ...`) must go
+        # through `shell`; otherwise Mythic starts a process named "dir" or sends a literal JSON object to cmd.
+        try:
+            command, parameters = self._rewrite_shell_like_run(command, parameters)
+            parameters = await self._coerce_shell_parameters_from_schema(command, parameters, callback_display_id)
+        except _issuer_control_exceptions():
+            raise
+        except Exception:
+            pass
+        try:
+            live_command = await self._authenticate_live_command(command, callback_display_id)
+            if live_command.get("status") == "missing":
+                return _IssuePathChecks(command, parameters, refusal=self._missing_live_command_message(
+                    command, live_command.get("payload_type"), callback_display_id), clears_transition=True)
+            if live_command.get("status") == "available" and live_command.get("command"):
+                command = live_command["command"]
+        except _issuer_control_exceptions():
+            raise
+        except Exception:
+            pass
+        executable_binding = None
+        try:
+            executable_schema = (
+                await self._fetch_enrolled_executable_schema(command, callback_display_id)
+                if str(command or "").strip() in {"execute_assembly", "inline_assembly"}
+                else None
+            )
+            parameters, executable_binding = await self._validated_executable_parameters(
+                command, parameters, callback_display_id, executable_schema
+            )
+        except (
+            ValueError,
+            executable_contracts.ExecutableContractError,
+        ) as exc:
+            return _IssuePathChecks(command, parameters, refusal=f"STOP — known executable construction failure: {exc}",
+                                    clears_transition=True, effect_denial=True)
+        raw_gpo_blocker = self._raw_gpo_mutation_blocker(command, parameters)
+        if raw_gpo_blocker:
+            return _IssuePathChecks(command, parameters, executable_binding, refusal=raw_gpo_blocker,
+                                    clears_transition=True)
+
+        # Circuit breaker: refuse to re-issue a command that has already failed repeatedly
+        # with the same (normalized) parameters on the same callback. Without this, a
+        # transient "Failed to create task" or a parse error sends the model into an
+        # unbounded retry loop (cosmetic param permutations) that explodes context and
+        # exhausts the recursion limit.
+        fail_key = self._task_failure_key(command, callback_display_id, parameters)
+        refusal = ""
+        if executable_binding is not None and fail_key in self._enrolled_construction_failures:
+            refusal = (
+                f"STOP — equivalent enrolled executable invocation for '{command}' on callback "
+                f"{callback_display_id} already produced a construction failure. Obtain new compatibility "
+                "evidence and select a revised contract before retrying."
+            )
+        elif self._task_failure_counts.get(fail_key, 0) >= 2:
+            refusal = (
+                f"STOP — command '{command}' on callback {callback_display_id} with these parameters has already "
+                f"failed {self._task_failure_counts[fail_key]} times. Do NOT re-issue it with cosmetically different "
+                f"empty parameters ({{}}, '', '\"\"' are all equivalent to 'no arguments'). The parameter format is "
+                f"likely wrong or the failure is environmental. Report this to the operator, consult "
+                f"get_all_commands_for_payloadtype for the correct parameter schema, or choose a different approach."
+            )
+        else:
+            refusal = self._task_failure_shape_refusal(command, callback_display_id) or ""
+        return _IssuePathChecks(command, parameters, executable_binding, fail_key, refusal=refusal)
+
+    async def _raw_task_precard_refusal(self, prepared: dict[str, Any]) -> str | None:
+        """The refusal the issue path would return after Accept for this prepared raw task, found before its card.
+
+        Runs the issue path's own read-only checks, in its order, on the arguments the issue path will receive: the
+        deferral block, the pre-gate normalizations, the engagement decision (read-only; a DCSync rights refusal counts
+        toward its cap here, once), callback liveness, then the post-liveness normalization, raw GPO mutation block and
+        failure breakers. Approval-bound and write-dependent checks stay after Accept. Any error means no refusal: the
+        call goes to its card and the issue path still decides.
+        """
+        try:
+            command = prepared.get("command")
+            parameters = prepared.get("parameters")
+            callback_display_id = prepared.get("callback_display_id")
+            refusal = self._deferred_task_issue_blocker(command, callback_display_id)
+            if refusal:
+                return refusal
+            parameters = await self._pre_hook_normalized_parameters(command, parameters)
+            decision = await self._engagement_issue_decision(command, parameters, callback_display_id, precard=True)
+            if decision.refusal:
+                if decision.dcsync_block is not None:
+                    self._count_dcsync_precheck_block(decision.dcsync_block)
+                return decision.refusal
+            refusal = await self._callback_tasking_liveness_blocker(callback_display_id)
+            if refusal:
+                return refusal
+            checks = await self._issue_path_task_checks(command, parameters, callback_display_id)
+            return checks.refusal or None
+        except _issuer_control_exceptions():
+            raise
+        except Exception as exc:
+            logger.debug(f"pre-card raw task check skipped (fail-open): {type(exc).__name__}: {exc}")
+            return None
+
     async def _engagement_issue_hook(self, command, parameters, callback_display_id) -> str | None:
+        """The engagement gate at issue time: decide, then apply what a passing decision holds."""
         self._pending_engagement_hop = None
+        decision = await self._engagement_issue_decision(command, parameters, callback_display_id)
+        return self._apply_engagement_issue_decision(decision, callback_display_id, parameters)
+
+    def _apply_engagement_issue_decision(self, decision, callback_display_id, parameters) -> str | None:
+        """Issue-time writes for one engagement decision: the DCSync block count, the operator collection grant, the
+        task-backed transition and the pending hop. The check before the approval card never calls this."""
+        if decision.refusal:
+            if decision.dcsync_block is not None:
+                self._count_dcsync_precheck_block(decision.dcsync_block)
+            self._pending_engagement_hop = None
+            return decision.refusal
+        if decision.collection_key:
+            self._authorize_operator_collection(decision.collection_key, callback_display_id, parameters)
+            self._queue_task_backed_transition(
+                kind="collect-graph",
+                key=decision.collection_key,
+                callback_display_id=callback_display_id,
+            )
+        self._pending_engagement_hop = decision.hop
+        return None
+
+    def _count_dcsync_precheck_block(self, key: tuple) -> None:
+        """Count one refused DCSync proposal toward its (technique, domain) cap, wherever it was refused."""
+        self._dcsync_precheck_blocks[key] = self._dcsync_precheck_blocks.get(key, 0) + 1
+        logger.info("🧭 [engagement-precheck] DCSync rights BLOCK %d/%d for %s",
+                    self._dcsync_precheck_blocks[key], self._DCSYNC_PRECHECK_MAX_BLOCKS, key[1])
+
+    async def _engagement_issue_decision(
+        self, command, parameters, callback_display_id, *, precard: bool = False,
+    ) -> "_EngagementDecision":
+        """The engagement gate's decision for one proposed task: a refusal, or what the issue path applies.
+
+        With ``precard`` (the check before the approval card) it only reads. It never binds the ledger (an unbound
+        ledger refuses nothing past the hand-built ticket check), never refreshes graph facts (the DCSync rights check
+        decides on the ledger's current facts unless the refresh would be forced), never persists the autonomous
+        objective, and leaves the hop, the collection grant and the transition to the issue path. In-memory caches
+        it refreshes: the reconciled footholds, the objective text, and stale collect-graph markers.
+        """
+        passing = _EngagementDecision()
         try:
             try:
                 from . import access_reconciler, engagement_state, intent_classifier
@@ -7829,23 +7958,28 @@ class MythicTools:
                 import engagement_state
                 import intent_classifier
         except Exception:
-            return None
+            return passing
 
         classified = intent_classifier.classify_tool_call(command, parameters)
         ticket_key = _ticket_command_key(command, parameters)
         if ticket_key and ticket_key not in getattr(self, "_deterministic_ticket_command_keys", set()):
-            self._pending_engagement_hop = None
-            return (
+            return _EngagementDecision(refusal=(
                 "[engagement-gate] Kerberos ticket command not attempted: ticket artifact commands must be "
                 "built with `build_capability_commands` and issued exactly as returned. Do not handcraft "
                 "Rubeus/Mimikatz ticket commands or add pass-the-ticket flags; use the builder's isolated "
                 "logon-context/ticket-store sequence and proof command."
-            )
+            ))
         if classified is None:
-            return None
+            return passing
 
-        # Bind this session's ledger to its operation before the first issue-time decision.
-        await self._ensure_engagement_key()
+        if precard:
+            # Binding writes (the operation's engagement marker and its ledger row): issue time only.
+            if getattr(self, "_ledger_binding", None) is None:
+                return passing
+        else:
+            # Bind this session's ledger to its operation before the first issue-time decision.
+            await self._ensure_engagement_key()
+        persist_objective = not precard
 
         technique, target_key = classified
         now = datetime.now(timezone.utc).isoformat()
@@ -7857,11 +7991,10 @@ class MythicTools:
             view = self._ledger_view()
         except _esl.LedgerUnavailable as exc:
             # A database error is not an empty ledger: no stale authorization, and no result could be recorded.
-            self._pending_engagement_hop = None
-            return (
+            return _EngagementDecision(refusal=(
                 f"[engagement-gate] {technique} not attempted: the engagement ledger is unavailable ({exc}). "
                 "Its result could not be recorded or checked against prior proof; resolve the ledger store, then retry."
-            )
+            ))
 
         # Cache the reconciled footholds so the per-turn state render (model.py) can show them without
         # an extra reconcile round-trip on every model call. Best-effort; never blocks the gate.
@@ -7880,7 +8013,7 @@ class MythicTools:
         if technique == "collect-graph":
             graph_facts = list(view.graph_facts)
             cg_state = engagement_state.EngagementState(
-                objective=self._engagement_objective(),
+                objective=self._precard_safe_objective(persist_objective),
                 footholds=footholds,
                 hops=list(view.hops),
                 graph_facts=graph_facts,
@@ -7896,10 +8029,10 @@ class MythicTools:
                 if fh is not None else ""
             )
             if not collection_key:
-                return None  # can't key it — fail-open, allow the collection
+                return passing  # can't key it — fail-open, allow the collection
             in_flight_blocker = await self._collection_in_flight_blocker(collection_key)
             if in_flight_blocker:
-                return in_flight_blocker
+                return _EngagementDecision(refusal=in_flight_blocker)
             if engagement_state.graph_collection_covers_scope(cg_state, fh, scope_domain):
                 if self._approved_collection_covers(callback_display_id, scope_domain):
                     # The operator approved this collection: an earlier graph for the same key may predate
@@ -7908,20 +8041,14 @@ class MythicTools:
                         "🧭 [operator-collection] approved collection re-collects covered key=%s", collection_key,
                     )
                 elif not self._operator_collection_override_available():
-                    return (f"[engagement-gate] skipped: graph already built for this auth context/scope ({collection_key}) "
-                            "— analyze the existing graph or escalate; do NOT re-collect.")
+                    return _EngagementDecision(refusal=(
+                        f"[engagement-gate] skipped: graph already built for this auth context/scope ({collection_key}) "
+                        "— analyze the existing graph or escalate; do NOT re-collect."))
                 logger.info(
                     "🧭 [operator-collection] overriding graph-built skip for explicit user request key=%s",
                     collection_key,
                 )
-            self._authorize_operator_collection(collection_key, callback_display_id, parameters)
-            self._queue_task_backed_transition(
-                kind="collect-graph",
-                key=collection_key,
-                callback_display_id=callback_display_id,
-            )
-            self._pending_engagement_hop = None
-            return None
+            return _EngagementDecision(collection_key=collection_key)
 
         # Host-scoped techniques (e.g. lsass-dump) usually carry no host in the tool args — the
         # target host is the callback's own host. Rebind the target from the matching foothold so
@@ -7951,8 +8078,7 @@ class MythicTools:
         if technique in {"golden-ticket", "sid-history-escalation"} and (
             not ticket_key or ticket_key not in getattr(self, "_deterministic_ticket_command_keys", set())
         ):
-            self._pending_engagement_hop = None
-            return (
+            return _EngagementDecision(refusal=(
                 "[engagement-gate] ticket forge not attempted: golden-ticket/SID-history commands must be "
                 "built with the deterministic capability builder (`build_capability_commands` for "
                 "`forge-golden-ticket` or `ensure-kerberos-context`) and issued exactly as the "
@@ -7963,7 +8089,7 @@ class MythicTools:
                 "tool-level pass-the-ticket arguments. "
                 "Issue the exact command object returned by `build_capability_commands`; changing SID/key/"
                 "domain fields invalidates the deterministic builder proof."
-            )
+            ))
         ticket_context = (
             getattr(self, "_deterministic_ticket_command_contexts", {}).get(ticket_key, {})
             if ticket_key else {}
@@ -7972,16 +8098,18 @@ class MythicTools:
             technique in {"golden-ticket", "sid-history-escalation"}
             and str(ticket_context.get("capability") or "").casefold() == "ensure-kerberos-context"
         ):
-            self._pending_engagement_hop = None
-            return None
+            return passing
 
         # Lazily refresh graph facts (TTL-bounded; retries while the cache is empty) so an
         # async-completed ingest is picked up on a later gate call — without it the chain never sees
-        # the graph if ingest reported "pending".
-        try:
-            await self._refresh_graph_facts_if_stale(now)
-        except Exception:
-            pass
+        # the graph if ingest reported "pending". The check before the card writes no facts: it decides on the
+        # ledger's current ones, which only a forced refresh (no facts, or a replication-rights domain without listed
+        # credential targets) can change by re-reading; the refresh interval alone re-runs the same queries.
+        if not precard:
+            try:
+                await self._refresh_graph_facts_if_stale(now)
+            except Exception:
+                pass
         # Read-only artifact probe for durable-hop re-verification: corroborate "is the result still present?"
         # from the credential store + cached graph (so a durable hop is SKIPped if its artifact exists, and
         # re-run ONLY if a probed artifact is genuinely gone — never re-run merely to verify).
@@ -7993,13 +8121,18 @@ class MythicTools:
         try:
             view = self._ledger_view()
         except _esl.LedgerUnavailable as exc:
-            self._pending_engagement_hop = None
-            return (
+            return _EngagementDecision(refusal=(
                 f"[engagement-gate] {technique} not attempted: the engagement ledger is unavailable ({exc}). "
                 "Its result could not be recorded or checked against prior proof; resolve the ledger store, then retry."
-            )
+            ))
+        refresh_forced = False
+        if precard:
+            try:
+                refresh_forced = self._graph_facts_refresh_forced(view, footholds, persist_objective=False)
+            except Exception:
+                refresh_forced = True
         state = engagement_state.EngagementState(
-            objective=self._engagement_objective(),
+            objective=self._precard_safe_objective(persist_objective),
             footholds=footholds,
             hops=list(view.hops),
             graph_facts=corroboration,
@@ -8017,20 +8150,13 @@ class MythicTools:
             and dom not in self._cross_domain_replication_rights
         )
         reason = f"missing precondition(s): ds-replication-rights:{dom}" if rights_missing else ""
-        if self._should_block_premature_dcsync(
+        if not refresh_forced and self._should_block_premature_dcsync(
             technique, reason, engagement_state.has_graph_edges(view.graph_facts),
             self._dcsync_precheck_blocks.get((technique, dom), 0), self._DCSYNC_PRECHECK_MAX_BLOCKS,
         ):
-            self._dcsync_precheck_blocks[(technique, dom)] = \
-                self._dcsync_precheck_blocks.get((technique, dom), 0) + 1
-            self._pending_engagement_hop = None
-            logger.info("🧭 [engagement-precheck] DCSync rights BLOCK %d/%d for %s",
-                        self._dcsync_precheck_blocks[(technique, dom)],
-                        self._DCSYNC_PRECHECK_MAX_BLOCKS, dom)
-            return self._dcsync_rights_guidance(dom)
+            return _EngagementDecision(refusal=self._dcsync_rights_guidance(dom), dcsync_block=(technique, dom))
 
-        self._pending_engagement_hop = (technique, target_key, now)
-        return None
+        return _EngagementDecision(hop=(technique, target_key, now))
 
     _DCSYNC_PRECHECK_MAX_BLOCKS = 2
 
@@ -8072,7 +8198,14 @@ class MythicTools:
             f"stops blocking once you hold the right or after a couple of attempts.)"
         )
 
-    def _engagement_objective(self) -> str:
+    def _precard_safe_objective(self, persist: bool) -> str:
+        """The engagement objective, read-only when ``persist`` is false (the check before an approval card). The
+        issue path's call is unchanged."""
+        return self._engagement_objective() if persist else self._engagement_objective(persist=False)
+
+    def _engagement_objective(self, *, persist: bool = True) -> str:
+        """The engagement objective. ``persist=False`` (the check before an approval card) never writes the autonomous
+        seed to the ledger; it still returns it."""
         if SAGE_ENGAGEMENT_OBJECTIVE:
             return SAGE_ENGAGEMENT_OBJECTIVE
         objective = self._refresh_engagement_objective_from_ledger()
@@ -8092,7 +8225,7 @@ class MythicTools:
             return objective
         if seed:
             bound = self._engagement_key is not None or bool(self._explicit_engagement_namespace())
-            if not self._autonomous_objective_persisted and bound:
+            if persist and not self._autonomous_objective_persisted and bound:
                 self._persist_autonomous_objective_seed(seed)
             return seed
         return f"sage-engagement:{self.agent_task_id}" if self.agent_task_id else "sage-engagement"
@@ -8417,6 +8550,54 @@ class MythicTools:
             other_known_domains=trust_domains,
         )
 
+    def _graph_facts_refresh_inputs(self, view, footholds, *, persist_objective: bool = True):
+        """The graph refresh's query inputs from one ledger snapshot: (state, controlled principals, credential-target
+        domains (where Sage holds replication rights), whether the current facts list no credential targets for one of
+        them). Reads only, apart from the objective seed that ``persist_objective`` allows."""
+        try:
+            from . import engagement_state, graph_reconciler
+        except ImportError:
+            import engagement_state
+            import graph_reconciler
+        state = engagement_state.EngagementState(
+            objective=self._precard_safe_objective(persist_objective),
+            footholds=footholds,
+            hops=list(view.hops),
+            graph_facts=list(view.graph_facts),
+            engagement_id=self._eng_key(),
+            runtime_scope=True,
+        )
+        principals = graph_reconciler.controlled_principals_from_state(state)
+        credential_domains = graph_reconciler.credential_target_domains_from_state(state)
+        missing = (
+            _graph_facts_missing_credential_domains(list(view.graph_facts), credential_domains)
+            if principals or credential_domains else False
+        )
+        return state, principals, credential_domains, missing
+
+    @staticmethod
+    def _graph_facts_refresh_must_query(view, missing_domain_targets) -> bool:
+        """Whether the graph refresh re-reads BloodHound whatever its interval: no current facts, no readable refresh
+        time, or a domain where Sage holds replication rights whose credential targets the current facts do not list.
+        The interval alone re-runs the same queries, so only these can change what the facts say."""
+        try:
+            from . import engagement_state
+        except ImportError:
+            import engagement_state
+        facts_updated = view.snapshot.graph_facts_updated
+        return not (
+            view.graph_facts and facts_updated and not missing_domain_targets
+            and engagement_state._parse_iso(facts_updated) is not None
+        )
+
+    def _graph_facts_refresh_forced(self, view, footholds, *, persist_objective: bool = True) -> bool:
+        """Whether the graph refresh would re-read BloodHound for a reason that can change the current facts."""
+        _state, principals, credential_domains, missing = self._graph_facts_refresh_inputs(
+            view, footholds, persist_objective=persist_objective)
+        if not principals and not credential_domains:
+            return False  # the refresh reads nothing, so the issue path decides on these same facts
+        return self._graph_facts_refresh_must_query(view, missing)
+
     async def _refresh_graph_facts_if_stale(
         self,
         now: str,
@@ -8461,16 +8642,8 @@ class MythicTools:
                     footholds = []
 
             view = self._ledger_view()
-            state = engagement_state.EngagementState(
-                objective=self._engagement_objective(),
-                footholds=footholds,
-                hops=list(view.hops),
-                graph_facts=list(view.graph_facts),
-                engagement_id=self._eng_key(),
-                runtime_scope=True,
-            )
-            principals = graph_reconciler.controlled_principals_from_state(state)
-            credential_domains = graph_reconciler.credential_target_domains_from_state(state)
+            state, principals, credential_domains, missing_domain_targets = self._graph_facts_refresh_inputs(
+                view, footholds)
             if not principals and not credential_domains:
                 logger.info(
                     f"🧭 [graph-facts] refresh skipped: 0 controlled principals/domains "
@@ -8481,13 +8654,8 @@ class MythicTools:
             # Only TTL-skip when we ALREADY HAVE facts and those facts cover the current control horizon.
             # A new DA/kerberos-context can unlock DCSync over a domain after the last graph refresh; in that
             # case we must query again immediately so BloodHound can surface useful real-user targets.
-            missing_domain_targets = _graph_facts_missing_credential_domains(
-                list(view.graph_facts),
-                credential_domains,
-            )
-            facts_updated = view.snapshot.graph_facts_updated
-            if not force and view.graph_facts and facts_updated and not missing_domain_targets:
-                last = engagement_state._parse_iso(facts_updated)
+            if not force and not self._graph_facts_refresh_must_query(view, missing_domain_targets):
+                last = engagement_state._parse_iso(view.snapshot.graph_facts_updated)
                 cur = engagement_state._parse_iso(now)
                 if last is not None and cur is not None:
                     if (cur - last).total_seconds() < self._GRAPH_FACTS_REFRESH_INTERVAL_SECONDS:
@@ -24159,6 +24327,59 @@ class MythicTools:
         except Exception as e:
             return json.dumps({"status": "error", "binary_filename": binary_filename, "error": str(e)}, sort_keys=True)
 
+    @staticmethod
+    def _download_tool_metadata(binary_filename) -> tuple[dict | None, dict | None]:
+        """`download_tool`'s pinned-source lookup: (the TTP's binary_download block, None), or (None, the result it
+        returns instead): no TTP declares the binary, none pins a download, or the pin lacks a url or archive_sha256.
+        Multiple TTPs may share a binary_filename; the one that pins a binary_download block wins."""
+        meta = None
+        matched_any = False
+        for _slug, frontmatter, _body in ttp_library.iter_ttps():
+            if frontmatter.get("binary_filename") == binary_filename:
+                matched_any = True
+                if isinstance(frontmatter.get("binary_download"), dict):
+                    meta = frontmatter
+                    break
+        if meta is None:
+            if matched_any:
+                return None, {"status": "no_download_metadata", "binary_filename": binary_filename,
+                              "note": "A TTP declares this binary but none pins a binary_download block."}
+            return None, {"status": "no_ttp", "binary_filename": binary_filename,
+                          "note": "No TTP declares this binary_filename."}
+        dl = meta["binary_download"]
+        if not dl.get("url") or not dl.get("archive_sha256"):
+            return None, {"status": "invalid_download_metadata", "binary_filename": binary_filename,
+                          "note": "binary_download requires both url and archive_sha256."}
+        return dl, None
+
+    @staticmethod
+    def _download_is_zip(dl: dict) -> bool:
+        return (dl.get("archive") == "zip") or str(dl.get("url")).lower().endswith(".zip")
+
+    @staticmethod
+    def _download_zip_member_refusal(binary_filename) -> dict:
+        return {"status": "invalid_download_metadata", "binary_filename": binary_filename,
+                "note": "archive is zip but extract_member is missing."}
+
+    async def _download_tool_precard_refusal(self, binary_filename) -> str | None:
+        """The result `download_tool` would return after Accept without downloading anything, found before its card:
+        its pinned-source lookup, and a zip pin without an extract_member unless the binary is already present (then
+        `already_present` wins). Network, hash and file outcomes stay after Accept. Any error means no refusal."""
+        try:
+            if not isinstance(binary_filename, str) or not binary_filename:
+                return None
+            dl, refusal = self._download_tool_metadata(binary_filename)
+            if refusal is not None:
+                return json.dumps(refusal, sort_keys=True)
+            if (ttp_library.TOOLS_DIR / binary_filename).is_file():
+                return None
+            if self._download_is_zip(dl) and not dl.get("extract_member"):
+                return json.dumps(self._download_zip_member_refusal(binary_filename), sort_keys=True)
+            return None
+        except Exception as exc:
+            logger.debug(f"pre-card download check skipped (fail-open): {type(exc).__name__}: {exc}")
+            return None
+
     @tool_safety(TOOL_SAFETY_GUARDED)
     async def download_tool(
         self,
@@ -24176,31 +24397,13 @@ class MythicTools:
         )
         import hashlib, io, zipfile
         logger.debug(f"🛠️ Calling download_tool tool (binary={binary_filename!r})")
-        # 1. Find the TTP carrying this binary_filename. Multiple TTPs may share the same
-        #    binary_filename; prefer the one that actually pins a binary_download block.
-        meta = None
-        matched_any = False
-        for _slug, frontmatter, _body in ttp_library.iter_ttps():
-            if frontmatter.get("binary_filename") == binary_filename:
-                matched_any = True
-                if isinstance(frontmatter.get("binary_download"), dict):
-                    meta = frontmatter
-                    break
-        if meta is None:
-            if matched_any:
-                return json.dumps({"status": "no_download_metadata", "binary_filename": binary_filename,
-                                   "note": "A TTP declares this binary but none pins a binary_download block."}, sort_keys=True)
-            return json.dumps({"status": "no_ttp", "binary_filename": binary_filename,
-                               "note": "No TTP declares this binary_filename."}, sort_keys=True)
-        # 2. Pinned download block (guaranteed a dict by the selection above)
-        dl = meta["binary_download"]
+        # 1-2. The TTP that pins this binary's download, with a url and an archive_sha256.
+        dl, refusal = self._download_tool_metadata(binary_filename)
+        if refusal is not None:
+            return json.dumps(refusal, sort_keys=True)
         url = dl.get("url")
         archive_sha256 = dl.get("archive_sha256")
         extract_member = dl.get("extract_member")
-        archive = dl.get("archive")
-        if not url or not archive_sha256:
-            return json.dumps({"status": "invalid_download_metadata", "binary_filename": binary_filename,
-                               "note": "binary_download requires both url and archive_sha256."}, sort_keys=True)
         target = ttp_library.TOOLS_DIR / binary_filename
         # 3. Idempotent: already in the drop zone
         if target.is_file():
@@ -24225,11 +24428,10 @@ class MythicTools:
         # 6. Extract/write into the drop zone
         try:
             ttp_library.TOOLS_DIR.mkdir(parents=True, exist_ok=True)
-            is_zip = (archive == "zip") or str(url).lower().endswith(".zip")
+            is_zip = self._download_is_zip(dl)
             if is_zip:
                 if not extract_member:
-                    return json.dumps({"status": "invalid_download_metadata", "binary_filename": binary_filename,
-                                       "note": "archive is zip but extract_member is missing."}, sort_keys=True)
+                    return json.dumps(self._download_zip_member_refusal(binary_filename), sort_keys=True)
                 with zipfile.ZipFile(io.BytesIO(content)) as z:
                     names = z.namelist()
                     if extract_member not in names:

