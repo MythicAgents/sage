@@ -6966,11 +6966,12 @@ class MythicTools:
                         return self._note_effect_denial(
                             "STOP — executable artifact, contract, or invocation changed after approval"
                         )
-                elif expected_inline_file is None:
-                    selected_file = self._registered_file_name_from_schema(
-                        command, parameters, current_schema
+                else:
+                    selection = self._registered_file_selection_against_binding(
+                        command, parameters, current_schema, prepared_binding
                     )
-                    if bool(selected_file) != bool(expected_file):
+                    selected_file, agrees = selection or ("", True)
+                    if not agrees:
                         return self._note_effect_denial(
                             "STOP — registered file selection changed after approval"
                         )
@@ -7882,9 +7883,9 @@ class MythicTools:
 
         Runs the issue path's own read-only checks, in its order, on the arguments the issue path will receive: the
         deferral block, the pre-gate normalizations, the engagement decision (read-only; a DCSync rights refusal counts
-        toward its cap here, once), callback liveness, then the post-liveness normalization, raw GPO mutation block and
-        failure breakers. Approval-bound and write-dependent checks stay after Accept. Any error means no refusal: the
-        call goes to its card and the issue path still decides.
+        toward its cap here, once), callback liveness, then the post-liveness normalization, raw GPO mutation block,
+        failure breakers and the prepared binding's registered-file selection. Approval-bound and write-dependent checks
+        stay after Accept. Any error means no refusal: the call goes to its card and the issue path still decides.
         """
         try:
             command = prepared.get("command")
@@ -7903,12 +7904,49 @@ class MythicTools:
             if refusal:
                 return refusal
             checks = await self._issue_path_task_checks(command, parameters, callback_display_id)
-            return checks.refusal or None
+            if checks.refusal:
+                return checks.refusal
+            return await self._prepared_file_selection_precard_refusal(
+                prepared, checks.command, checks.parameters)
         except _issuer_control_exceptions():
             raise
         except Exception as exc:
             logger.debug(f"pre-card raw task check skipped (fail-open): {type(exc).__name__}: {exc}")
             return None
+
+    async def _prepared_file_selection_precard_refusal(self, prepared, command, parameters) -> str | None:
+        """The issue path's registered-file selection comparison, run before the card on the arguments it will receive.
+
+        Preparation drops a by-name file the schema's choices do not confirm on a command that is not strict, so its
+        binding records no file; the issue path still reads that name and refuses the approved task. Decided here only
+        under the schema the binding was prepared against; a schema change stays the issue path's to refuse.
+        """
+        visibility = prepared.get("visibility_context")
+        binding = (visibility.get("_sage_prepared_binding")
+                   if isinstance(visibility, dict) and visibility.get("_sage_prepared_action") is True else None)
+        if not isinstance(binding, dict):
+            return None
+        schema = await self._fetch_enrolled_executable_schema(command, prepared.get("callback_display_id"))
+        if _task_schema_digest(schema) != binding.get("schema_digest"):
+            return None
+        selection = self._registered_file_selection_against_binding(command, parameters, schema, binding)
+        if selection is None or selection[1]:
+            return None
+        selected = selection[0]
+        if selected:
+            return (
+                f"registered file selection {selected!r} for {command!r} cannot be approved as proposed: the command's "
+                "schema does not list it among its registered-file choices, so the card would bind no Mythic file and "
+                "the issue path would refuse the approved task as a changed file selection. No approval card was "
+                "shown and nothing was issued. Either parameter spelling selects the same file; report this blocker "
+                "to the operator instead of retrying it."
+            )
+        bound = str((binding.get("file") or {}).get("filename_utf8") or "")
+        return (
+            f"registered file selection for {command!r} cannot be approved as proposed: the card would bind Mythic "
+            f"file {bound!r}, but these parameters select no registered file, so the issue path would refuse the "
+            "approved task as a changed file selection. No approval card was shown and nothing was issued."
+        )
 
     async def _engagement_issue_hook(self, command, parameters, callback_display_id) -> str | None:
         """The engagement gate at issue time: decide, then apply what a passing decision holds."""
@@ -10723,6 +10761,22 @@ class MythicTools:
                 if re.search(r"\.[A-Za-z0-9]{1,12}$", raw):
                     return raw
         return ""
+
+    def _registered_file_selection_against_binding(self, command, parameters, schema, binding) -> tuple[str, bool] | None:
+        """The issue path's registered-file presence comparison for one prepared binding.
+
+        None when the binding carries an enrolled executable or an inline file, which are compared on their own.
+        Otherwise (selected, agrees): the by-name registered file read from `parameters` under `schema` ("" for none),
+        and whether the binding recorded a file exactly when one is selected. The issue path and the check before the
+        approval card both decide with this.
+        """
+        if binding.get("executable") is not None:
+            return None
+        expected_file = binding.get("file")
+        if isinstance(expected_file, dict) and isinstance(expected_file.get("parameter"), dict):
+            return None
+        selected = self._registered_file_name_from_schema(command, parameters, schema)
+        return selected, bool(selected) == bool(expected_file)
 
     async def _ensure_registered_file_available(self, command, parameters, callback_display_id) -> str | None:
         """Ensure a schema-selected registered file exists in Mythic before task creation.

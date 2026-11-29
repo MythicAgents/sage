@@ -1,0 +1,89 @@
+{
+ "provenance": {
+  "kind": "recorded model output and recorded command schema, with synthetic current state",
+  "description": "One raw Mythic_Operator proposal from the 2026-11-28 clean supervised run (Mythic channel 3, request 13), model bedrock-claude-4-6-sonnet, read from the installed container's Phoenix store opened read-only. LLM span 975 produced the call; TOOL span 998 (same tool-call id) is the issue path's answer after the operator accepted card message 795. The schema is apollo execute_pe's four command-parameter rows as Sage reads them (internal fields, empty values kept), read read-only from Mythic's database on 2026-11-28; its _task_schema_digest equals the digest recorded in the card's binding, and span 968 shows the same two groups. Identities are renamed as in precard_raw_task_refusals.json: the parent domain to lab.local, its DC to DC01.LAB.LOCAL, the foreign trust account to LAB\\FOREIGN$, callback 2 to 14. Callbacks, ledger and graph state in the tests are synthetic, and Mythic's file metadata, file registration and task issue are inert recording doubles, so this checks code given a recorded shape, not model choice.",
+  "preserved": "The tool name, the command, the parameter keys exactly as the worker wrote them (the schema names pe_name and pe_arguments, not the CLI names), the argument text apart from the renamed identities, timeout, the absence of token_id and visibility_context, the number of other calls in the message (none), and every schema row value: both groups, the shared pe_arguments row, pe_name's empty choice list and its get_files dynamic query.",
+  "downstream_observations": "card_795 is the native card the operator accepted (operator log, .sage_history/2026/11/diagnostics/precard-capability-checks/attempt-1.operator-log.jsonl line 29, renamed): preparation had rewritten the keys to the CLI names and bound no file. span_998 is the issue path's recorded refusal; no task was issued.",
+  "extraction": "read-only sqlite (mode=ro) on phoenix.db and read-only psql on commandparameters; see .sage_history/2026/11/diagnostics/precard-file-selection/path-trace.md"
+ },
+ "schema": [
+  {
+   "name": "pe_name",
+   "cli_name": "PE",
+   "type": "ChooseOne",
+   "parameter_group_name": "Default",
+   "required": true,
+   "choices": [],
+   "default_value": "",
+   "dynamic_query_function": "get_files",
+   "verifier_regex": ""
+  },
+  {
+   "name": "pe_arguments",
+   "cli_name": "Arguments",
+   "type": "String",
+   "parameter_group_name": "Default",
+   "required": false,
+   "choices": [],
+   "default_value": "",
+   "dynamic_query_function": "",
+   "verifier_regex": ""
+  },
+  {
+   "name": "pe_file",
+   "cli_name": "pe_file",
+   "type": "File",
+   "parameter_group_name": "New PE",
+   "required": true,
+   "choices": [],
+   "default_value": "",
+   "dynamic_query_function": "",
+   "verifier_regex": ""
+  },
+  {
+   "name": "pe_arguments",
+   "cli_name": "Arguments",
+   "type": "String",
+   "parameter_group_name": "New PE",
+   "required": false,
+   "choices": [],
+   "default_value": "",
+   "dynamic_query_function": "",
+   "verifier_regex": ""
+  }
+ ],
+ "schema_digest": "a44e6733b8dc0e816be8eb99b1519ebf2067f62af21ec5c11694ea7ca00f5ca4",
+ "rows": [
+  {
+   "id": "clean-975",
+   "source": "2026-11-28 clean supervised run",
+   "llm_span": 975,
+   "tool_call_id": "tooluse_cN0T3r5Al8Kg8X100r7nAs",
+   "model": "bedrock-claude-4-6-sonnet",
+   "tool": "issue_task_and_waitfor_task_output",
+   "args": {
+    "command": "execute_pe",
+    "parameters": {
+     "pe_name": "mimikatz.exe",
+     "pe_arguments": "lsadump::dcsync /domain:lab.local /dc:DC01.LAB.LOCAL /user:LAB\\FOREIGN$"
+    },
+    "callback_display_id": 14,
+    "timeout": 120
+   },
+   "other_calls": 0,
+   "card_795": {
+    "parameters": {
+     "PE": "mimikatz.exe",
+     "Arguments": "lsadump::dcsync /domain:lab.local /dc:DC01.LAB.LOCAL /user:LAB\\FOREIGN$"
+    },
+    "binding": {
+     "schema_digest": "a44e6733b8dc0e816be8eb99b1519ebf2067f62af21ec5c11694ea7ca00f5ca4",
+     "group": null,
+     "file": null
+    }
+   },
+   "span_998": "STOP — registered file selection changed after approval",
+   "recorded_tasks_issued": 0
+  }
+ ]
+}

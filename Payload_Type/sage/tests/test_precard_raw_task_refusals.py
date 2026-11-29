@@ -2,9 +2,13 @@
 
 Before a supervised `issue_task_and_waitfor_task_output` or `download_tool` call reaches the native approval card, Sage
 runs the read-only part of the refusals the issue path runs after Accept: the engagement gate and DCSync rights check,
-the deferral block, callback liveness, the raw GPO mutation block, the failure breakers, and `download_tool`'s pinned
-source lookup. A call they refuse is removed with the issue path's own text and gets no card; the worker reads that
-text. After Accept the issue path still runs every check.
+the deferral block, callback liveness, the raw GPO mutation block, the failure breakers, `download_tool`'s pinned
+source lookup, and the prepared binding's registered-file selection. A call they refuse is removed with the issue
+path's own text (for the file selection, a specific pre-card text) and gets no card; the worker reads that text. After
+Accept the issue path still runs every check.
+
+The file-selection rows replay `fixtures/model_input_boundaries/precard_file_selections.json`: the recorded call, the
+command schema it was prepared against, and the card and refusal it produced.
 
 Everything on the path is real except the models' choices and Mythic's and BloodHound's I/O: the native chat request,
 the graph, the Supervisor's brief admission, the turn-authority and HITL middleware, the native approval card and its
@@ -20,6 +24,7 @@ a recorded shape, not model choice.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from pathlib import Path
 
@@ -653,3 +658,181 @@ def test_an_enrolled_invocation_that_already_failed_construction_is_refused_befo
     assert refusal and refusal.startswith("STOP — equivalent enrolled executable invocation for 'execute_assembly'")
     assert asyncio.run(client._issue_path_task_checks(prepared["command"], prepared["parameters"], 7)).refusal == \
         refusal
+
+
+# --- The prepared binding's registered-file selection (span 975 / card 795 / span 998) -----------------------------
+
+FILES = json.loads(
+    (Path(__file__).parent / "fixtures/model_input_boundaries/precard_file_selections.json").read_text())
+FILE_ROW = FILES["rows"][0]
+CARD_795 = FILE_ROW["card_795"]
+IDENTITY = {"id": 41, "agent_file_id": "inert-file-41", "filename_utf8": "mimikatz.exe",
+            "md5": "inert-md5", "sha1": "inert-sha1", "complete": True}
+FILE_REFUSAL = "registered file selection 'mimikatz.exe' for 'execute_pe' cannot be approved as proposed"
+
+
+def _file_client(monkeypatch, tmp_path, *, choices=()):
+    """`_client` plus, SYNTHETIC: BloodHound shows a controlled principal's replication right on lab.local, so the
+    recorded DCSync passes the engagement gate and only the file selection is in question. Mythic answers execute_pe
+    with the recorded schema (a control fills pe_name's `choices`). INERT doubles that record: Mythic's file metadata
+    (`state["identity"]` by exact name), file registration (`ensure_tool_uploaded`) and, from `_client`, task issue."""
+    mt, split = _client(monkeypatch, tmp_path)
+    _graph(mt, ["generic-write:computer:ws03", "ds-replication-rights:lab.local"])
+    schema = copy.deepcopy(FILES["schema"])
+    for row in schema:
+        if row["name"] == "pe_name":
+            row["choices"] = list(choices)
+    mt._fetch_command_schema = lambda command, callback_display_id, **kw: asyncio.sleep(
+        0, result=copy.deepcopy(schema) if command == "execute_pe" else [])
+    state = {"identity": dict(IDENTITY), "uploads": []}
+
+    async def find(name):
+        identity = state["identity"]
+        return copy.deepcopy(identity) if identity and identity["filename_utf8"] == name else None
+
+    async def register(name):
+        state["uploads"].append(name)
+        return json.dumps({"status": "uploaded", "file_uuid": "inert-upload"})
+    mt._find_uploaded_file_by_name = find
+    mt.ensure_tool_uploaded = register
+    return mt, split, state
+
+
+def _file_row(**parameters) -> dict:
+    row = copy.deepcopy(FILE_ROW)
+    if parameters:
+        row["args"]["parameters"] = parameters
+    return row
+
+
+def _preparation_notes(run) -> list[str]:
+    """Every pre-card refusal note the worker's next input carries."""
+    import re
+    return re.findall(r"Approval was not requested: (.+)", _later_inputs_text(run, 2))
+
+
+def test_the_recorded_schema_is_the_one_card_795_was_prepared_against():
+    from ai.langgraph.mythic_tools import _task_schema_digest
+
+    assert _task_schema_digest(FILES["schema"]) == FILES["schema_digest"] == CARD_795["binding"]["schema_digest"]
+    assert {row["parameter_group_name"] for row in FILES["schema"]} == {"Default", "New PE"}
+    assert set(FILE_ROW["args"]["parameters"]) == {"pe_name", "pe_arguments"}
+
+
+def test_the_recorded_file_selection_mismatch_is_refused_before_the_card(monkeypatch, tmp_path):
+    mt, split, state = _file_client(monkeypatch, tmp_path)
+    seen = _watch_writes(mt, monkeypatch)
+
+    run = asyncio.run(_run(mt, split, _script(FILE_ROW, 14, "lab.local")))
+
+    assert run.cards == [], [card.get("description") for card in run.cards]
+    assert run.issued == [] and _tool_results(run) == [] and state["uploads"] == []
+    assert seen == {"ledger": 0, "facts": 0, "marker": 0, "file": 0, "task": 0, "seed": 0, "state_changed": 0}
+    # The worker reads this specific refusal, and no other, in its next model input.
+    notes = _preparation_notes(run)
+    assert notes and all(note.startswith(FILE_REFUSAL) for note in notes), notes
+
+
+def test_without_the_file_selection_check_the_recorded_proposal_is_carded_then_refused_after_accept(
+        monkeypatch, tmp_path):
+    """The behavior at `eab6ea4`, and again with only the new comparison disabled: card 795's arguments and binding,
+    Accept, span 998's refusal, no task. `raising=False` keeps this runnable on a tree without the comparison."""
+    monkeypatch.setattr(MythicTools, "_prepared_file_selection_precard_refusal", _no_precard_refusal, raising=False)
+    mt, split, state = _file_client(monkeypatch, tmp_path)
+
+    run = asyncio.run(_run(mt, split, _script(FILE_ROW, 14, "lab.local")))
+
+    assert len(run.cards) == 1 and run.before.issued == []
+    card_args = run.cards[0]["data"]["arguments"]
+    assert card_args["parameters"] == CARD_795["parameters"]
+    assert card_args["visibility_context"]["_sage_prepared_binding"] == CARD_795["binding"]
+    assert run.issued == [] and state["uploads"] == []
+    assert _tool_results(run) == [FILE_ROW["span_998"]]
+
+
+def _issued_as_carded(run) -> dict:
+    """One card and one task; the task is the card's command, parameters and declared group, exactly."""
+    _carded_once_and_ran_once(run)
+    card_args = run.cards[0]["data"]["arguments"]
+    [issued] = run.issued
+    parameters = issued["parameters"]
+    parameters = json.loads(parameters) if isinstance(parameters, str) else parameters
+    binding = card_args["visibility_context"]["_sage_prepared_binding"]
+    assert (issued["command_name"], parameters, issued["callback_display_id"], issued["parameter_group"]) == (
+        card_args["command"], card_args["parameters"], card_args["callback_display_id"], binding["group"])
+    return binding
+
+
+@pytest.mark.parametrize("spelling", ["schema-names", "cli-names"])
+def test_a_registered_file_the_schema_lists_is_carded_once_and_issued_as_shown(monkeypatch, tmp_path, spelling):
+    """SYNTHETIC control: pe_name's choices list the file, so preparation binds its identity. The recorded spelling and
+    card 795's CLI spelling card the same action, and Accept issues exactly that."""
+    mt, split, state = _file_client(monkeypatch, tmp_path, choices=("mimikatz.exe",))
+    row = _file_row(**CARD_795["parameters"]) if spelling == "cli-names" else FILE_ROW
+
+    run = asyncio.run(_run(mt, split, _script(row, 14, "lab.local")))
+
+    binding = _issued_as_carded(run)
+    assert run.cards[0]["data"]["arguments"]["parameters"] == CARD_795["parameters"]
+    assert binding["file"] == IDENTITY and binding["group"] is None
+    assert state["uploads"] == []
+
+
+def test_a_fileless_selection_on_the_same_schema_is_carded_once_and_issued(monkeypatch, tmp_path):
+    """SYNTHETIC near-match: a pe_name without a file extension is not a by-name file selection, so the binding records
+    no file and the issue path reads none. A null file alone is not a mismatch."""
+    mt, split, state = _file_client(monkeypatch, tmp_path)
+    row = _file_row(pe_name="mimikatz", pe_arguments=FILE_ROW["args"]["parameters"]["pe_arguments"])
+
+    run = asyncio.run(_run(mt, split, _script(row, 14, "lab.local")))
+
+    binding = _issued_as_carded(run)
+    assert binding["file"] is None and state["uploads"] == []
+
+
+def test_an_inline_file_action_is_carded_once_and_issued_with_its_file_group(monkeypatch, tmp_path):
+    """SYNTHETIC control: inline_assembly selecting one complete operator upload by Mythic file UUID binds that file as
+    an inline file (its own identity check), not a by-name selection. Mythic's file metadata and bytes are inert."""
+    mt, split = _client(monkeypatch, tmp_path)
+    file_uuid = "11111111-2222-4333-8444-555555555555"
+    schema = [
+        {"name": "assembly_name", "cli_name": "Assembly", "type": "ChooseOne", "parameter_group_name": "Default",
+         "required": True, "default_value": "", "choices": ["SharpHound.exe"]},
+        {"name": "assembly_arguments", "cli_name": "Arguments", "type": "String", "parameter_group_name": "Default",
+         "required": False, "default_value": "", "choices": []},
+        {"name": "assembly_file", "cli_name": "AssemblyFile", "type": "File", "parameter_group_name": "New Assembly",
+         "required": True, "default_value": "", "choices": []},
+    ]
+    mt._fetch_command_schema = lambda command, callback_display_id, **kw: asyncio.sleep(
+        0, result=copy.deepcopy(schema) if command == "inline_assembly" else [])
+
+    async def metadata(agent_file_id):
+        return {"id": 88, "agent_file_id": file_uuid, "filename_utf8": "SharpDPAPI.exe", "md5": "file-md5",
+                "sha1": "file-sha1", "complete": True, "deleted": False, "is_payload": False,
+                "is_download_from_agent": False} if agent_file_id == file_uuid else None
+    mt._get_file_metadata = metadata
+    mt._download_registered_file_bytes_bounded = lambda *a, **k: asyncio.sleep(
+        0, result=b"unknown SharpDPAPI fixture bytes")
+    row = {"tool": ISSUE, "args": {"command": "inline_assembly", "callback_display_id": 14, "timeout": 60,
+                                   "parameters": {"assembly_file": file_uuid, "assembly_arguments": "triage"}}}
+
+    run = asyncio.run(_run(mt, split, _script(row, 14, "child.lab.local")))
+
+    binding = _issued_as_carded(run)
+    assert binding["group"] == "New Assembly" and binding["file"]["agent_file_id"] == file_uuid
+
+
+@pytest.mark.parametrize("change", ["identity-replaced", "file-removed"])
+def test_a_registered_file_that_changes_only_after_the_card_is_still_refused_at_issue(monkeypatch, tmp_path, change):
+    """SYNTHETIC: the listed file's Mythic identity changes between the card and Accept; the check before the card had
+    nothing to refuse, and the issue path still stops before any task or registration."""
+    mt, split, state = _file_client(monkeypatch, tmp_path, choices=("mimikatz.exe",))
+    replaced = {**IDENTITY, "id": 42, "agent_file_id": "inert-file-42", "md5": "new-md5", "sha1": "new-sha1"}
+
+    def after():
+        state["identity"] = replaced if change == "identity-replaced" else None
+
+    run = asyncio.run(_run(mt, split, _script(FILE_ROW, 14, "lab.local"), before_decision=after))
+
+    assert len(run.cards) == 1 and run.issued == [] and state["uploads"] == []
+    assert _tool_results(run) == ["STOP — registered file identity changed after approval"]
