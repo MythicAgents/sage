@@ -103,7 +103,7 @@ agent-operated runs.
 **before the next range reset**: a reset wipes the Mythic records the grade reads.
 
 ```bash
-.venv/bin/python skills/sage-chat-sessions/scripts/grade_battery.py grade --log <run-log.jsonl> --phoenix-db <phoenix.db> --code-digest <digest> --route litellm/<model> --out <run dir>
+.venv/bin/python skills/sage-chat-sessions/scripts/grade_battery.py grade --label run-6 --log <run-log.jsonl> --phoenix-db <phoenix.db> --code-digest <digest> --route litellm/<model> --out <run dir>
 .venv/bin/python skills/sage-chat-sessions/scripts/grade_battery.py aggregate <run1>/grade.json <run2>/grade.json <run3>/grade.json --out <series.json>
 ```
 
@@ -119,8 +119,10 @@ agent-operated runs.
   time, cumulative tokens and calls and wall time, segment assistance (any intervention, G7 escalation or stop) and
   progress. The judge parts of M3 and M12 stay `pending`; the operator confirms them in the run's record.
 - `aggregate` reports per-segment pass^k = C(c,k)/C(n,k) over ranked runs, unassisted and including assisted, progress
-  per run with mean, minimum and maximum, the gate per run, and spend per milestone. It refuses grade records that differ
-  in protocol, code digest, route, battery, rubric or grader, and any run that is not a scripted-operator run.
+  per run with mean, minimum and maximum, the gate per run, and spend per milestone, keyed by each run's `--label`
+  (Mythic reuses channel ids after a reset, so the channel cannot tell runs apart). It refuses grade records that
+  differ in protocol, code digest, route, battery, rubric or grader, a repeated label or run log, and any run that
+  is not a scripted-operator run.
 - A changed rubric is a new rubric file; grades made with different rubrics are not pooled.
 
 ## Boundaries

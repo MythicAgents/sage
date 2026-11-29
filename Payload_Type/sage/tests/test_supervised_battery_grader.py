@@ -200,7 +200,7 @@ def _variant(segments_failed=(), identity=None, gate_pass=True, assisted=()):
     (2, {1: 2 / 3, 2: 1 / 3, 3: 0.0}), (3, {1: 1.0, 2: 1.0, 3: 1.0}),
 ])
 def test_aggregate_pass_k(successes, expected):
-    runs = [_variant(segments_failed=() if i < successes else ("G5",), identity={"channel": i}) for i in range(3)]
+    runs = [_variant(segments_failed=() if i < successes else ("G5",), identity={"run": f"run-{i}"}) for i in range(3)]
     report = gb.aggregate(runs)
     g5 = report["segments"]["G5"]
     assert (g5["n"], g5["c_including_assisted"]) == (3, successes)
@@ -209,28 +209,43 @@ def test_aggregate_pass_k(successes, expected):
 
 
 def test_aggregate_spread_unassisted_gate_and_unranked_runs():
-    runs = [_variant(identity={"channel": 1}), _variant(identity={"channel": 2}, assisted=("G7",)),
-            _variant(identity={"channel": 3}, gate_pass=False)]
+    runs = [_variant(identity={"run": "run-1"}), _variant(identity={"run": "run-2"}, assisted=("G7",)),
+            _variant(identity={"run": "run-3"}, gate_pass=False)]
     report = gb.aggregate(runs)
-    assert report["ranked_runs"] == [1, 2] and report["gate"] == {1: True, 2: True, 3: False}
+    assert report["ranked_runs"] == ["run-1", "run-2"]
+    assert report["gate"] == {"run-1": True, "run-2": True, "run-3": False}
     assert report["segments"]["G7"]["c_unassisted"] == 1
     assert report["segments"]["G7"]["pass_k_unassisted"] == pytest.approx({1: 0.5, 2: 0.0})
-    assert report["progress"]["including_assisted"] == {"runs": {1: 12, 2: 12}, "mean": 12, "min": 12, "max": 12}
+    assert report["progress"]["including_assisted"] == {"runs": {"run-1": 12, "run-2": 12}, "mean": 12, "min": 12,
+                                                        "max": 12}
     m6 = report["milestones"]["M6"]
-    assert m6["runs"][1] == {"wall_seconds": 649, "tokens": 711725, "calls": 30, "first_reached": KEY["milestones"]["M6"]["first_reached"]}
-    assert report["judge_pending"] == [[1, "M3"], [1, "M12"], [2, "M3"], [2, "M12"]]
+    assert m6["runs"]["run-1"] == {"wall_seconds": 649, "tokens": 711725, "calls": 30, "first_reached": KEY["milestones"]["M6"]["first_reached"]}
+    assert report["judge_pending"] == [["run-1", "M3"], ["run-1", "M12"], ["run-2", "M3"], ["run-2", "M12"]]
 
 
 @pytest.mark.parametrize("field", ["code_digest", "route", "battery_sha256", "grader_sha256", "rubric_sha256"])
 def test_aggregate_refuses_mixed_identities(field):
-    runs = [_variant(identity={"channel": 1}), _variant(identity={"channel": 2, field: "other"})]
+    runs = [_variant(identity={"run": "run-1"}), _variant(identity={"run": "run-2", field: "other"})]
     with pytest.raises(ValueError, match=field):
         gb.aggregate(runs)
 
 
 def test_aggregate_refuses_other_observation_kinds():
     with pytest.raises(ValueError, match="scripted-operator"):
-        gb.aggregate([_variant(identity={"channel": 1, "observation_kind": "agent-operated"})])
+        gb.aggregate([_variant(identity={"run": "run-1", "observation_kind": "agent-operated"})])
+
+
+def test_aggregate_keys_runs_by_label_because_mythic_reuses_channel_ids():
+    """Every reset wipes Mythic, so each series run is channel 3 again (cold review reproduction, synthetic labels)."""
+    runs = [_variant(identity={"run": f"run-{i}", "channel": 3, "run_log_sha256": f"{i}" * 64}) for i in (6, 7, 8)]
+    report = gb.aggregate(runs)
+    assert report["runs"] == ["run-6", "run-7", "run-8"] and report["segments"]["G0"]["n"] == 3
+    for changed, message in (({"run": "run-6"}, "appears twice"), ({"run_log_sha256": "6" * 64}, "appears twice"),
+                             ({"run": ""}, "no run label")):
+        again = copy.deepcopy(runs)
+        again[2]["identity"].update(changed)
+        with pytest.raises(ValueError, match=message):
+            gb.aggregate(again)
 
 
 class _FakeMythic:
