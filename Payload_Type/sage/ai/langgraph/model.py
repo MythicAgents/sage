@@ -8167,16 +8167,22 @@ class Model:
         previous, self._foreign_route = getattr(self, "_foreign_route", None), None
         if getattr(request_contract, "lane", None) != RequestLane.SUPERVISED_WORKFLOW:
             return
+        domain = self._foreign_route_goal(prompt, previous["domain"] if isinstance(previous, dict) else "")
+        if domain:
+            # The opening input is revision 0; an operator steer in this request raises it (`_foreign_route_step`).
+            self._foreign_route = {"request_id": str(getattr(request_contract, "request_id", "") or ""),
+                                   "domain": domain, "revision": 0, "pending": "", "rejected": ""}
+
+    def _foreign_route_goal(self, text: Any, inherited: str) -> str:
+        """The goal domain `text` states (`foreign_route.goal_domain`), else `inherited` for a bare continuation."""
         try:
             known = _handoff_brief.known_scope(getattr(self, "mythic_client", None)).domains
         except Exception:
             known = frozenset()
-        domain = _foreign_route.goal_domain(prompt, known, GUARDED_TOOLS)
-        if not domain and isinstance(previous, dict) and _foreign_route.bare_continuation(prompt, known, GUARDED_TOOLS):
-            domain = previous["domain"]
-        if domain:
-            self._foreign_route = {"request_id": str(getattr(request_contract, "request_id", "") or ""),
-                                   "domain": domain, "pending": "", "rejected": ""}
+        domain = _foreign_route.goal_domain(text, known, GUARDED_TOOLS)
+        if not domain and inherited and _foreign_route.bare_continuation(text, known, GUARDED_TOOLS):
+            domain = inherited
+        return domain
 
     def _foreign_route_step(self, worker: str, brief: Any, instruction: str, title: str) -> Any:
         """Sage's own step in place of a guarded Mythic_Operator delegation of a request armed for a goal in another
@@ -8190,6 +8196,15 @@ class Model:
                 or not (_needs_catalog_binding(brief) or "collect-graph" in brief.allowed_capabilities
                         or set(brief.allowed_tools) & GUARDED_TOOLS)):
             return None
+        revision = self._current_operator_input_revision()
+        if revision is not None and revision != plan["revision"]:
+            # An operator steer in this request is the current input: it re-arms for a goal it states, keeps the
+            # goal when it is a bare continuation, and otherwise (an ordered step) ends Sage's choice of steps here.
+            domain = self._foreign_route_goal(self._catalog_operator_request(), plan["domain"])
+            if not domain:
+                self._foreign_route = None
+                return None
+            plan.update(domain=domain, revision=revision, pending="", rejected="")
         state, _reason = _catalog_engagement_state(
             getattr(self, "mythic_client", None), None, getattr(self, "_catalog_foothold_error", ""))
         if state is None:

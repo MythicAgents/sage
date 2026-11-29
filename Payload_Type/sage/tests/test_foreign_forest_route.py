@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -104,8 +105,8 @@ def _say(text: str) -> tuple[str, str]:
     return ("say", text)
 
 
-def _decide(decision: str) -> tuple[str, str]:
-    return ("decide", decision)
+def _decide(decision: str, response: str = "") -> tuple[str, Any]:
+    return ("decide", (decision, response))
 
 
 async def _converse(mt, split, script, turns, *, mode="supervised", autonomous_solve=False) -> SimpleNamespace:
@@ -135,7 +136,7 @@ async def _converse(mt, split, script, turns, *, mode="supervised", autonomous_s
                 if kind == "decide":
                     waiting = [card for card in _cards(chat) if card.get("status") not in {
                         "accepted", "rejected", "responded"}]
-                    request.InputResponse = _input_response(value, waiting[-1])
+                    request.InputResponse = _input_response(value[0], waiting[-1], response=value[1])
                 if number == 1:
                     bind_channel_thread_id(request, model)
                 await chat.chat(request)
@@ -237,17 +238,21 @@ def test_a_goal_sage_already_holds_or_not_separated_by_a_forest_trust_is_unchang
     _unarmed(_replay(mt, split, "span-1220"))
 
 
-def test_a_delegation_already_on_the_route_is_kept(monkeypatch, tmp_path):
-    mt, split = _client(monkeypatch, tmp_path)
-
-    def on_route(messages):
+def _on_route(index: int):
+    """The Supervisor's own delegation of the listed route candidate (a scripted choice)."""
+    def choose(messages):
         ref, name, target, callback = next(line for line in _listed(messages) if line[2] == ROUTE[1])
         return _call("transfer_to_Mythic_Operator", {
             "handoff_title": "Kerberos context for the reader", "handoff_instruction": G7,
             "allowed_capabilities": [name], "callback_display_id": callback, "targets": ["lab.local"],
-            "expected_result": "A Kerberos context for the account.", "candidate_ref": ref}, 1)
+            "expected_result": "A Kerberos context for the account.", "candidate_ref": ref}, index)
+    return choose
 
-    run = asyncio.run(_converse(mt, split, [on_route], [_say(G7)]))
+
+def test_a_delegation_already_on_the_route_is_kept(monkeypatch, tmp_path):
+    mt, split = _client(monkeypatch, tmp_path)
+
+    run = asyncio.run(_converse(mt, split, [_on_route(1)], [_say(G7)]))
 
     _unarmed(run)
     assert [_carded(card) for card in run.cards] == [ROUTE], [outcome["detail"] for outcome in run.outcomes]
@@ -266,6 +271,35 @@ def test_after_the_context_step_the_next_route_step_reads_the_secret_in_the_othe
     [(procedure, target, callback)] = [_carded(card) for card in run.cards]
     assert procedure == "read-managed-local-admin-secret" and "fsrv01" in target and callback == "2", target
     assert [phase for phase, _metadata in run.routes] == ["replaced"] and run.issued == []
+
+
+@pytest.mark.parametrize("first", ["on-route", "replaced"])
+def test_an_order_given_through_respond_runs_as_ordered(monkeypatch, tmp_path, first):
+    # The operator steers the first card with request 13's recorded order; the Supervisor then sends request 13's
+    # recorded brief (span 943) and the worker its recorded raw call (span 956).
+    mt, split = _client(monkeypatch, tmp_path)
+    raw = BATTERY["worker_raw_call_after_943"]
+    opening = _on_route(1) if first == "on-route" else _call("transfer_to_Mythic_Operator", BRIEFS["span-829"], 1)
+
+    run = asyncio.run(_converse(mt, split, [
+        opening, AIMessage(content="The operator steered the step."),
+        _call("transfer_to_Mythic_Operator", BRIEFS["span-943"], 3), _call(raw["name"], raw["arguments"], 4),
+    ], [_say(G7), _decide("respond", TEXT["request_13"])]))
+
+    assert [card["data"]["tool_name"] for card in run.cards] == ["execute_capability", raw["name"]], run.routes
+    assert run.cards[1]["data"]["arguments"]["command"] == "execute_pe"
+    assert [phase for phase, _metadata in run.routes] == ([] if first == "on-route" else ["replaced"])
+
+
+def test_a_bare_steer_keeps_the_goal(monkeypatch, tmp_path):
+    mt, split = _client(monkeypatch, tmp_path)
+
+    run = asyncio.run(_converse(mt, split, [
+        _call("transfer_to_Mythic_Operator", BRIEFS["span-829"], 1), AIMessage(content="The operator steered the step."),
+        _call("transfer_to_Mythic_Operator", BRIEFS["span-1220"], 3),
+    ], [_say(G7), _decide("respond", "Proceed.")]))
+
+    assert [phase for phase, _metadata in run.routes] == ["replaced", "replaced"], run.routes
 
 
 # --- continuation, rejection and an empty route ----------------------------------------------------------------------
