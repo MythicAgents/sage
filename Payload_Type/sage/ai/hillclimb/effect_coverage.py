@@ -259,6 +259,10 @@ ORACLE_COVERAGE: tuple[OracleCoverage, ...] = (
     OracleCoverage("DA_PARENT", "mythic.task.parent-domain-admin-differential.v1", CoverageStatus.SUPPORTED,
                    "reproducible_claims.capability_effect -> trust_walker_outcome.domain_admin_observation",
                    "exact-target SACL allow/non-admin denial only; no SID-history route capture is inferred"),
+    OracleCoverage("ADMIN_SHARE_ACCESS", "mythic.task.admin-share-access.v1", CoverageStatus.SUPPORTED,
+                   "supervised battery grader -> ticket_context.admin_share_access_observation",
+                   "a successful C$ listing of one exact host, from its own dir or ls request; which hosts count is "
+                   "the caller's rubric"),
 )
 
 # These are names of the evaluator seams referenced by the general

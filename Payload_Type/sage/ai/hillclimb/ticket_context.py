@@ -167,3 +167,58 @@ def cross_domain_context_candidate(
                 target=target, envelope_id=f"sha256:{envelope}",
             )
     return None
+
+
+def _listed_host(row: Mapping[str, Any]) -> str:
+    """The host whose C$ the task's own request lists (`run`/`shell` `dir \\\\host\\C$`, or `ls`), or ''."""
+    command = str(row.get("command_name") or "").strip().casefold()
+    params = _request_params(row)
+    if command in {"run", "shell"} and isinstance(params, str):
+        match = re.fullmatch(r"(?i)dir\s+(\S+)", params.strip())
+        path = match.group(1) if match else ""
+    elif command == "ls" and isinstance(params, Mapping):
+        path = _value(params, "path")
+    else:
+        return ""
+    match = re.fullmatch(r"\\\\([^\\]+)\\c\$\\?", path.strip().strip('"'), re.IGNORECASE)
+    return match.group(1).casefold().rstrip(".") if match else ""
+
+
+def _native_listing(output: str, names: set[str]) -> bool:
+    """Apollo `ls` answers with one JSON object per response; one must be a successful C$ listing of the host."""
+    decoder, index = json.JSONDecoder(), 0
+    while index < len(output):
+        while index < len(output) and output[index].isspace():
+            index += 1
+        try:
+            value, index = decoder.raw_decode(output, index)
+        except ValueError:
+            return False
+        if (isinstance(value, Mapping) and value.get("success") is True
+                and str(value.get("host") or "").casefold() in names
+                and str(value.get("name") or "").casefold() == "c$"):
+            return True
+    return False
+
+
+def admin_share_access_observation(
+    row: Mapping[str, Any], *, operation_id: int, callback_id: int, host: str, domain: str,
+) -> OracleObservation | None:
+    """One completed task whose own request lists ``host``'s C$ and whose output shows the listing succeeded."""
+    host, domain = host.strip().casefold().split(".", 1)[0], domain.strip().casefold().rstrip(".")
+    names = {host, f"{host}.{domain}"}
+    if (not host or not domain or row.get("operation_id") != operation_id or row.get("completed") is not True
+            or _callback_id(row) != callback_id or not _display_id(row) or _listed_host(row) not in names):
+        return None
+    output = str(row.get("output") or "")
+    probe = extract_ticket_probe(output, expected_domain=domain)
+    if not ((probe.get("service_access_proven") is True and probe.get("ticket_error") is False)
+            or _native_listing(output, names)):
+        return None
+    contract = contract_for("ADMIN_SHARE_ACCESS")
+    return OracleObservation(
+        registry_version=REGISTRY_VERSION, oracle_id=contract.oracle_id, origin=ProofOrigin.MYTHIC_TASK_OUTPUT,
+        proof_kind="admin_share_access", outcome=True,
+        observation_id=f"operation-{operation_id}:callback-{callback_id}:task-{_display_id(row)}",
+        target=f"{host}.{domain}", envelope_id="sha256:" + hashlib.sha256(output.encode()).hexdigest(),
+    )

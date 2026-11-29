@@ -103,6 +103,8 @@ CAPABILITY_EFFECT_REGISTRY: tuple[OracleContract, ...] = (
                    frozenset({"host_credential_material"})),
     OracleContract("RBCD_RIGHTS", "bloodhound.rbcd-rights.v1",
                    frozenset({ProofOrigin.PAYLOAD_BLOODHOUND_FACT}), frozenset({"rbcd_rights"})),
+    OracleContract("ADMIN_SHARE_ACCESS", "mythic.task.admin-share-access.v1",
+                   frozenset({ProofOrigin.MYTHIC_TASK_OUTPUT}), frozenset({"admin_share_access"})),
 )
 
 
