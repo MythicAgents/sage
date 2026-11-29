@@ -215,6 +215,32 @@ def test_reconcile_graph_position_projects_trust_reachability_fact():
     assert "trust-reachable:root.example.local:target.example.local" in [fact.predicate for fact in facts]
 
 
+def test_reconcile_graph_position_records_each_recorded_trust_edge_type():
+    """BloodHound's recorded trust edges (run 4, Phoenix spans 779 and 803; renamed, see the fixture) keep their
+    reachability fact and also record the edge's type; a row without a type records reachability only."""
+    edges = json.loads((Path(__file__).parent / "fixtures/foreign_forest_route_ledger.json").read_text())["trust_edges"]
+    queries = []
+
+    class _TrustTool:
+        async def ainvoke(self, args):
+            query = args.get("query", "")
+            if "MATCH (source:Domain)-[edge]->(target:Domain)" not in query:
+                return _literals_response()
+            queries.append(query)
+            typed = "type(edge)" in query.split("RETURN", 1)[-1]
+            return _literals_response(*(f"{e['source']}|{e['target']}" + (f"|{e['kind']}" if typed else "")
+                                        for e in edges), "LAB.LOCAL|OTHER.TEST")
+
+    facts = {fact.predicate for fact in asyncio.run(graph_reconciler.reconcile_graph_position(
+        _FakeMCP(_TrustTool()), ["analyst@child.lab.local"], "", NOW, TTL_SECONDS))}
+
+    assert len(queries) == 1
+    assert {"trust-reachable:lab.local:foreign.test", "trust-reachable:child.lab.local:lab.local",
+            "trust-reachable:lab.local:other.test"} <= facts
+    assert {fact for fact in facts if fact.startswith("trust-edge:")} == {
+        "trust-edge:lab.local:foreign.test:crossforesttrust", "trust-edge:child.lab.local:lab.local:sameforesttrust"}
+
+
 def test_resolve_principal_aliases_expands_unambiguous_netbios_domain():
     class _AliasTool:
         async def ainvoke(self, args):

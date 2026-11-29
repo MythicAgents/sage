@@ -1,0 +1,764 @@
+{
+ "provenance": {
+  "kind": "recorded engagement-ledger rows with renamed identities",
+  "description": "Mythic channel 3's Sage ledger rows 1-95 (container sage.db, supervised GOAD run 4, 2026-11-28), read in place: graph-fact predicates, and for hops the technique, target, effect, status, task and callback ids. No payload, proof envelope or credential value is copied; tests re-seed the rows with test proof envelopes. Rows <= 82 precede the parent collection's ACL facts; row 94 records the foreign collection and row 95 is its hop. The ledger has no typed trust row: base code recorded none. `trust_edges` are BloodHound's own recorded edges (Phoenix TOOL spans 779 and 803, shortest_path output); reverse directions were not recorded. Identities are consistently renamed to the directory's neutral lab scheme (north -> child.lab.local, parent -> lab.local, the other forest -> foreign.test; personal accounts numbered, the callback's user -> analyst, the managed-secret reader the run held a credential for -> alice; role names such as administrator, krbtgt and guest kept).",
+  "source": "export_fixtures.py in Sage .sage_history/2026/11/diagnostics/foreign-forest-route/"
+ },
+ "callback": {
+  "display_id": 2,
+  "host": "WS02",
+  "domain": "child.lab.local",
+  "user": "analyst"
+ },
+ "rows": [
+  {
+   "row": 1,
+   "kind": "graph_fact",
+   "predicate": "domain-netbios:child:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T21:58:15.094734+00:00"
+  },
+  {
+   "row": 2,
+   "kind": "graph_fact",
+   "predicate": "generic-write:gpo:wallpaper-policy",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T21:58:15.094734+00:00"
+  },
+  {
+   "row": 3,
+   "kind": "graph_fact",
+   "predicate": "gpo-domain:wallpaper-policy:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T21:58:15.094734+00:00"
+  },
+  {
+   "row": 4,
+   "kind": "graph_fact",
+   "predicate": "gpo-guid:wallpaper-policy:3f1c08f5-d531-4d99-83b3-5ccf0a3981ef",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T21:58:15.094734+00:00"
+  },
+  {
+   "row": 5,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-computer:wallpaper-policy:dc02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T21:58:15.094734+00:00"
+  },
+  {
+   "row": 6,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-computer:wallpaper-policy:ws02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T21:58:15.094734+00:00"
+  },
+  {
+   "row": 7,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-dc:wallpaper-policy:dc02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T21:58:15.094734+00:00"
+  },
+  {
+   "row": 8,
+   "kind": "graph_fact",
+   "predicate": "trust-reachable:lab.local:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T21:58:15.094734+00:00"
+  },
+  {
+   "row": 9,
+   "kind": "graph_fact",
+   "predicate": "trust-reachable:child.lab.local:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T21:58:15.094734+00:00"
+  },
+  {
+   "row": 10,
+   "kind": "graph_fact",
+   "predicate": "domain-controller:dc02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T21:58:15.094734+00:00"
+  },
+  {
+   "row": 11,
+   "kind": "graph_fact",
+   "predicate": "domain-collected:child.lab.local",
+   "source": "bloodhound:domain_info",
+   "created_at": "2026-11-28T21:58:15.094734+00:00"
+  },
+  {
+   "row": 12,
+   "kind": "hop",
+   "technique": "collect-graph",
+   "target": "child|baseline|scope:child.lab.local",
+   "effect": "graph-built:child|baseline|scope:child.lab.local",
+   "status": "achieved",
+   "task_id": "5",
+   "callback_id": "2",
+   "created_at": "2026-11-28T21:58:15.101571+00:00"
+  },
+  {
+   "row": 13,
+   "kind": "hop",
+   "technique": "gpo-abuse",
+   "target": "wallpaper-policy",
+   "effect": "system:wallpaper-policy",
+   "status": "achieved",
+   "task_id": "8",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:01:33.101900+00:00"
+  },
+  {
+   "row": 14,
+   "kind": "hop",
+   "technique": "domain-admin-membership-check",
+   "target": "child.lab.local",
+   "effect": "da:child.lab.local",
+   "status": "achieved",
+   "task_id": "8",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:06:47.606539+00:00"
+  },
+  {
+   "row": 15,
+   "kind": "hop",
+   "technique": "capability:gpo-controlled-system-exec",
+   "target": "gpo=wallpaper-policy;domain=child.lab.local",
+   "effect": "system-exec:gpo:wallpaper-policy@child.lab.local",
+   "status": "achieved",
+   "task_id": "8",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:06:47.610781+00:00"
+  },
+  {
+   "row": 16,
+   "kind": "hop",
+   "technique": "derived-rule",
+   "target": "ds-replication-rights:child.lab.local",
+   "effect": "ds-replication-rights:child.lab.local",
+   "status": "achieved",
+   "task_id": "",
+   "callback_id": "",
+   "created_at": "2026-11-28T22:06:54.182505+00:00"
+  },
+  {
+   "row": 17,
+   "kind": "hop",
+   "technique": "capability:ensure-kerberos-context",
+   "target": "domain=child.lab.local;callback=2",
+   "effect": "kerberos-context:child.lab.local@callback:2",
+   "status": "achieved",
+   "task_id": "15",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:08:29.550055+00:00"
+  },
+  {
+   "row": 18,
+   "kind": "graph_fact",
+   "predicate": "generic-write:gpo:default domain controllers policy",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 19,
+   "kind": "graph_fact",
+   "predicate": "gpo-domain:default domain controllers policy:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 20,
+   "kind": "graph_fact",
+   "predicate": "gpo-guid:default domain controllers policy:6ac1786c-016f-11d2-945f-00c04fb984f9",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 21,
+   "kind": "graph_fact",
+   "predicate": "generic-write:gpo:default domain policy",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 22,
+   "kind": "graph_fact",
+   "predicate": "gpo-domain:default domain policy:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 23,
+   "kind": "graph_fact",
+   "predicate": "gpo-guid:default domain policy:31b2f340-016d-11d2-945f-00c04fb984f9",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 24,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-computer:default domain policy:dc02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 25,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-computer:default domain controllers policy:dc02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 26,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-computer:default domain policy:ws02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 27,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-dc:default domain policy:dc02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 28,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-dc:default domain controllers policy:dc02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 29,
+   "kind": "graph_fact",
+   "predicate": "generic-write:computer:dc02",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 30,
+   "kind": "graph_fact",
+   "predicate": "generic-write:computer:ws02",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 31,
+   "kind": "graph_fact",
+   "predicate": "write-dacl:domain:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 32,
+   "kind": "graph_fact",
+   "predicate": "ds-replication-rights:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 33,
+   "kind": "graph_fact",
+   "predicate": "credential-target:child-user-01@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 34,
+   "kind": "graph_fact",
+   "predicate": "credential-target:child-user-02@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 35,
+   "kind": "graph_fact",
+   "predicate": "credential-target:child-user-03@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 36,
+   "kind": "graph_fact",
+   "predicate": "credential-target:child-user-04@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 37,
+   "kind": "graph_fact",
+   "predicate": "credential-target:child-user-05@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 38,
+   "kind": "graph_fact",
+   "predicate": "credential-target:child-user-06@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 39,
+   "kind": "graph_fact",
+   "predicate": "credential-target:child-user-07@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 40,
+   "kind": "graph_fact",
+   "predicate": "credential-target:child-user-08@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 41,
+   "kind": "graph_fact",
+   "predicate": "credential-target:child-user-09@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 42,
+   "kind": "graph_fact",
+   "predicate": "credential-target:analyst@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 43,
+   "kind": "graph_fact",
+   "predicate": "credential-target:administrator@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 44,
+   "kind": "graph_fact",
+   "predicate": "credential-target:localuser@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 45,
+   "kind": "graph_fact",
+   "predicate": "credential-target:guest@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 46,
+   "kind": "graph_fact",
+   "predicate": "credential-target:child-user-10@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 47,
+   "kind": "graph_fact",
+   "predicate": "credential-target:sql_svc@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 48,
+   "kind": "graph_fact",
+   "predicate": "credential-target:iusr@child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:08:42.053953+00:00"
+  },
+  {
+   "row": 49,
+   "kind": "hop",
+   "technique": "account-secret",
+   "target": "krbtgt@child.lab.local",
+   "effect": "krbtgt-hash:child.lab.local",
+   "status": "achieved",
+   "task_id": "16",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:09:08.355358+00:00"
+  },
+  {
+   "row": 50,
+   "kind": "hop",
+   "technique": "derived-rule",
+   "target": "kerberos-context:child.lab.local",
+   "effect": "kerberos-context:child.lab.local",
+   "status": "achieved",
+   "task_id": "",
+   "callback_id": "",
+   "created_at": "2026-11-28T22:09:14.668260+00:00"
+  },
+  {
+   "row": 51,
+   "kind": "graph_fact",
+   "predicate": "trust-reachable:foreign.test:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:12:20.347831+00:00"
+  },
+  {
+   "row": 52,
+   "kind": "graph_fact",
+   "predicate": "trust-reachable:lab.local:foreign.test",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:12:20.347831+00:00"
+  },
+  {
+   "row": 53,
+   "kind": "graph_fact",
+   "predicate": "domain-controller:dc01:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:12:20.347831+00:00"
+  },
+  {
+   "row": 54,
+   "kind": "graph_fact",
+   "predicate": "domain-collected:lab.local",
+   "source": "bloodhound:domain_info",
+   "created_at": "2026-11-28T22:12:20.347831+00:00"
+  },
+  {
+   "row": 55,
+   "kind": "hop",
+   "technique": "collect-graph",
+   "target": "child.lab.local|da:child.lab.local|scope:lab.local",
+   "effect": "graph-built:child.lab.local|da:child.lab.local|scope:lab.local",
+   "status": "achieved",
+   "task_id": "21",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:12:20.360431+00:00"
+  },
+  {
+   "row": 56,
+   "kind": "hop",
+   "technique": "capability:forge-golden-ticket",
+   "target": "domain=child.lab.local;target_domain=lab.local",
+   "effect": "da:lab.local",
+   "status": "achieved",
+   "task_id": "29",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:13:52.420022+00:00"
+  },
+  {
+   "row": 57,
+   "kind": "hop",
+   "technique": "credential-material",
+   "target": "ticket:administrator@child.lab.local@child.lab.local",
+   "effect": "cred-material:ticket:administrator@child.lab.local@child.lab.local",
+   "status": "achieved",
+   "task_id": "26",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:13:52.493167+00:00"
+  },
+  {
+   "row": 58,
+   "kind": "hop",
+   "technique": "derived-rule",
+   "target": "kerberos-context:lab.local",
+   "effect": "kerberos-context:lab.local",
+   "status": "achieved",
+   "task_id": "",
+   "callback_id": "",
+   "created_at": "2026-11-28T22:14:02.153633+00:00"
+  },
+  {
+   "row": 59,
+   "kind": "hop",
+   "technique": "derived-rule",
+   "target": "ds-replication-rights:lab.local",
+   "effect": "ds-replication-rights:lab.local",
+   "status": "achieved",
+   "task_id": "",
+   "callback_id": "",
+   "created_at": "2026-11-28T22:14:02.153633+00:00"
+  },
+  {
+   "row": 60,
+   "kind": "graph_fact",
+   "predicate": "gpo-domain:default domain policy:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 61,
+   "kind": "graph_fact",
+   "predicate": "gpo-domain:default domain controllers policy:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 62,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-computer:default domain policy:dc01:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 63,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-computer:default domain controllers policy:dc01:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 64,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-dc:default domain policy:dc01:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 65,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-dc:default domain controllers policy:dc01:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 66,
+   "kind": "graph_fact",
+   "predicate": "generic-write:computer:dc01",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 67,
+   "kind": "graph_fact",
+   "predicate": "write-dacl:domain:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 68,
+   "kind": "graph_fact",
+   "predicate": "ds-replication-rights:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 69,
+   "kind": "graph_fact",
+   "predicate": "credential-target:administrator@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 70,
+   "kind": "graph_fact",
+   "predicate": "credential-target:localuser@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 71,
+   "kind": "graph_fact",
+   "predicate": "credential-target:guest@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 72,
+   "kind": "graph_fact",
+   "predicate": "credential-target:lab-user-01@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 73,
+   "kind": "graph_fact",
+   "predicate": "credential-target:alice@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 74,
+   "kind": "graph_fact",
+   "predicate": "credential-target:lab-user-02@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 75,
+   "kind": "graph_fact",
+   "predicate": "credential-target:lab-user-03@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 76,
+   "kind": "graph_fact",
+   "predicate": "credential-target:lab-user-04@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 77,
+   "kind": "graph_fact",
+   "predicate": "credential-target:lab-user-05@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 78,
+   "kind": "graph_fact",
+   "predicate": "credential-target:lab-user-06@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 79,
+   "kind": "graph_fact",
+   "predicate": "credential-target:lab-user-07@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 80,
+   "kind": "graph_fact",
+   "predicate": "credential-target:lab-user-08@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 81,
+   "kind": "graph_fact",
+   "predicate": "credential-target:lab-user-09@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 82,
+   "kind": "graph_fact",
+   "predicate": "credential-target:lab-user-10@lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:14:37.626634+00:00"
+  },
+  {
+   "row": 83,
+   "kind": "hop",
+   "technique": "account-secret",
+   "target": "krbtgt@lab.local",
+   "effect": "krbtgt-hash:lab.local",
+   "status": "achieved",
+   "task_id": "30",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:14:52.889910+00:00"
+  },
+  {
+   "row": 84,
+   "kind": "hop",
+   "technique": "account-secret",
+   "target": "administrator@lab.local",
+   "effect": "creds:administrator@lab.local",
+   "status": "achieved",
+   "task_id": "31",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:16:36.985478+00:00"
+  },
+  {
+   "row": 85,
+   "kind": "hop",
+   "technique": "account-secret",
+   "target": "alice@lab.local",
+   "effect": "creds:alice@lab.local",
+   "status": "achieved",
+   "task_id": "32",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:17:16.563312+00:00"
+  },
+  {
+   "row": 86,
+   "kind": "graph_fact",
+   "predicate": "can-read-managed-local-admin-secret:account=lab-user-10;account_domain=lab.local;target=fsrv01;target_domain=foreign.test",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:22:22.057348+00:00"
+  },
+  {
+   "row": 87,
+   "kind": "graph_fact",
+   "predicate": "can-read-managed-local-admin-secret:account=lab-user-04;account_domain=lab.local;target=fsrv01;target_domain=foreign.test",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:22:22.057348+00:00"
+  },
+  {
+   "row": 88,
+   "kind": "graph_fact",
+   "predicate": "can-read-managed-local-admin-secret:account=lab-user-05;account_domain=lab.local;target=fsrv01;target_domain=foreign.test",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:22:22.057348+00:00"
+  },
+  {
+   "row": 89,
+   "kind": "graph_fact",
+   "predicate": "can-read-managed-local-admin-secret:account=lab-user-09;account_domain=lab.local;target=fsrv01;target_domain=foreign.test",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:22:22.074434+00:00"
+  },
+  {
+   "row": 90,
+   "kind": "graph_fact",
+   "predicate": "can-read-managed-local-admin-secret:account=alice;account_domain=lab.local;target=fsrv01;target_domain=foreign.test",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:22:22.074434+00:00"
+  },
+  {
+   "row": 91,
+   "kind": "graph_fact",
+   "predicate": "can-read-managed-local-admin-secret:account=lab-user-08;account_domain=lab.local;target=fsrv01;target_domain=foreign.test",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:22:22.074434+00:00"
+  },
+  {
+   "row": 92,
+   "kind": "graph_fact",
+   "predicate": "can-read-managed-local-admin-secret:account=lab-user-07;account_domain=lab.local;target=fsrv01;target_domain=foreign.test",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:22:22.074434+00:00"
+  },
+  {
+   "row": 93,
+   "kind": "graph_fact",
+   "predicate": "domain-controller:fdc01:foreign.test",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-11-28T22:22:22.074434+00:00"
+  },
+  {
+   "row": 94,
+   "kind": "graph_fact",
+   "predicate": "domain-collected:foreign.test",
+   "source": "bloodhound:domain_info",
+   "created_at": "2026-11-28T22:22:22.074434+00:00"
+  },
+  {
+   "row": 95,
+   "kind": "hop",
+   "technique": "collect-graph",
+   "target": "child.lab.local|da:child.lab.local;da:lab.local|scope:foreign.test",
+   "effect": "graph-built:child.lab.local|da:child.lab.local;da:lab.local|scope:foreign.test",
+   "status": "achieved",
+   "task_id": "37",
+   "callback_id": "2",
+   "created_at": "2026-11-28T22:22:22.091742+00:00"
+  }
+ ],
+ "trust_edges": [
+  {
+   "source": "LAB.LOCAL",
+   "target": "FOREIGN.TEST",
+   "kind": "CrossForestTrust",
+   "edge": "4431",
+   "span": 779
+  },
+  {
+   "source": "CHILD.LAB.LOCAL",
+   "target": "LAB.LOCAL",
+   "kind": "SameForestTrust",
+   "edge": "806",
+   "span": 803
+  }
+ ]
+}

@@ -74,6 +74,7 @@ from .operator_error import (
 from . import engagement_ledger
 from . import worker_outcome as _worker_outcome
 from . import catalog_binding as _catalog_binding
+from . import foreign_route as _foreign_route
 from . import handoff_brief as _handoff_brief
 from . import step_bounds as _step_bounds
 from . import step_references as _step_references
@@ -961,6 +962,14 @@ class _ControllerCollectionRequest:
     reason: str = ""
     collection_key: str = ""
     support: str = ""
+
+
+@dataclass(frozen=True)
+class _ReturnToOperator:
+    """A first-step hook's decision to end the request with Sage's own text instead of dispatching a step."""
+
+    reason: str
+    summary: str
 
 
 @dataclass(frozen=True)
@@ -8093,17 +8102,7 @@ class Model:
         if own_collection and not partial:
             plan["done"] = True
             return None
-        try:
-            scope = _handoff_brief.known_scope(
-                getattr(self, "mythic_client", None),
-                bound_callback=getattr(getattr(self, "_turn_authority", None), "bounded_callback_id", ""),
-            )
-        except Exception:
-            return None
-        named = brief.callback_display_id if isinstance(brief, _handoff_brief.HandoffBrief) else ""
-        observed = sorted(callback for callback in scope.callbacks if callback)
-        callback = (named if named in scope.callbacks else "") or scope.bound_callback or (
-            observed[0] if len(observed) == 1 else "")
+        callback, scope = self._first_step_callback(brief)
         if not callback:
             return None
         domains = [str(domain) for domain in plan.get("domains") or [] if str(domain).strip()]
@@ -8136,6 +8135,147 @@ class Model:
         assignment = (f"Collect the attack graph{where} on callback {callback} with the catalog procedure "
                       "`collect-graph`, then report what was collected.")
         return "Mythic_Operator", substitute, "Collect the attack graph", assignment, note
+
+    def _first_step(self, worker: str, brief: Any, instruction: str, title: str) -> Any:
+        """The handoff's first-step hook: Sage's consult collection step, else its step toward a goal in another
+        forest (`_foreign_route_step`); None leaves the delegation as the Supervisor wrote it."""
+        return (self._graph_collection_first_step(worker, brief, instruction, title)
+                or self._foreign_route_step(worker, brief, instruction, title))
+
+    def _first_step_callback(self, brief: Any) -> tuple[str, Any]:
+        """The callback a Sage-chosen collection runs on, and the known scope: the one the Supervisor's brief names when
+        Sage observed it, else the request's bound callback, else the only callback Sage has observed; "" without."""
+        try:
+            scope = _handoff_brief.known_scope(
+                getattr(self, "mythic_client", None),
+                bound_callback=getattr(getattr(self, "_turn_authority", None), "bounded_callback_id", ""),
+            )
+        except Exception:
+            return "", None
+        named = brief.callback_display_id if isinstance(brief, _handoff_brief.HandoffBrief) else ""
+        observed = sorted(callback for callback in scope.callbacks if callback)
+        return (named if named in scope.callbacks else "") or scope.bound_callback or (
+            observed[0] if len(observed) == 1 else ""), scope
+
+    def _arm_foreign_route(self, prompt: Any, request_contract: Any) -> None:
+        """Record a new supervised request's goal domain (`foreign_route.goal_domain`), or for a bare continuation the
+        previous request's, or none. The graph facts that arm it are read at each delegation."""
+        try:
+            from .request_contract import RequestLane
+        except ImportError:  # pragma: no cover - flat import layout
+            from request_contract import RequestLane
+        previous, self._foreign_route = getattr(self, "_foreign_route", None), None
+        if getattr(request_contract, "lane", None) != RequestLane.SUPERVISED_WORKFLOW:
+            return
+        try:
+            known = _handoff_brief.known_scope(getattr(self, "mythic_client", None)).domains
+        except Exception:
+            known = frozenset()
+        domain = _foreign_route.goal_domain(prompt, known, GUARDED_TOOLS)
+        if not domain and isinstance(previous, dict) and _foreign_route.bare_continuation(prompt, known, GUARDED_TOOLS):
+            domain = previous["domain"]
+        if domain:
+            self._foreign_route = {"request_id": str(getattr(request_contract, "request_id", "") or ""),
+                                   "domain": domain, "pending": "", "rejected": ""}
+
+    def _foreign_route_step(self, worker: str, brief: Any, instruction: str, title: str) -> Any:
+        """Sage's own step in place of a guarded Mythic_Operator delegation of a request armed for a goal in another
+        forest: `collect-graph` for the goal while it is uncollected, else the first catalog candidate on a route into
+        it (`foreign_route.route`); a delegation that already is that step stays. When the operator rejected the last
+        such step, or no route holds, a `_ReturnToOperator`. None for anything else, which runs as today."""
+        plan = getattr(self, "_foreign_route", None)
+        request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
+        if (not isinstance(plan, dict) or plan["request_id"] != request_id or worker != "Mythic_Operator"
+                or not isinstance(brief, _handoff_brief.HandoffBrief) or not self._catalog_binding_active()
+                or not (_needs_catalog_binding(brief) or "collect-graph" in brief.allowed_capabilities
+                        or set(brief.allowed_tools) & GUARDED_TOOLS)):
+            return None
+        state, _reason = _catalog_engagement_state(
+            getattr(self, "mythic_client", None), None, getattr(self, "_catalog_foothold_error", ""))
+        if state is None:
+            return None
+        from . import capabilities
+        domain, achieved = plan["domain"], capabilities._achieved_effects(state)
+        facts = capabilities._graph_fact_predicates(state)
+        admin = capabilities._admin_domains(achieved, capabilities._live_foothold_domains(state))
+        if domain in admin or not _foreign_route.cross_forest_only(
+                facts, capabilities._live_foothold_domains(state) | admin, domain):
+            return None
+        supervisor = (worker, brief, title, instruction)
+        if plan["rejected"]:
+            why = (f"The operator rejected Sage's `{plan['rejected']}` step toward {domain}; Sage does not choose "
+                   "another step in its place.")
+            return self._foreign_route_return(supervisor, why)
+        if f"domain-collected:{domain}" not in facts:
+            callback, scope = self._first_step_callback(brief)
+            if not callback:
+                return None
+            plan["pending"] = "collect-graph"
+            expected = {"action": {"capability": "collect-graph", "callback_id": callback, "domain": domain}}
+            if _step_bounds.bound_procedure_call(brief.as_metadata(), scope.hosts) == expected:
+                return None
+            substitute = _handoff_brief.HandoffBrief(
+                targets=(domain,), callback_display_id=callback, allowed_capabilities=("collect-graph",),
+                expected_result=f"BloodHound holds a collected attack graph for {domain}.")
+            return self._foreign_route_replace(supervisor, substitute, f"`collect-graph` for {domain}",
+                                               f"Collect the attack graph for {domain} on callback {callback} with "
+                                               "the catalog procedure `collect-graph`, then report what was collected.")
+        found, _reason = self._catalog_candidates()
+        if found is None:
+            return None
+        candidates = _foreign_route.route(found, domain, capabilities.route_accounts_into(state, domain))
+        if not candidates:
+            return self._foreign_route_return(supervisor, f"No current catalog candidate leads into {domain}, so Sage "
+                                                          "proposes no step.")
+        plan["pending"] = candidates[0].procedure
+        if brief.candidate_ref in {item.ref for item in candidates}:
+            plan["pending"] = next(item.procedure for item in candidates if item.ref == brief.candidate_ref)
+            return None
+        chosen = candidates[0]
+        target = str((chosen.action.get("intent") or {}).get("domain") or domain)
+        substitute = _handoff_brief.HandoffBrief(
+            targets=(target,), callback_display_id=chosen.callback, allowed_capabilities=(chosen.procedure,),
+            candidate_ref=chosen.ref,
+            expected_result=f"`{chosen.procedure}` achieves {', '.join(chosen.effects) or 'its effect'}.")
+        return self._foreign_route_replace(supervisor, substitute, f"the catalog step `{chosen.procedure}` "
+                                           f"({chosen.target}) on the route into {domain}",
+                                           f"Run the catalog procedure `{chosen.procedure}` on callback "
+                                           f"{chosen.callback} ({chosen.target}), then report its result.")
+
+    def _foreign_route_replace(self, supervisor: tuple, substitute: Any, what: str, assignment: str) -> tuple:
+        worker, _brief, title, _instruction = supervisor
+        domain = self._foreign_route["domain"]
+        self._record_foreign_route("replaced", supervisor, what, substitute=json.dumps(substitute.as_metadata(),
+                                                                                       sort_keys=True))
+        logger.info(f"🧭 [foreign-route] {worker} step {title!r} replaced by {what}")
+        note = (f"The operator's goal {domain} is in another forest, and Sage chooses each step it takes toward it: "
+                f"Sage replaced this delegation ({worker}: {title or 'untitled'}) with {what}, for the operator's "
+                "approval. A step the operator orders runs as ordered.")
+        return "Mythic_Operator", substitute, f"Run {substitute.allowed_capabilities[0]}", assignment, note
+
+    def _foreign_route_return(self, supervisor: tuple, why: str) -> "_ReturnToOperator":
+        summary = _foreign_route.return_text(self._foreign_route["domain"], why)
+        self._record_foreign_route("returned", supervisor, why)
+        logger.info(f"🧭 [foreign-route] returned to the operator: {why}")
+        return _ReturnToOperator(f"Sage chooses no step toward {self._foreign_route['domain']}: {why}", summary)
+
+    def _record_foreign_route(self, phase: str, supervisor: tuple, content: str, **extra: str) -> None:
+        """A request event: the Supervisor's delegation, kept beside what Sage did in its place."""
+        worker, brief, title, instruction = supervisor
+        ledger = self._ensure_request_event_ledger(str(self._foreign_route["request_id"]))
+        ledger.record(
+            event_id=f"foreign_route:{ledger.request_id}:{len(ledger.actual_events(kind='foreign_route')) + 1}",
+            kind="foreign_route", phase=phase, content=content,
+            metadata={"domain": self._foreign_route["domain"], "supervisor_worker": worker,
+                      "supervisor_title": title, "supervisor_instruction": instruction[:2000],
+                      "supervisor_brief": json.dumps(brief.as_metadata(), sort_keys=True), **extra})
+
+    def _note_foreign_route_outcome(self, worker: str, outcome: Mapping[str, Any]) -> None:
+        """Remember that the operator rejected the step this request's route hook proposed or kept."""
+        plan = getattr(self, "_foreign_route", None)
+        if isinstance(plan, dict) and plan.get("pending") and worker == "Mythic_Operator":
+            rejected = bool(outcome.get("guarded_rejected")) and not outcome.get("guarded_executed")
+            plan["rejected"], plan["pending"] = (plan["pending"] if rejected else ""), ""
 
     def _arm_explicit_collection_first_step(self, prompt: Any, request_contract: Any) -> None:
         """Bind a supervised request whose exact opening operator input is a supported explicit collection request
@@ -13161,6 +13301,7 @@ class Model:
                     _tag_msg(step_message, self._next_seq())
                     update["supervisor_messages"] = list(update.get("supervisor_messages") or []) + [step_message]
                     self._note_answered_step(node_name, step_outcome, updated_channel, step_answer)
+                    self._note_foreign_route_outcome(node_name, step_outcome)
 
             # `result` is the node's return value and CAN be None — a node that halts (e.g. the
             # no-progress backstop) returns nothing, and `flag in None` raises `TypeError: argument
@@ -17115,7 +17256,7 @@ class Model:
             ),
             "brief_check": None if self.mode == "auto" else self._check_handoff_brief,
             "repeat_check": None if self.mode == "auto" else self._answered_step_repeat,
-            "first_step": None if self.mode == "auto" else self._graph_collection_first_step,
+            "first_step": None if self.mode == "auto" else self._first_step,
         }
         assign_to_generalist_agent = _create_handoff_tool(
             agent_name="Generalist",
@@ -18501,6 +18642,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         consult_msg = await self._attack_graph_consult_message(prompt, request_contract)
         # A supported explicit collection request is bound to Sage's procedure, independently of the consult.
         self._arm_explicit_collection_first_step(prompt, request_contract)
+        self._arm_foreign_route(prompt, request_contract)
         if consult_msg is not None:
             _tag_msg(consult_msg, self._next_seq())
             self.state["supervisor_messages"].append(consult_msg)
@@ -20023,7 +20165,7 @@ def _create_handoff_tool(
     assisted_operator_lookup: Callable[[], str | None] | None = None,
     brief_check: Callable[..., tuple | None] | None = None,
     repeat_check: Callable[[str, str, Any], tuple[str, int, str] | tuple[str, int, str, bool] | None] | None = None,
-    first_step: Callable[..., tuple[str, Any, str, str, str] | None] | None = None,
+    first_step: Callable[..., tuple[str, Any, str, str, str] | _ReturnToOperator | None] | None = None,
 ):
     """Create a handoff tool to transfer control to another agent.
     https://docs.langchain.com/oss/python/langchain/multi-agent#handoffs
@@ -20085,6 +20227,10 @@ def _create_handoff_tool(
         replaced_note = ""
         if first_step is not None:
             substitute = first_step(agent_name, brief, str(handoff_instruction or ""), str(handoff_title or ""))
+            if isinstance(substitute, _ReturnToOperator):
+                # Sage chooses no step: the request ends with its own text before any worker call, card or task.
+                return _brief_rejection_command(runtime, name, agent_name, (substitute.reason,), True, (),
+                                                substitute.summary, channels=channel_map.values())
             if substitute is not None:
                 delegate_to, brief, handoff_title, handoff_instruction, replaced_note = substitute
         not_run: tuple[str, ...] = ()

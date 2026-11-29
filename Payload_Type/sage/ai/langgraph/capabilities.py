@@ -6690,7 +6690,28 @@ def _credential_accounts_required_by_downstream(
     achieved: set[str] | None = None,
     terminal_failed: set[str] | None = None,
 ) -> set[tuple[str, str]]:
-    """Accounts that are not merely harvestable, but required by a downstream account-scoped edge.
+    """Accounts that are not merely harvestable, but required by a downstream account-scoped edge
+    (`_downstream_account_routes`)."""
+    return set(_downstream_account_routes(facts, objective, achieved, terminal_failed).values())
+
+
+def route_accounts_into(state: Any, domain: str) -> set[tuple[str, str]]:
+    """The (domain, account) pairs a downstream route whose effect lies in `domain` requires, selected exactly as
+    `actions_from_state` selects them."""
+    routes = _downstream_account_routes(
+        _graph_fact_predicates(state), getattr(state, "objective", ""),
+        _achieved_effects(state) | _live_foothold_account_context_effects(state), _terminal_failed_effects(state))
+    target = _normalize(domain)
+    return {account for effect, account in routes.items() if _normalize(effect.rsplit("@", 1)[-1]) == target}
+
+
+def _downstream_account_routes(
+    facts: set[str],
+    objective: Any = "",
+    achieved: set[str] | None = None,
+    terminal_failed: set[str] | None = None,
+) -> dict[str, tuple[str, str]]:
+    """Each downstream account-scoped effect, mapped to the one account selected to reach it.
 
     This is the generic satisficing rule for graph-selected identities: if the graph says a specific
     account can perform the next account-scoped action, DCSync/context work should converge on that
@@ -6732,7 +6753,7 @@ def _credential_accounts_required_by_downstream(
     ):
         add_from_fact(match.group(0).casefold(), objective_selected=True)
 
-    required: set[tuple[str, str]] = set()
+    required: dict[str, tuple[str, str]] = {}
     for effect, candidates in sorted(routes.items()):
         viable = [
             candidate
@@ -6756,7 +6777,7 @@ def _credential_accounts_required_by_downstream(
                 objective_routes,
             ),
         )
-        required.add(selected)
+        required[effect] = selected
     return required
 
 

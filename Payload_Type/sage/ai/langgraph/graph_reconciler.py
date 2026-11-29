@@ -400,16 +400,18 @@ async def reconcile_graph_position(
                     if fact is not None and fact.predicate not in seen:
                         seen.add(fact.predicate)
                         facts.append(fact)
+        # Each trust edge's type is recorded beside its reachability: BloodHound models a separate forest as a
+        # `CrossForestTrust` edge, distinct from a `SameForestTrust`.
         trust_query = (
             "MATCH (source:Domain)-[edge]->(target:Domain) "
             "WHERE type(edge) CONTAINS 'Trust' "
-            "RETURN DISTINCT source.name + '|' + target.name AS name"
+            "RETURN DISTINCT source.name + '|' + target.name + '|' + type(edge) AS name"
         )
         for raw_name in await _run_scalar_names(tool, trust_query):
-            predicate = _trust_reachable_fact_from_scalar(raw_name)
-            if predicate and predicate not in seen:
-                seen.add(predicate)
-                facts.append(_runtime_fact(predicate))
+            for predicate in (_trust_reachable_fact_from_scalar(raw_name), _trust_edge_fact_from_scalar(raw_name)):
+                if predicate and predicate not in seen:
+                    seen.add(predicate)
+                    facts.append(_runtime_fact(predicate))
         # Domain controllers in the collected (payload-ingested) graph, each with the domain BloodHound places it in.
         # A host-specific brief may name a DC only once a read like this one has observed it; nothing is inferred
         # from a domain name. Bounded: membership depth 2, at most 200 rows.
@@ -626,6 +628,17 @@ def _trust_reachable_fact_from_scalar(value: Any) -> str:
     if not source or not target or source == target:
         return ""
     return f"trust-reachable:{source}:{target}"
+
+
+def _trust_edge_fact_from_scalar(value: Any) -> str:
+    """`trust-edge:<source>:<target>:<edge type>` (type lower-cased) from a `<source>|<target>|<type>` row; "" when a
+    part is missing or the row is not a trust between two domains."""
+    reachable = _trust_reachable_fact_from_scalar(value)
+    parts = _text(value).split("|")
+    kind = parts[2].strip().casefold() if len(parts) > 2 else ""
+    if not reachable or not re.fullmatch(r"[a-z]+trust", kind):
+        return ""
+    return f"trust-edge:{reachable[len('trust-reachable:'):]}:{kind}"
 
 
 def _gpo_scalar_parts(value: Any) -> tuple[str, str]:
