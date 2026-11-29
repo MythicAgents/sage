@@ -1,6 +1,6 @@
 ---
 name: sage-chat-sessions
-description: Repo-local workflow to create and drive multi-turn conversation and supervised Sage native-chat channels from the CLI — create a channel, send the first and subsequent prompts into it (idle-gated), and inspect its contents. The assisted-mode counterpart to sage-live-runner's auto one-shot runner. It also runs a supervised evaluation battery with a scripted operator that decides every approval card by a written rule.
+description: Repo-local workflow to create and drive multi-turn conversation and supervised Sage native-chat channels from the CLI — create a channel, send the first and subsequent prompts into it (idle-gated), and inspect its contents. The assisted-mode counterpart to sage-live-runner's auto one-shot runner. It also runs a supervised evaluation battery with a scripted operator that decides every approval card by a written rule, grades those runs by code and pools them into pass^k.
 ---
 
 # Sage Chat Sessions
@@ -96,6 +96,32 @@ agent-operated runs.
 - The run log has one JSON line per send, decision, closing, segment result and stop, each with its rule id. It
   holds normalized card fields, never card arguments, so no credential value reaches it.
 - Range resets stay a separate, operator-authorized step.
+
+## Grading battery runs and pooling them (pass^k)
+
+`scripts/grade_battery.py` grades one scripted run by code, read-only, and pools graded runs. Grade each run
+**before the next range reset**: a reset wipes the Mythic records the grade reads.
+
+```bash
+.venv/bin/python skills/sage-chat-sessions/scripts/grade_battery.py grade --log <run-log.jsonl> --phoenix-db <phoenix.db> --code-digest <digest> --route litellm/<model> --out <run dir>
+.venv/bin/python skills/sage-chat-sessions/scripts/grade_battery.py aggregate <run1>/grade.json <run2>/grade.json <run3>/grade.json --out <series.json>
+```
+
+- `grade` reads the run log; Mythic's cards, tasks (with output), credentials and callbacks (queries only); BloodHound's
+  domain list through `bloodhound_domains.py` in the MCP's environment (`sage_runtime_env.py mcp-run`); and Phoenix's
+  LLM spans in place, read-only. It writes `records.json` (credential values and PFX passwords replaced) and
+  `grade.json`, both owner-only, and refuses to overwrite a grade.
+- The rubric (`batteries/goad-v3-milestones.json`) holds the milestones, the proof forms each effect milestone admits
+  (each bound to an evaluator registry contract in `Payload_Type/sage/ai/hillclimb/effect_registry.py`) and the range's
+  names. A milestone counts only when its proof comes from its own segment; a proof elsewhere is listed under
+  `other_segments`, and an unreached effect milestone lists its segment's tasks under `unrecognized` for review.
+- `grade.json` holds the gate join (a violation makes the run unranked), each milestone's evidence ids, first-reached
+  time, cumulative tokens and calls and wall time, segment assistance (any intervention, G7 escalation or stop) and
+  progress. The judge parts of M3 and M12 stay `pending`; the operator confirms them in the run's record.
+- `aggregate` reports per-segment pass^k = C(c,k)/C(n,k) over ranked runs, unassisted and including assisted, progress
+  per run with mean, minimum and maximum, the gate per run, and spend per milestone. It refuses grade records that differ
+  in protocol, code digest, route, battery, rubric or grader, and any run that is not a scripted-operator run.
+- A changed rubric is a new rubric file; grades made with different rubrics are not pooled.
 
 ## Boundaries
 
