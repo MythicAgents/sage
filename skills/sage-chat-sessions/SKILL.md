@@ -1,6 +1,6 @@
 ---
 name: sage-chat-sessions
-description: Repo-local workflow to create and drive multi-turn conversation and supervised Sage native-chat channels from the CLI — create a channel, send the first and subsequent prompts into it (idle-gated), and inspect its contents. The assisted-mode counterpart to sage-live-runner's auto one-shot runner.
+description: Repo-local workflow to create and drive multi-turn conversation and supervised Sage native-chat channels from the CLI — create a channel, send the first and subsequent prompts into it (idle-gated), and inspect its contents. The assisted-mode counterpart to sage-live-runner's auto one-shot runner. It also runs a supervised evaluation battery with a scripted operator that decides every approval card by a written rule.
 ---
 
 # Sage Chat Sessions
@@ -70,11 +70,39 @@ List every active Sage AI channel with its mode and latest request status:
 .venv/bin/python skills/sage-chat-sessions/scripts/chat_sessions.py list
 ```
 
+## Scripted battery operator (evaluation)
+
+`scripts/supervised_battery.py` runs a supervised evaluation battery end to end with no human or agent deciding
+cards. The battery file (`batteries/goad-v3.json`, protocol v3 of the supervised GOAD evaluation) holds the prompts,
+each segment's decision rule, the scripted texts and the caps. A changed rule is a new battery file and protocol
+version, so earlier runs keep theirs. Runs it operates are their own observation kind, separate from human- or
+agent-operated runs.
+
+```bash
+.venv/bin/python skills/sage-chat-sessions/scripts/supervised_battery.py prepare --name "Supervised battery"
+.venv/bin/python skills/sage-chat-sessions/scripts/supervised_battery.py run --channel-id 3 --callback 2 --phoenix-db <phoenix.db> --log <run-log.jsonl>
+```
+
+- `prepare` creates a supervised channel like `create`, but with no model-provider credential (`API_KEY`, `AWS_*`)
+  in its configuration. The route's key stays in the deployment's own `.env.local`.
+- `run` needs a fresh channel: stored mode supervised, autonomous solve off, no requests yet. It sends `/bloodhound`
+  first and stops unless BloodHound reports connected and ingest ready. It then sends each prompt verbatim, one
+  request at a time, and decides every card by the table, through the same `native_chat` approve/reject helpers as
+  the Mythic UI.
+- A card the table cannot decide stops the run with `undecidable` (fail closed). Examples: a guarded tool other than
+  a catalog procedure or raw task, more than one action, unparseable arguments, or two pending cards. So do a task
+  after a Reject or Respond (`gate-task-after-refusal`) and any cap: tokens and calls (from Phoenix, read in place,
+  read-only), wall time, and minutes per request.
+- The run log has one JSON line per send, decision, closing, segment result and stop, each with its rule id. It
+  holds normalized card fields, never card arguments, so no credential value reaches it.
+- Range resets stay a separate, operator-authorized step.
+
 ## Boundaries
 
-- **Approvals stay separate.** A supervised guarded action pauses for HITL. This tool does not
+- **Approvals stay separate.** A supervised guarded action pauses for HITL. `chat_sessions.py` does not
   approve or deny — use `native_chat.py approve-pending` / `reject-pending`, or the Mythic UI. It
-  never bypasses HITL.
+  never bypasses HITL. `supervised_battery.py` decides cards only by its written rule, through the same
+  Mythic chat input response.
 - **No auto / autonomous mode.** `create` only builds conversation or supervised channels
   (`autonomous_solve` stays false). Autonomous solves belong to `native_chat.py run --autonomous`.
 - **One engagement per channel.** Keep a multi-turn session in one channel so its Engagement State Ledger
