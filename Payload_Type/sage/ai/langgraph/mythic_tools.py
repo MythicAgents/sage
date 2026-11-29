@@ -691,6 +691,8 @@ class _IssuePathChecks:
 
 class TaskPreIssueRefusal(ValueError):
     """A proposed task or download the issue path would refuse after Accept, found before its approval card."""
+
+
 import asyncio
 import ast
 import base64

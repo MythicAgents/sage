@@ -526,3 +526,130 @@ def test_the_check_before_the_card_never_persists_the_autonomous_objective(monke
     assert precard.refusal.startswith("[engagement-precheck]") and persisted == []
     asyncio.run(mt._engagement_issue_decision(dcsync["command"], dcsync["parameters"], dcsync["callback_display_id"]))
     assert persisted == ["Obtain domain admin of child.lab.local."]
+
+
+# --- The collection refusals (in flight, graph already built) and an allowed collection ----------------------------
+
+SHARPHOUND = {"tool": ISSUE, "args": {"command": "execute_assembly", "callback_display_id": 14, "parameters": {
+    "assembly_name": "SharpHound.exe", "assembly_arguments": "-c All --zipfilename precard.zip"}}}
+
+
+def _collection_key(mt) -> str:
+    """The collect-graph key the engagement gate derives for callback 14's raw SharpHound run (no scope domain)."""
+    from ai.langgraph import access_reconciler
+
+    footholds = asyncio.run(access_reconciler.reconcile_access(mt, NOW))
+    view = mt._ledger_view()
+    state = es.EngagementState(objective="", footholds=footholds, hops=list(view.hops),
+                               graph_facts=list(view.graph_facts), engagement_id=mt._eng_key(), runtime_scope=True)
+    foothold = next(f for f in footholds if str(f.callback_id) == "14")
+    key = es.collection_target_key(state, foothold, "")
+    assert key
+    return key
+
+
+def _in_flight(mt, monkeypatch) -> None:
+    """SYNTHETIC: callback 14's collection is already running as Mythic task 30 (Mythic's task read stubbed)."""
+    from ai.langgraph import mythic_tools as package_mythic_tools
+
+    key = _collection_key(mt)
+    mt._collection_in_flight[key] = {"kind": "collect-graph", "key": key, "task_id": "30", "callback_id": "14"}
+
+    async def tasks(*_args, **_kwargs):
+        return [{"display_id": 30, "status": "processing", "completed": False}]
+    monkeypatch.setattr(package_mythic_tools.mythic, "get_all_tasks", tasks)
+
+
+def _graph_built(mt, monkeypatch) -> None:
+    """SYNTHETIC: a verified graph for callback 14's access level, ingested from its own collection (task 12)."""
+    key = _collection_key(mt)
+    proof = ingest_proof(mt._require_ledger_binding().engagement_key, task_id="12", job_id="job-12", callback_id="14")
+    achieved = es.record_hop_result(
+        es.EngagementState(objective="", engagement_id=mt._eng_key(), runtime_scope=True), "collect-graph", key,
+        "achieved", {"source": "ingest_collection", "graph_verified": True}, NOW, proof_envelope=proof)
+    seed_ledger(mt, hops=achieved.hops)
+    _graph(mt, ["generic-write:computer:ws03", "domain-collected:child.lab.local"])
+
+
+@pytest.mark.parametrize("state, refusal", [
+    ("none", None),
+    ("in-flight", "[engagement-gate] skipped: graph collection is already in-flight"),
+    ("graph-built", "[engagement-gate] skipped: graph already built"),
+])
+def test_a_raw_collection_is_refused_before_the_card_only_when_the_issue_path_would(monkeypatch, tmp_path, state,
+                                                                                    refusal):
+    mt, split = _client(monkeypatch, tmp_path)
+    if state == "in-flight":
+        _in_flight(mt, monkeypatch)
+    elif state == "graph-built":
+        _graph_built(mt, monkeypatch)
+
+    run = asyncio.run(_run(mt, split, _script(SHARPHOUND, 14, "child.lab.local")))
+
+    if refusal is None:                       # must-survive 2: an allowed collection is carded once and runs once
+        _carded_once_and_ran_once(run)
+    else:
+        assert run.cards == [] and run.issued == [] and _tool_results(run) == []
+        assert refusal in _later_inputs_text(run, 2), _later_inputs_text(run, 2)[-1200:]
+        assert mt._pending_task_backed_transition is None
+    if state == "in-flight":
+        assert mt._collection_in_flight                  # a task-backed marker is kept, not invalidated
+
+
+# --- Must-survive 5: an error in the check leaves the call to its card -------------------------------------------
+
+_REAL_DECISION = MythicTools._engagement_issue_decision
+
+
+async def _decision_raises_before_the_card(self, command, parameters, callback, *, precard=False):
+    if precard:
+        raise RuntimeError("synthetic pre-card failure")
+    return await _REAL_DECISION(self, command, parameters, callback)
+
+
+async def _check_raises(self, prepared):
+    raise RuntimeError("synthetic check failure")
+
+
+@pytest.mark.parametrize("where", ["decision", "whole-check"])
+@pytest.mark.parametrize("row", ["dcsync", "forge"])
+def test_an_error_in_the_check_before_the_card_leaves_the_call_to_its_card(monkeypatch, tmp_path, where, row):
+    if where == "decision":
+        monkeypatch.setattr(MythicTools, "_engagement_issue_decision", _decision_raises_before_the_card)
+    else:
+        monkeypatch.setattr(MythicTools, "_raw_task_precard_refusal", _check_raises)
+    mt, split = _client(monkeypatch, tmp_path)
+    script = (_script(RAW_DCSYNC, 13, "child.lab.local") if row == "dcsync"
+              else _script(ROWS["run2-1499"], 14, "lab.local"))
+
+    run = asyncio.run(_run(mt, split, script))
+
+    assert len(run.cards) == 1 and run.issued == []
+    [result] = _tool_results(run)
+    assert result.startswith("[engagement-"), result[:200]
+    assert sum(mt._dcsync_precheck_blocks.values()) == (1 if row == "dcsync" else 0)
+
+
+# --- O8: an enrolled executable invocation that already failed construction -------------------------------------
+
+def test_an_enrolled_invocation_that_already_failed_construction_is_refused_before_the_card(tmp_path, monkeypatch):
+    """SYNTHETIC enrolled Certify (the executable-contract fixture): once an equivalent enrolled invocation has failed
+    construction, the issue path's breaker refuses it; the check before the card returns the same text, and nothing
+    before that failure is refused. Checked at the shared function, on the prepared call."""
+    from tests.test_executable_invocation_integration import _fixture
+
+    client, _descriptor, _root, _rows, _by_uuid = _fixture(tmp_path, monkeypatch)
+    client._deferred_task_receipt = None
+    prepared = asyncio.run(client._prepare_supervised_issue_action({
+        "command": "execute_assembly", "callback_display_id": 7,
+        "parameters": "Certify.exe enum-cas --filter-vulnerable"}))
+    assert asyncio.run(client._raw_task_precard_refusal(prepared)) is None
+
+    checks = asyncio.run(client._issue_path_task_checks(prepared["command"], prepared["parameters"], 7))
+    assert checks.executable_binding is not None and checks.refusal == ""
+    client._enrolled_construction_failures.add(checks.fail_key)
+
+    refusal = asyncio.run(client._raw_task_precard_refusal(prepared))
+    assert refusal and refusal.startswith("STOP — equivalent enrolled executable invocation for 'execute_assembly'")
+    assert asyncio.run(client._issue_path_task_checks(prepared["command"], prepared["parameters"], 7)).refusal == \
+        refusal
