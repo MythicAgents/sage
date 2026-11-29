@@ -392,7 +392,8 @@ async def run_battery(client: Any, battery: dict[str, Any], *, channel_id: int, 
             message = await nc.create_message(client, channel_id, send["text"])
             active = message["chat_request_id"]
             log.write("send", request=active, message=message["chat_message_id"], **send)
-            deadline = clock() + caps["request_seconds"]
+            sent_at = clock()
+            deadline = sent_at + caps["request_seconds"]
             while active is not None:
                 remaining = min(deadline, started + caps["wall_seconds"]) - clock()
                 try:
@@ -402,7 +403,11 @@ async def run_battery(client: Any, battery: dict[str, Any], *, channel_id: int, 
                                                          poll_interval_seconds=poll_seconds, progress_sink=check_caps,
                                                          stop_on_input_requested=True)
                 except nc.RequestWaitTimeout:
-                    raise Stop("cap-wall" if clock() - started >= caps["wall_seconds"] else "cap-request") from None
+                    if clock() - started >= caps["wall_seconds"]:
+                        raise Stop("cap-wall", {"wall_seconds": caps["wall_seconds"],
+                                                "elapsed_seconds": int(clock() - started)}) from None
+                    raise Stop("cap-request", {"request_seconds": caps["request_seconds"],
+                                               "elapsed_seconds": int(clock() - sent_at)}) from None
                 rows = [m for m in snapshot["messages"] if not m.get("deleted")]
                 await gate_check()
                 check_caps()

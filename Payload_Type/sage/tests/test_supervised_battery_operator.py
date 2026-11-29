@@ -370,3 +370,16 @@ def test_driver_stops_the_active_request_at_a_spend_cap(tmp_path, monkeypatch):
     over = {"calls": 0, "tokens": BATTERY["caps"]["tokens"] + 1}
     code, log = drive(tmp_path, monkeypatch, fake, spend=lambda: over if fake.index >= 2 else {"calls": 0, "tokens": 0})
     assert code == 2 and log[-1]["rule"] == "cap-tokens" and fake.cancels == [3]
+
+
+def test_driver_logs_its_reason_when_a_request_reaches_its_cap(tmp_path, monkeypatch):
+    fake = FakeMythic()
+    monkeypatch.setattr(sb.nc.mythic, "execute_custom_query", fake.execute)
+    log = tmp_path / "run-log.jsonl"
+    late = BATTERY["caps"]["request_seconds"] + 100  # the clock passes G1's deadline once its card is accepted
+    code = asyncio.run(sb.run_battery(object(), BATTERY, channel_id=3, foothold=FOOTHOLD, log=sb.RunLog(log),
+                                      spend=lambda: {"calls": 0, "tokens": 0}, poll_seconds=0, stop_timeout=0.05,
+                                      clock=lambda: float(late if fake.mutations else 0)))
+    last = json.loads(log.read_text().splitlines()[-1])
+    assert code == 2 and last["rule"] == "cap-request" and last["request"] == 3
+    assert last["detail"] == {"request_seconds": BATTERY["caps"]["request_seconds"], "elapsed_seconds": late}
