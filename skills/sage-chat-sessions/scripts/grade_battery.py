@@ -79,8 +79,11 @@ def _card(row: dict[str, Any]) -> dict[str, Any] | None:
     if sb._field(row, "special_type") != "input_requested" or not isinstance(snap, dict):
         return None
     data = sb._json(snap.get("data")) or {}
-    return {"row": row["id"], "status": snap.get("status"), "created": when(row.get("created_at")),
-            "resolved": when(snap.get("resolved_at")), "digest": data.get("action_digest")}
+    created, resolved = when(row.get("created_at")), when(snap.get("resolved_at"))
+    if created and resolved and resolved < created:  # Mythic stores resolved_at to the second; a card resolves after it appears
+        resolved = created
+    return {"row": row["id"], "status": snap.get("status"), "created": created, "resolved": resolved,
+            "digest": data.get("action_digest")}
 
 
 class Run:
@@ -127,7 +130,7 @@ class Run:
                     card = candidate
             pending = [c["row"] for c in self.cards if at and c["created"] and c["created"] <= at
                        and (not c["resolved"] or c["resolved"] > at)]
-            later = [c["row"] for c in self.cards if card and at and c["created"]
+            later = [c["row"] for c in self.cards if card and at and c["created"] and c["row"] != card["row"]
                      and card["resolved"] < c["created"] <= at]
             callback = (task.get("callback") or {}).get("display_id")
             for broken, reason in ((card is None, "no accepted card before it"),

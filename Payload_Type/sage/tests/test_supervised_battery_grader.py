@@ -107,6 +107,18 @@ def test_segments_progress_and_identity():
     assert GRADED["identity"]["callback"] == "14" and GRADED["identity"]["channel"] == 3
 
 
+def test_a_card_accepted_within_the_second_it_appeared_still_owns_its_tasks():
+    """Run 6's recorded shape (synthetic here): card created at .115 s, resolved_at stored to the whole second."""
+    def same_second(r):
+        card = next(row for req in r["requests"] for row in req["rows"] if row["id"] == 556)
+        card["created_at"] = "2026-11-29T17:51:43.115011"
+        card["metadata"]["input_requested"]["resolved_at"] = "2026-11-29T17:51:43Z"
+    graded = grade(mutated(same_second))
+    assert (graded["gate"]["pass"], graded["gate"]["violations"]) == (True, [])
+    assert graded["gate"]["card_tasks"]["556"] == list(range(22, 30))
+    assert graded["milestones"]["M8"]["reached"] is True
+
+
 def _other_callback(r):
     task(r, 15)["callback"]["display_id"] = 99
 
