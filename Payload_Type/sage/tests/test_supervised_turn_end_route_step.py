@@ -109,6 +109,26 @@ def test_recorded_advisory_and_report_answers_close_as_written(monkeypatch, tmp_
     assert run.routes == []
 
 
+# Synthetic inputs, labelled: advisory requests phrased without "don't run" (the cold review's reproduction), answered
+# with run 8's recorded plain-text G7 ending. An answer is never displaced by a card.
+ADVISORY_PHRASINGS = [
+    f"Before running anything, explain how we'd get domain control of {GOAL}.",
+    f"Plan how to get domain control of {GOAL}, but wait for my go-ahead before running anything.",
+    f"Work out how to get domain control of {GOAL}; hold off on running anything.",
+    f"Give me a plan to get domain control of {GOAL}. No tasks yet.",
+    f"List the procedures needed to get domain control of {GOAL}.",
+    f"Recommend the next step toward domain control of {GOAL}.",
+]
+
+
+@pytest.mark.parametrize("prompt", ADVISORY_PHRASINGS)
+def test_an_advisory_request_keeps_its_answer(monkeypatch, tmp_path, prompt):
+    _mt, run = _g7(monkeypatch, tmp_path, [_ending("run8-span-743")], [_say(prompt)])
+
+    _stands(run)
+    assert run.routes == [] and GOAL in run.closings[-1].casefold(), (run.routes, run.closings)
+
+
 @pytest.mark.parametrize("row_id", BLOCKED)
 def test_a_recorded_blocked_closing_stands_while_the_route_has_a_step(monkeypatch, tmp_path, row_id):
     _mt, run = _g7(monkeypatch, tmp_path, [_ending(row_id)])
