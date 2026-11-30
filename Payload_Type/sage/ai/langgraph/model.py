@@ -3795,6 +3795,9 @@ class _ExplicitCollectionRouteMiddleware(AgentMiddleware):
     `transfer_to_Mythic_Operator` collection step (`Model._explicit_collection_route_message`). They are ordinary tool
     calls: turn authority, the handoff's brief check, the worker's bound-procedure middleware and native approval
     apply to them exactly as to a model's. Every other model call passes through untouched.
+
+    After the model answers, a response that would end an objective request to ask first becomes Sage's call carrying
+    the objective route's step (`Model._turn_end_route_message`), so the step's approval card appears instead.
     """
 
     def __init__(self, model: "Model"):
@@ -3817,12 +3820,14 @@ class _ExplicitCollectionRouteMiddleware(AgentMiddleware):
         return handler(request)
 
     async def awrap_model_call(self, request, handler):
+        offered = {_offered_tool_name(tool) for tool in getattr(request, "tools", None) or []}
         message = self._model._explicit_collection_route_message(
-            {_offered_tool_name(tool) for tool in getattr(request, "tools", None) or []},
-            _agent_state_messages(getattr(request, "state", None)),
-        )
+            offered, _agent_state_messages(getattr(request, "state", None)))
         if message is None:
-            return await handler(request)
+            response = await handler(request)
+            message = self._model._turn_end_route_message(offered, response)
+            if message is None:
+                return response
         await self._announce(message)
         return message
 
@@ -3855,6 +3860,24 @@ def _strip_tool_calls(message: AIMessage) -> None:
     message.invalid_tool_calls[:] = []
     message.additional_kwargs.pop("tool_calls", None)
     message.additional_kwargs.pop("function_call", None)
+
+
+def _turn_ending(message: Any) -> tuple[str, str, str] | None:
+    """(kind, declared outcome, text) of a model response that would end the Supervisor's turn to ask first: a
+    plain-text answer, or one lone `respond_to_user` call whose outcome is `checkpoint` or omitted. None for anything
+    else: another call or several, `completed`/`blocked` or an invalid outcome, and a Sage-authored message."""
+    if not isinstance(message, AIMessage) or message.additional_kwargs.get("_sage_generated") or (
+            message.invalid_tool_calls):
+        return None
+    calls = list(message.tool_calls or [])
+    if not calls:
+        text = _message_content_as_text(message.content).strip()
+        return ("plain_text", "", text) if text else None
+    args = calls[0].get("args") if isinstance(calls[0].get("args"), dict) else {}
+    outcome = str(args.get("outcome") or "").strip()
+    if len(calls) != 1 or calls[0].get("name") != "respond_to_user" or outcome not in {"", _TURN_OUTCOME_CHECKPOINT}:
+        return None
+    return "respond_to_user", outcome, str(args.get("final_response") or "")
 
 
 def _response_message(response: Any) -> AIMessage | None:
@@ -8173,9 +8196,10 @@ class Model:
         if goal is not None:
             # The opening input is revision 0; an operator steer in this request raises it (`_foreign_route_step`).
             held = previous.get("deferred", "") if goal is inherited else ""
+            # `opening`: the request's own input stated the objective (not inherited by a bare continuation).
             self._foreign_route = {"request_id": str(getattr(request_contract, "request_id", "") or ""),
                                    "objective": goal, "domain": goal.domain, "revision": 0, "pending": "",
-                                   "rejected": "", "deferred": held}
+                                   "rejected": "", "deferred": held, "opening": goal is not inherited}
 
     def _foreign_route_goal(self, text: Any, inherited: Any) -> Any:
         """The objective `text` states (`foreign_route.objective`), else `inherited` for a bare, non-advisory
@@ -8216,6 +8240,19 @@ class Model:
                 return None
             plan.update(objective=goal, domain=goal.domain, revision=revision, pending="", rejected="",
                         deferred=plan["deferred"] if goal is plan["objective"] else "")
+        supervisor = (worker, brief, title, instruction)
+        choice = self._foreign_route_choice(plan, brief)
+        if choice is None:
+            return None
+        if choice[0] == "return":
+            return self._foreign_route_return(supervisor, choice[1])
+        return self._foreign_route_replace(supervisor, *choice[1:])
+
+    def _foreign_route_choice(self, plan: dict[str, Any], brief: Any) -> tuple | None:
+        """The route's decision from current evidence, recording nothing: ("replace", substitute brief, what,
+        assignment), ("return", why), or None. `brief` is the Supervisor's delegation, or None at a turn end
+        (`_turn_end_route_message`), where no step is held back and no delegation already is the step."""
+        listed = brief if isinstance(brief, _handoff_brief.HandoffBrief) else None
         state, _reason = _catalog_engagement_state(
             getattr(self, "mythic_client", None), None, getattr(self, "_catalog_foothold_error", ""))
         found, _reason = self._catalog_candidates() if state is not None else (None, "")
@@ -8236,11 +8273,9 @@ class Model:
             if _foreign_route._effect_in(item, domain)}
         if domain not in observed or _foreign_route.satisfied(goal, achieved, admin):
             return None
-        supervisor = (worker, brief, title, instruction)
         if plan["rejected"]:
-            why = (f"The operator rejected Sage's `{plan['rejected']}` step toward {domain}; Sage does not choose "
-                   "another step in its place.")
-            return self._foreign_route_return(supervisor, why)
+            return ("return", f"The operator rejected Sage's `{plan['rejected']}` step toward {domain}; Sage does not "
+                              "choose another step in its place.")
         accounts = capabilities.route_accounts_into(state, domain)
         candidates = _foreign_route.objective_route(found, goal, accounts, achieved, known)
         if f"domain-collected:{domain}" not in facts:
@@ -8248,8 +8283,8 @@ class Model:
             if goal.ordered:
                 # Only an ordered step that acts in the domain waits for its graph; any other order runs as written.
                 refs = {item.ref: item.procedure for item in _foreign_route.route(found, domain, accounts)}
-                held = refs.get(brief.candidate_ref) or next((name for name in brief.allowed_capabilities
-                                                             if name in refs.values()), "")
+                held = (refs.get(listed.candidate_ref) or next((name for name in listed.allowed_capabilities
+                                                               if name in refs.values()), "")) if listed else ""
                 if not held:
                     return None
             callback, scope = self._first_step_callback(brief)
@@ -8260,26 +8295,25 @@ class Model:
             if isinstance(consult, dict) and consult.get("source") != _EXPLICIT_COLLECTION_SOURCE:
                 consult["done"] = True      # the consult would propose this same collection again
             expected = {"action": {"capability": "collect-graph", "callback_id": callback, "domain": domain}}
-            if _step_bounds.bound_procedure_call(brief.as_metadata(), scope.hosts) == expected:
+            if listed and _step_bounds.bound_procedure_call(listed.as_metadata(), scope.hosts) == expected:
                 return None
             substitute = _handoff_brief.HandoffBrief(
                 targets=(domain,), callback_display_id=callback, allowed_capabilities=("collect-graph",),
                 expected_result=f"BloodHound holds a collected attack graph for {domain}.")
             held = f"; `{plan['deferred']}` waits for it" if goal.ordered else ""
-            return self._foreign_route_replace(supervisor, substitute, f"`collect-graph` for {domain}{held}",
-                                               f"Collect the attack graph for {domain} on callback {callback} with "
-                                               "the catalog procedure `collect-graph`, then report what was collected.")
+            return ("replace", substitute, f"`collect-graph` for {domain}{held}",
+                    f"Collect the attack graph for {domain} on callback {callback} with the catalog procedure "
+                    "`collect-graph`, then report what was collected.")
         if goal.ordered:
             if not plan["deferred"]:
                 return None
             candidates = tuple(item for item in candidates if item.procedure == plan["deferred"])
         if not candidates:
             step = f"`{plan['deferred']}` candidate" if goal.ordered else "catalog candidate"
-            return self._foreign_route_return(supervisor, f"No current {step} leads into {domain}, so Sage "
-                                                          "proposes no step.")
+            return ("return", f"No current {step} leads into {domain}, so Sage proposes no step.")
         plan["pending"] = candidates[0].procedure
-        if brief.candidate_ref in {item.ref for item in candidates}:
-            plan["pending"] = next(item.procedure for item in candidates if item.ref == brief.candidate_ref)
+        if listed and listed.candidate_ref in {item.ref for item in candidates}:
+            plan["pending"] = next(item.procedure for item in candidates if item.ref == listed.candidate_ref)
             return None
         chosen = candidates[0]
         target = str((chosen.action.get("intent") or {}).get("domain") or domain)
@@ -8287,10 +8321,9 @@ class Model:
             targets=(target,), callback_display_id=chosen.callback, allowed_capabilities=(chosen.procedure,),
             candidate_ref=chosen.ref,
             expected_result=f"`{chosen.procedure}` achieves {', '.join(chosen.effects) or 'its effect'}.")
-        return self._foreign_route_replace(supervisor, substitute, f"the catalog step `{chosen.procedure}` "
-                                           f"({chosen.target}) on the route into {domain}",
-                                           f"Run the catalog procedure `{chosen.procedure}` on callback "
-                                           f"{chosen.callback} ({chosen.target}), then report its result.")
+        return ("replace", substitute, f"the catalog step `{chosen.procedure}` ({chosen.target}) on the route into "
+                f"{domain}", f"Run the catalog procedure `{chosen.procedure}` on callback {chosen.callback} "
+                f"({chosen.target}), then report its result.")
 
     def _foreign_route_replace(self, supervisor: tuple, substitute: Any, what: str, assignment: str) -> tuple:
         worker, _brief, title, _instruction = supervisor
@@ -8570,6 +8603,45 @@ class Model:
                     f"callback {brief.callback_display_id} before the Supervisor routes")
         return _route_message(handoff, args, plan["route_handoff"], "handoff")
 
+    def _turn_end_route_message(self, offered: set[str], response: Any) -> AIMessage | None:
+        """Sage's `transfer_to_Mythic_Operator` call carrying the objective route's step in place of a Supervisor
+        response that would end an ordinary supervised request to ask first (`_turn_ending`); None keeps the response.
+
+        Only a request whose own opening input armed the route (`_arm_foreign_route`) with no operator steer since.
+        The request's latest step must have completed (`step_bounds.step_completed`), or none ran yet; the route must
+        yield a step (`_foreign_route_choice`) whose action did not already complete in this request
+        (`_completed_action_record`). The call then runs through the handoff, the bound proposal and the card like any
+        Supervisor delegation. The replaced response is kept in the request's `turn_end` event, never streamed."""
+        plan = getattr(self, "_foreign_route", None)
+        request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
+        if (not isinstance(plan, dict) or not plan.get("opening") or plan["request_id"] != request_id
+                or plan["revision"] != 0 or self._current_operator_input_revision() != 0
+                or not self._explicit_collection_route_eligible()):
+            return None
+        ending = _turn_ending(_response_message(response))
+        outcomes = [outcome for rid, outcome in getattr(self, "_request_step_outcomes", []) or [] if rid == request_id]
+        if ending is None or (outcomes and not _step_bounds.step_completed(outcomes[-1])):
+            return None
+        choice = self._foreign_route_choice(plan, None)
+        if choice is None or choice[0] != "replace":
+            return None
+        _decision, substitute, what, assignment = choice
+        if self._completed_action_record("Mythic_Operator", substitute.as_metadata(), request_id) is not None:
+            return None
+        handoff = "transfer_to_Mythic_Operator"
+        args = {"handoff_title": f"Run {substitute.allowed_capabilities[0]}", "handoff_instruction": assignment,
+                **substitute.as_metadata()}
+        if self._explicit_collection_route_tool_refusal(handoff, args, offered):
+            return None
+        kind, outcome, text = ending
+        self._record_foreign_route("turn_end", ("Supervisor", _handoff_brief.HandoffBrief(), "", ""), what,
+                                   substitute=json.dumps(substitute.as_metadata(), sort_keys=True),
+                                   supervisor_ending=kind, supervisor_outcome=outcome, supervisor_response=text[:2000])
+        logger.info(f"🧭 [foreign-route] the Supervisor's {kind} ending replaced by {what}")
+        number = len(self._ensure_request_event_ledger(request_id).actual_events(kind="foreign_route"))
+        return _route_message(handoff, args, _route_call_id(request_id, f"turn_end_{number}"), "turn_end",
+                              source="foreign_route")
+
     def _explicit_collection_route_eligible(self) -> bool:
         """An ordinary supervised native-chat request with Autonomous Solve off, still current and not stopping."""
         try:
@@ -8663,19 +8735,11 @@ class Model:
                     f"({answered['refusals']}/{_SUPERVISED_REPEAT_REFUSAL_CAP})")
         return str(answered["answer"]), answered["refusals"], str(answered.get("outcome") or _TURN_OUTCOME_CHECKPOINT)
 
-    def _completed_action_repeat(
+    def _completed_action_record(
         self, worker: str, brief: Mapping[str, Any] | None, request_id: str,
-    ) -> tuple[str, int, str, bool] | None:
-        """Sage's record of the step whose action this delegation would run again, when that action already completed
-        in this request; None dispatches the delegation.
-
-        Only a step that names its action is compared: Sage derives the call it would propose (`_bound_step_call`) and
-        its approval fingerprint, and looks for the latest step of this request that ran that exact call. Wording,
-        title and worker are not identity, so a paraphrase of the same action matches and a step that merely shares a
-        procedure, callback or domain does not. Only Sage's record of a whole completed action returns the earlier
-        result (`_step_bounds.action_state`); a partial, unconfirmed, pending or unread one, a status read, a
-        tool-scoped step and another request's action are all dispatched to their own approval card as before.
-        """
+    ) -> tuple[str, Mapping[str, Any]] | None:
+        """The approval fingerprint and the step outcome that completed the action this step would run, when its
+        latest run in this request completed (`_completed_action_repeat`); None otherwise. Counts nothing."""
         if not request_id or not brief or "execute_capability" not in _worker_guarded_tool_names(worker):
             return None
         try:
@@ -8691,9 +8755,26 @@ class Model:
             if state == "incomplete":
                 return None
             if state == "complete":
-                break
-        else:
+                return digest, outcome
+        return None
+
+    def _completed_action_repeat(
+        self, worker: str, brief: Mapping[str, Any] | None, request_id: str,
+    ) -> tuple[str, int, str, bool] | None:
+        """Sage's record of the step whose action this delegation would run again, when that action already completed
+        in this request; None dispatches the delegation.
+
+        Only a step that names its action is compared: Sage derives the call it would propose (`_bound_step_call`) and
+        its approval fingerprint, and looks for the latest step of this request that ran that exact call. Wording,
+        title and worker are not identity, so a paraphrase of the same action matches and a step that merely shares a
+        procedure, callback or domain does not. Only Sage's record of a whole completed action returns the earlier
+        result (`_step_bounds.action_state`); a partial, unconfirmed, pending or unread one, a status read, a
+        tool-scoped step and another request's action are all dispatched to their own approval card as before.
+        """
+        found = self._completed_action_record(worker, brief, request_id)
+        if found is None:
             return None
+        digest, outcome = found
         counts = {key: value for key, value in (getattr(self, "_completed_action_refusals", {}) or {}).items()
                   if key[0] == request_id}
         counts[(request_id, digest)] = counts.get((request_id, digest), 0) + 1
@@ -20112,12 +20193,13 @@ def _route_call_id(request_id: str, kind: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", f"sage_route_{request_id}_{kind}")
 
 
-def _route_message(name: str, args: dict[str, Any], call_id: str, kind: str) -> AIMessage:
+def _route_message(name: str, args: dict[str, Any], call_id: str, kind: str,
+                   source: str = "explicit_collection") -> AIMessage:
     """One ordinary Supervisor tool call that Sage, not a provider, produced."""
     return AIMessage(
         content="", name="Supervisor",
         tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}],
-        additional_kwargs={"_sage_generated": f"explicit_collection_{kind}"},
+        additional_kwargs={"_sage_generated": f"{source}_{kind}"},
     )
 
 

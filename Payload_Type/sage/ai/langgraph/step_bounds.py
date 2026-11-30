@@ -522,12 +522,29 @@ def action_state(outcome: Mapping[str, Any], action_digest: str) -> str:
                    if digest and item.get("action_digest") == digest), None)
     if result is None:
         return ""
+    return "complete" if _result_complete(outcome, result) else "incomplete"
+
+
+def _result_complete(outcome: Mapping[str, Any], result: Mapping[str, Any]) -> bool:
+    """Whether one executor result of this step outcome shows its whole action done (see `action_state`)."""
     tasks = {str(task.get("task_id")): task for task in (outcome.get("references") or {}).get("tasks") or []}
     issued = {str(task_id) for task_id in [*result.get("task_ids", []), *(outcome.get("tasks_issued") or [])]}
-    complete = (result.get("verdict") == "achieved" and not result.get("unconfirmed")
-                and outcome.get("status") not in {StepStatus.TASK_PENDING.value, StepStatus.SUBMISSION_UNKNOWN.value}
-                and all(task_succeeded(tasks.get(task_id) or {}) for task_id in issued))
-    return "complete" if complete else "incomplete"
+    return (result.get("verdict") == "achieved" and not result.get("unconfirmed")
+            and outcome.get("status") not in {StepStatus.TASK_PENDING.value, StepStatus.SUBMISSION_UNKNOWN.value}
+            and all(task_succeeded(tasks.get(task_id) or {}) for task_id in issued))
+
+
+def step_completed(outcome: Mapping[str, Any]) -> bool:
+    """Whether a step finished as asked: it ended or ran its one action, met no denial and no scope refusal, every
+    action it ran is complete (`action_state`) and every task it issued succeeded. A read-only step that ended
+    normally completed; a failure, a refusal, a Reject, a bound and a pending or unknown submission did not."""
+    if outcome.get("status") not in {StepStatus.ENDED.value, StepStatus.ACTION_EXECUTED.value}:
+        return False
+    if outcome.get("guarded_rejected") or outcome.get("refused_proposal"):
+        return False
+    tasks = {str(task.get("task_id")): task for task in (outcome.get("references") or {}).get("tasks") or []}
+    return (all(task_succeeded(tasks.get(str(task_id)) or {}) for task_id in outcome.get("tasks_issued") or [])
+            and all(_result_complete(outcome, result) for result in outcome.get("executor_results") or []))
 
 
 def verdict_lines(outcomes: Iterable[Mapping[str, Any]]) -> list[str]:

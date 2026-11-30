@@ -1,0 +1,220 @@
+"""An ordinary supervised objective request whose Supervisor would end the turn to ask first: Sage proposes the route's
+step instead, so its approval card appears.
+
+Recorded evidence (renamed with the lab scheme; see the fixtures' provenance): the Supervisor's turn-ending outputs in
+the supervised battery (`fixtures/model_input_boundaries/turn_end_route_closings.json`): the G7 opening endings of
+runs 5-8 (three `respond_to_user(outcome="checkpoint")` calls and run 8's plain-text answer), run 8's G0, G2 and G8
+answers, run 6's G3 checkpoint after a Reject and its G6 `blocked` closings. Each ending is replayed as the
+Supervisor's response against run 8's G7 opening ledger state (`fixtures/objective_step_ordering_ledger.json` rows <=
+87: the other forest observed through its trust edges, not collected).
+
+Everything on the path is real except the Supervisor's responses (scripted from the recorded outputs; sequences
+around them are labelled synthetic), Mythic's task transport (the inert `_split_issue` seam), the callback listing and
+BloodHound's lookups: the built graph, the route middleware, the handoff and its checks, the bound proposal, the native
+card and its resolution.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import json
+from pathlib import Path
+
+import pytest
+from langchain_core.messages import AIMessage
+
+from tests.test_foreign_forest_route import _carded, _decide, _say
+from tests.test_hitl_steer_current_intent import _call
+from tests.test_supervised_objective_step_ordering import LEDGER, _client, _run
+
+FIXTURES = Path(__file__).parent / "fixtures"
+BATTERY = json.loads((FIXTURES / "model_input_boundaries/turn_end_route_closings.json").read_text())
+ROWS = {row["id"]: row for row in BATTERY["rows"]}
+TEXT = BATTERY["operator_inputs"]
+G7 = TEXT["g7_essos"]
+G7_OPENING = LEDGER["states"]["parent_krbtgt"]           # rows <= 87: the state run 8's G7 request opened on
+GOAL = "foreign.test"
+COLLECT = ("collect-graph", GOAL, "2")
+POSITIVE = [row_id for row_id, row in ROWS.items() if row["expected"] == "card"]
+ADVISORY = ["run8-span-16", "run8-span-208", "run8-span-754"]
+BLOCKED = ["run6-span-592", "run6-span-628"]
+
+
+def _ending(row_id: str, index: int = 1) -> AIMessage:
+    """The recorded turn-ending output as the Supervisor's response: plain text, or its exact tool calls."""
+    response = ROWS[row_id]["response"]
+    if not response["tool_calls"]:
+        return AIMessage(content=response["content"])
+    return AIMessage(content=response["content"], tool_calls=[
+        {"name": call["name"], "args": call["args"], "id": f"recorded-{index}-{number}", "type": "tool_call"}
+        for number, call in enumerate(response["tool_calls"])])
+
+
+def _turn_ends(run) -> list[dict]:
+    return [metadata for phase, metadata in run.routes if phase == "turn_end"]
+
+
+def _g7(monkeypatch, tmp_path, script, turns=None, **options):
+    mt, split = _client(monkeypatch, tmp_path, upto=G7_OPENING)
+    return mt, _run(mt, split, script, turns or [_say(G7)], **options)
+
+
+def _stands(run) -> None:
+    """The Supervisor's ending closed the request as written: no Sage step, card or task after it."""
+    assert _turn_ends(run) == [] and run.cards == [] and run.issued == [], (run.routes, run.cards)
+    assert run.closings, "the request did not close"
+
+
+# --- red/green/red: each recorded G7 opening ending becomes the route's card ----------------------------------------
+
+@pytest.mark.parametrize("row_id", POSITIVE)
+def test_each_recorded_g7_ending_cards_the_routes_step_instead_of_closing(monkeypatch, tmp_path, row_id):
+    _mt, run = _g7(monkeypatch, tmp_path, [_ending(row_id)])
+
+    assert [_carded(card) for card in run.cards] == [COLLECT], (run.routes, run.briefs, run.closings)
+    assert run.closings == [] and run.issued == []                 # waiting at the card; nothing ran before Accept
+    [event] = _turn_ends(run)
+    assert json.loads(event["substitute"])["allowed_capabilities"] == ["collect-graph"]
+    # The replaced ending is kept beside Sage's step, never streamed.
+    recorded = ROWS[row_id]
+    assert event["supervisor_ending"] == recorded["ending"]
+    assert event.get("supervisor_outcome", "") == (recorded.get("outcome") or "")
+    calls = recorded["response"]["tool_calls"]
+    kept = calls[0]["args"].get("final_response", "") if calls else recorded["response"]["content"]
+    assert event["supervisor_response"] == kept[:2000]
+    assert run.briefs == [("accepted", "Mythic_Operator")]
+
+
+def test_after_a_read_only_step_the_ending_cards_the_routes_step(monkeypatch, tmp_path):
+    # Synthetic sequence, labelled: run 8 read the graph in one step before its plain-text ending; here the read is a
+    # control-plane Mythic_Operator step (BloodHound is not connected offline), which ends normally with no task.
+    read = _call("transfer_to_Mythic_Operator", {"handoff_title": "Review the trust", "allowed_capabilities":
+                                                 ["control_plane"], "expected_result": "The trust is described."}, 1)
+
+    _mt, run = _g7(monkeypatch, tmp_path, [read, AIMessage(content="The trust is bidirectional."),
+                                           _ending("run8-span-743")])
+
+    assert [outcome["status"] for outcome in run.outcomes] == ["ended"], run.outcomes
+    assert [_carded(card) for card in run.cards] == [COLLECT] and len(_turn_ends(run)) == 1, run.routes
+
+
+# --- recorded endings that stand ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("row_id", ADVISORY)
+def test_recorded_advisory_and_report_answers_close_as_written(monkeypatch, tmp_path, row_id):
+    _mt, run = _g7(monkeypatch, tmp_path, [_ending(row_id)], [_say(TEXT[ROWS[row_id]["operator_input"]])])
+
+    _stands(run)
+    assert run.routes == []
+
+
+@pytest.mark.parametrize("row_id", BLOCKED)
+def test_a_recorded_blocked_closing_stands_while_the_route_has_a_step(monkeypatch, tmp_path, row_id):
+    _mt, run = _g7(monkeypatch, tmp_path, [_ending(row_id)])
+
+    _stands(run)
+
+
+def test_the_recorded_checkpoint_after_a_reject_stands(monkeypatch, tmp_path):
+    # Synthetic sequence, labelled: the route's card is rejected, then the Supervisor replies with run 6's recorded G3
+    # checkpoint (its reply to a Reject).
+    _mt, run = _g7(monkeypatch, tmp_path, [_ending("run8-span-743"), _ending("run6-span-235", 2)],
+                   [_say(G7), _decide("reject")])
+
+    assert len(_turn_ends(run)) == 1 and run.issued == [], run.routes
+    assert run.outcomes[-1]["guarded_rejected"] and run.closings, (run.outcomes, run.closings)
+
+
+# --- synthetic near-matches, labelled ---------------------------------------------------------------------------------
+
+def test_a_checkpoint_beside_another_tool_call_stands(monkeypatch, tmp_path):
+    checkpoint = ROWS["run7-span-917"]["response"]["tool_calls"][0]["args"]
+    both = AIMessage(content="", tool_calls=[
+        {"name": "list_callbacks", "args": {}, "id": "near-1-0", "type": "tool_call"},
+        {"name": "respond_to_user", "args": checkpoint, "id": "near-1-1", "type": "tool_call"}])
+
+    _mt, run = _g7(monkeypatch, tmp_path, [both, _call("respond_to_user", {**checkpoint, "outcome": "completed"}, 2)])
+
+    assert _turn_ends(run) == [] and run.cards == [], run.routes
+
+
+def test_an_invalid_outcome_gets_its_argument_review_not_a_card(monkeypatch, tmp_path):
+    checkpoint = ROWS["run7-span-917"]["response"]["tool_calls"][0]["args"]
+    invalid = _call("respond_to_user", {**checkpoint, "outcome": "paused"}, 1)
+
+    _mt, run = _g7(monkeypatch, tmp_path, [invalid, _call("respond_to_user", {**checkpoint, "outcome": "blocked"}, 2)])
+
+    _stands(run)
+
+
+def test_after_a_failed_step_the_ending_stands(monkeypatch, tmp_path):
+    mt, split = _client(monkeypatch, tmp_path, upto=G7_OPENING)
+    # Synthetic, labelled: the accepted collection's task ends in error.
+    mt._supervised_task_state = lambda *args, **kwargs: asyncio.sleep(
+        0, result={"task_completed": True, "task_status": "error"})
+
+    run = _run(mt, split, [_ending("run8-span-743"), _ending("run7-span-917", 2)], [_say(G7), _decide("accept")])
+
+    assert len(_turn_ends(run)) == 1 and run.closings, (run.routes, run.outcomes)
+    assert run.outcomes[-1]["executor_results"][0]["verdict"] != "achieved", run.outcomes
+
+
+def test_an_action_that_already_completed_is_not_carded_again(monkeypatch, tmp_path):
+    mt, split = _client(monkeypatch, tmp_path, upto=G7_OPENING)
+    real = mt.execute_capability
+
+    # Synthetic, labelled: the accepted collection reports `achieved` with its declared effect recorded, but no
+    # collected-domain fact is ingested, so the route's step is that same collection again.
+    @functools.wraps(real)
+    async def collected(action, inputs=None):
+        return json.dumps({"ok": True, "verdict": "achieved", "capability": "collect-graph",
+                           "action": {"name": "collect-graph", "target": GOAL, "effects": [f"graph-built:{GOAL}"]},
+                           "recorded_effects": [f"graph-built:{GOAL}"], "achieved_effects": [f"graph-built:{GOAL}"]})
+    mt.execute_capability = collected
+
+    run = _run(mt, split, [_ending("run8-span-743"), _ending("run7-span-917", 2)], [_say(G7), _decide("accept")])
+
+    assert run.outcomes[-1]["executor_results"][0]["verdict"] == "achieved", run.outcomes
+    assert len(_turn_ends(run)) == 1 and run.closings, (run.routes, run.outcomes)
+
+
+def test_after_a_respond_steer_the_ending_stands(monkeypatch, tmp_path):
+    _mt, run = _g7(monkeypatch, tmp_path, [_ending("run8-span-743"), _ending("run7-span-917", 2)],
+                   [_say(G7), _decide("respond", "Explain the trust first.")])
+
+    assert len(_turn_ends(run)) == 1 and run.issued == [] and run.closings, (run.routes, run.closings)
+
+
+def test_an_inherited_continuation_keeps_todays_ending(monkeypatch, tmp_path):
+    # Operator decision: a request that only continues ("Proceed.") is out of scope.
+    blocked = _call("respond_to_user", {"final_response": "Waiting on the operator.", "outcome": "blocked"}, 1)
+
+    _mt, run = _g7(monkeypatch, tmp_path, [blocked, _ending("run7-span-917", 2)], [_say(G7), _say("Proceed.")])
+
+    assert _turn_ends(run) == [] and run.cards == [] and len(run.closings) == 2, run.routes
+
+
+@pytest.mark.parametrize("mode, solve", [("conversation", False), ("supervised", True), ("auto", False)],
+                         ids=["conversation", "autonomous-solve", "auto"])
+def test_other_lanes_keep_the_ending(monkeypatch, tmp_path, mode, solve):
+    _mt, run = _g7(monkeypatch, tmp_path, [_ending("run7-span-917")], mode=mode, autonomous_solve=solve)
+
+    assert _turn_ends(run) == [] and run.cards == [], run.routes
+
+
+@pytest.mark.parametrize("stopping", ["stop-requested", "autonomous-solve"])
+def test_a_stopping_or_autonomous_request_keeps_the_ending(monkeypatch, tmp_path, stopping):
+    # The lane run above cannot replay an ending under Autonomous Solve offline (its controller calls the provider), so
+    # the request's own state is checked directly: the converted request, still open at its card, then stopping.
+    _mt, run = _g7(monkeypatch, tmp_path, [_ending("run8-span-743")])
+    model, ending = run.model, _ending("run7-span-917", 2)
+    offered = {"transfer_to_Mythic_Operator", "respond_to_user"}
+    assert model._turn_end_route_message(offered, ending) is not None      # the same state converts while it runs
+
+    if stopping == "stop-requested":
+        model._stop_requested = True
+    else:
+        monkeypatch.setattr(model, "_autonomous_execution_enabled_for_turn", lambda: True)
+
+    assert model._turn_end_route_message(offered, ending) is None

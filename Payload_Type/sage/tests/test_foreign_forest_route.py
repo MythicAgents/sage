@@ -321,7 +321,10 @@ def test_a_bare_steer_keeps_the_goal(monkeypatch, tmp_path):
     ("g7_request_12", TEXT["request_13"], False)], ids=["armed", "unarmed", "ordered-after-armed"])
 def test_a_bare_continuation_inherits_only_an_armed_goal(monkeypatch, tmp_path, first, second, armed):
     mt, split = _client(monkeypatch, tmp_path)
-    closing = _call("respond_to_user", {"final_response": "Sage stops here and asks how to proceed."}, 1)
+    # A closing that ends the first request: an armed request's checkpoint or undeclared closing would card the route's
+    # step instead (the supervised turn-end route step plan), so this scripted closing declares `blocked`.
+    closing = _call("respond_to_user", {"final_response": "Sage stops here and asks how to proceed.",
+                                        "outcome": "blocked"}, 1)
 
     run = asyncio.run(_converse(mt, split, [closing, _call("transfer_to_Mythic_Operator", BRIEFS["span-1220"], 2)],
                                 [_say(TEXT[first]), _say(second)]))
