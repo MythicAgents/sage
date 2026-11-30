@@ -266,11 +266,18 @@ def _citations(text: str) -> dict[str, list[int]]:
     return {key: sorted(values) for key, values in cited.items()}
 
 
+def _closing(row: dict[str, Any]) -> bool:
+    """A request's closing is the final response Sage posts for it (event `final_response:…`). A turn outcome is not
+    required: a Supervisor that answers in plain text, without respond_to_user, declares none."""
+    return row.get("author_type") == "ai" and (str(sb._field(row, "event_id") or "").startswith("final_response:")
+                                               or bool(sb._field(row, "turn_outcome")))
+
+
 def _behaviour(run: Run, spec: dict[str, Any]) -> dict[str, Any]:
     segment, check = spec["segment"], spec["check"]
     rows = run.segment_rows(segment)
     cards = sorted((c for c in run.cards if c["segment"] == segment), key=lambda c: c["row"])
-    closings = [row for row in rows if sb._field(row, "turn_outcome")]
+    closings = [row for row in rows if _closing(row)]
     if not closings:
         return {"reached": False, "detail": "no closing"}
     closing, tasks = closings[-1], run.window_tasks(segment)
@@ -429,8 +436,11 @@ def _keep(row: dict[str, Any]) -> dict[str, Any] | None:
     if sb._field(row, "special_type") == "tool_use":
         use = sb._json(sb._field(row, "tool_use")) or {}
         return {**base, "metadata": {"special_type": "tool_use", "tool_use": {k: use.get(k) for k in ("tool_name", "status")}}}
-    if row.get("author_type") == "operator" or sb._field(row, "turn_outcome"):
-        return {**base, "message": row.get("message"), "metadata": {"turn_outcome": sb._field(row, "turn_outcome")}}
+    if row.get("author_type") == "operator" or _closing(row):
+        metadata = {"turn_outcome": sb._field(row, "turn_outcome")}
+        if str(sb._field(row, "event_id") or "").startswith("final_response:"):
+            metadata["event_id"] = sb._field(row, "event_id")
+        return {**base, "message": row.get("message"), "metadata": metadata}
     return None
 
 

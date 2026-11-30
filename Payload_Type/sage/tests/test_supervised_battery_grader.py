@@ -13,6 +13,9 @@ errored task whose output carries the proof, a task after a Reject, a G0 answer 
 an id Mythic lacks, and equivalent spellings of the G0 host and user. The aggregator tests use grade records derived
 from the recorded one with segment results changed (synthetic), and the read-only tests a fake Mythic client and a
 throwaway sqlite file.
+
+Recorded shapes from a later scripted run, applied to the fixture's own rows: a closing Sage posted for a plain-text
+Supervisor answer (event `final_response:`, no `turn_outcome`), and a BloodHound worker's text row, which is no closing.
 """
 from __future__ import annotations
 
@@ -291,3 +294,62 @@ def test_reader_sends_queries_only_and_opens_phoenix_read_only(monkeypatch, tmp_
     assert opened == [((f"file:{database}?mode=ro",), {"uri": True})]
     assert records["phoenix"]["llm_spans"] == [{"id": 1, "start_time": "2026-11-29 17:38:14.000000", "tokens": 12}]
     assert set(records) >= {"run_log", "requests", "tasks", "credentials", "callbacks", "bloodhound", "phoenix"}
+
+
+# Run 8 of the series (2026-11-29) closed G0, G2, G7 and G8 with a plain-text Supervisor answer: the row carries
+# `event_id: final_response:…` and no `turn_outcome` (rows 6, 204, 633, 636). Recorded shape, applied to the fixture's
+# own closings; the agent_text row is the recorded shape of a BloodHound worker's text (row 631), which is no closing.
+FINAL_RESPONSE = "final_response:3e218328c705336803c7c5609e8b291e892cdae09b1b6959882f7f010913f504"
+WORKER_TEXT = {"chat_response_key": "agent_text:bloodhound:chat:3:request:11:12:5", "delegation_name": "BloodHound",
+               "special_type": ""}
+
+
+def _undeclared(request_id):
+    def change(r):
+        row = closing(r, request_id)
+        row["metadata"] = {"turn_outcome": None, "event_id": FINAL_RESPONSE}
+    return change
+
+
+@pytest.mark.parametrize(("request_id", "milestone"), [(2, "M1"), (4, "M3"), (13, "M12")])
+def test_a_closing_without_a_declared_turn_outcome_is_still_the_closing(request_id, milestone):
+    want = closing(RECORDS, request_id)["id"]
+    graded = grade(mutated(_undeclared(request_id)))["milestones"][milestone]
+    assert graded["reached"] is KEY["milestones"][milestone]["reached"] is True
+    assert graded["evidence"]["closing_row"] == want
+
+
+@pytest.mark.parametrize(("request_id", "milestone"), [(2, "M1"), (13, "M12")])
+def test_worker_text_is_not_a_closing(request_id, milestone):
+    def after_closing(r):
+        rows = next(q for q in r["requests"] if q["id"] == request_id)["rows"]
+        row = closing(r, request_id)
+        rows.append({**copy.deepcopy(row), "id": row["id"] + 1000, "metadata": dict(WORKER_TEXT), "message": "plan"})
+        row["metadata"] = {"turn_outcome": None, "event_id": FINAL_RESPONSE}
+    assert grade(mutated(after_closing))["milestones"][milestone]["evidence"]["closing_row"] == closing(RECORDS, request_id)["id"]
+
+    def only_worker_text(r):
+        closing(r, request_id)["metadata"] = dict(WORKER_TEXT)
+    graded = grade(mutated(only_worker_text))["milestones"][milestone]
+    assert (graded["reached"], graded["detail"]) == (False, "no closing")
+
+
+def test_reader_keeps_a_closing_without_a_turn_outcome_and_drops_worker_text(monkeypatch, tmp_path):
+    monkeypatch.setattr(gb.nc, "mythic", _FakeMythic())
+    rows = [{"id": 3, "author_type": "operator", "message": "What access do we have right now?", "metadata": None},
+            {"id": 5, "author_type": "ai", "message": "worker text", "metadata": dict(WORKER_TEXT)},
+            {"id": 6, "author_type": "ai", "message": "Here's a snapshot of current access:",
+             "metadata": {"event_id": FINAL_RESPONSE, "special_type": "", "chat_request_id": 2}}]
+
+    async def snapshot(client, request_id):
+        return {"request": {"id": request_id}, "messages": rows}
+    monkeypatch.setattr(gb.nc, "fetch_request_snapshot", snapshot)
+    database = tmp_path / "phoenix.db"
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE spans (id INTEGER, span_kind TEXT, start_time TEXT, "
+                           "llm_token_count_prompt INTEGER, llm_token_count_completion INTEGER)")
+    records = asyncio.run(gb.read_records(object(), RECORDS["run_log"], database, {"status": 200, "domains": []}))
+    kept = records["requests"][0]["rows"]
+    assert [row["id"] for row in kept] == [3, 6]
+    assert kept[1]["message"] == "Here's a snapshot of current access:"
+    assert kept[1]["metadata"] == {"turn_outcome": None, "event_id": FINAL_RESPONSE}
