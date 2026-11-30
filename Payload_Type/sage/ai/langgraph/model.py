@@ -8137,10 +8137,11 @@ class Model:
         return "Mythic_Operator", substitute, "Collect the attack graph", assignment, note
 
     def _first_step(self, worker: str, brief: Any, instruction: str, title: str) -> Any:
-        """The handoff's first-step hook: Sage's consult collection step, else its step toward a goal in another
-        forest (`_foreign_route_step`); None leaves the delegation as the Supervisor wrote it."""
-        return (self._graph_collection_first_step(worker, brief, instruction, title)
-                or self._foreign_route_step(worker, brief, instruction, title))
+        """The handoff's first-step hook: Sage's step toward the request's armed objective (`_foreign_route_step`),
+        else its consult collection step; None leaves the delegation as the Supervisor wrote it. The armed route
+        decides first so that a step it holds back for its domain's graph is not lost to the consult's collection."""
+        return (self._foreign_route_step(worker, brief, instruction, title)
+                or self._graph_collection_first_step(worker, brief, instruction, title))
 
     def _first_step_callback(self, brief: Any) -> tuple[str, Any]:
         """The callback a Sage-chosen collection runs on, and the known scope: the one the Supervisor's brief names when
@@ -8158,8 +8159,8 @@ class Model:
             observed[0] if len(observed) == 1 else ""), scope
 
     def _arm_foreign_route(self, prompt: Any, request_contract: Any) -> None:
-        """Record a new supervised request's goal domain (`foreign_route.goal_domain`), or for a bare continuation the
-        previous request's, or none. The graph facts that arm it are read at each delegation."""
+        """Record a new supervised request's typed objective (`foreign_route.objective`), or for a bare continuation
+        the previous request's (with any step it held back), or none. Evidence is read at each delegation."""
         try:
             from .request_contract import RequestLane
         except ImportError:  # pragma: no cover - flat import layout
@@ -8167,28 +8168,37 @@ class Model:
         previous, self._foreign_route = getattr(self, "_foreign_route", None), None
         if getattr(request_contract, "lane", None) != RequestLane.SUPERVISED_WORKFLOW:
             return
-        domain = self._foreign_route_goal(prompt, previous["domain"] if isinstance(previous, dict) else "")
-        if domain:
+        inherited = previous["objective"] if isinstance(previous, dict) else None
+        goal = self._foreign_route_goal(prompt, inherited)
+        if goal is not None:
             # The opening input is revision 0; an operator steer in this request raises it (`_foreign_route_step`).
+            held = previous.get("deferred", "") if goal is inherited else ""
             self._foreign_route = {"request_id": str(getattr(request_contract, "request_id", "") or ""),
-                                   "domain": domain, "revision": 0, "pending": "", "rejected": ""}
+                                   "objective": goal, "domain": goal.domain, "revision": 0, "pending": "",
+                                   "rejected": "", "deferred": held}
 
-    def _foreign_route_goal(self, text: Any, inherited: str) -> str:
-        """The goal domain `text` states (`foreign_route.goal_domain`), else `inherited` for a bare continuation."""
+    def _foreign_route_goal(self, text: Any, inherited: Any) -> Any:
+        """The objective `text` states (`foreign_route.objective`), else `inherited` for a bare, non-advisory
+        continuation; None otherwise."""
         try:
-            known = _handoff_brief.known_scope(getattr(self, "mythic_client", None)).domains
+            scope = _handoff_brief.known_scope(getattr(self, "mythic_client", None))
+            known, hosts = scope.domains, scope.hosts
         except Exception:
-            known = frozenset()
-        domain = _foreign_route.goal_domain(text, known, GUARDED_TOOLS)
-        if not domain and inherited and _foreign_route.bare_continuation(text, known, GUARDED_TOOLS):
-            domain = inherited
-        return domain
+            known, hosts = frozenset(), frozenset()
+        goal = _foreign_route.objective(text, known, GUARDED_TOOLS, hosts)
+        if (goal is None and inherited is not None and not _foreign_route.advisory(text)
+                and _foreign_route.bare_continuation(text, known, GUARDED_TOOLS)):
+            goal = inherited
+        return goal
 
     def _foreign_route_step(self, worker: str, brief: Any, instruction: str, title: str) -> Any:
-        """Sage's own step in place of a guarded Mythic_Operator delegation of a request armed for a goal in another
-        forest: `collect-graph` for the goal while it is uncollected, else the first catalog candidate on a route into
-        it (`foreign_route.route`); a delegation that already is that step stays. When the operator rejected the last
-        such step, or no route holds, a `_ReturnToOperator`. None for anything else, which runs as today."""
+        """Sage's own step in place of a guarded Mythic_Operator delegation of a request armed for an objective in a
+        domain Sage observed, until current evidence meets it: `collect-graph` for the domain while it is uncollected,
+        else the first catalog candidate toward the objective (`foreign_route.objective_route`); a delegation that
+        already is that step stays. An ordered request (its input names a step) differs: while the domain is
+        uncollected, only a delegation of an on-route procedure is held back for the collection; afterwards the next
+        delegation becomes that procedure's current candidate, and every other delegation runs as written. When the
+        operator rejected the last such step, or no route holds, a `_ReturnToOperator`. None for anything else."""
         plan = getattr(self, "_foreign_route", None)
         request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
         if (not isinstance(plan, dict) or plan["request_id"] != request_id or worker != "Mythic_Operator"
@@ -8198,49 +8208,73 @@ class Model:
             return None
         revision = self._current_operator_input_revision()
         if revision is not None and revision != plan["revision"]:
-            # An operator steer in this request is the current input: it re-arms for a goal it states, keeps the
-            # goal when it is a bare continuation, and otherwise (an ordered step) ends Sage's choice of steps here.
-            domain = self._foreign_route_goal(self._catalog_operator_request(), plan["domain"])
-            if not domain:
+            # An operator steer in this request is the current input: it re-arms for an objective it states, keeps the
+            # objective when it is a bare continuation, and otherwise (an ordered step) ends Sage's choice of steps.
+            goal = self._foreign_route_goal(self._catalog_operator_request(), plan["objective"])
+            if goal is None:
                 self._foreign_route = None
                 return None
-            plan.update(domain=domain, revision=revision, pending="", rejected="")
+            plan.update(objective=goal, domain=goal.domain, revision=revision, pending="", rejected="",
+                        deferred=plan["deferred"] if goal is plan["objective"] else "")
         state, _reason = _catalog_engagement_state(
             getattr(self, "mythic_client", None), None, getattr(self, "_catalog_foothold_error", ""))
-        if state is None:
+        found, _reason = self._catalog_candidates() if state is not None else (None, "")
+        if found is None:
             return None
         from . import capabilities
-        domain, achieved = plan["domain"], capabilities._achieved_effects(state)
-        facts = capabilities._graph_fact_predicates(state)
-        admin = capabilities._admin_domains(achieved, capabilities._live_foothold_domains(state))
-        if domain in admin or not _foreign_route.cross_forest_only(
-                facts, capabilities._live_foothold_domains(state) | admin, domain):
+        goal, achieved = plan["objective"], capabilities._achieved_effects(state)
+        domain, facts = goal.domain, capabilities._graph_fact_predicates(state)
+        live = capabilities._live_foothold_domains(state)
+        admin = capabilities._admin_domains(achieved, live)
+        plan["cross_forest"] = _foreign_route.cross_forest_only(facts, live | admin, domain)
+        try:
+            known = _handoff_brief.known_scope(getattr(self, "mythic_client", None)).domains
+        except Exception:
+            known = frozenset()
+        observed = {_foreign_route._norm(item) for item in known} | {
+            domain for item in (*facts, *(effect for candidate in found for effect in candidate.effects))
+            if _foreign_route._effect_in(item, domain)}
+        if domain not in observed or _foreign_route.satisfied(goal, achieved, admin):
             return None
         supervisor = (worker, brief, title, instruction)
         if plan["rejected"]:
             why = (f"The operator rejected Sage's `{plan['rejected']}` step toward {domain}; Sage does not choose "
                    "another step in its place.")
             return self._foreign_route_return(supervisor, why)
+        candidates = _foreign_route.objective_route(found, goal, capabilities.route_accounts_into(state, domain))
         if f"domain-collected:{domain}" not in facts:
+            if goal.ordered:
+                # Only an ordered step on the route waits for its domain's graph; any other order runs as written.
+                refs = {item.ref: item.procedure for item in candidates}
+                held = refs.get(brief.candidate_ref) or next((name for name in brief.allowed_capabilities
+                                                             if name in refs.values()), "")
+                if not held:
+                    return None
+                plan["deferred"] = held
             callback, scope = self._first_step_callback(brief)
             if not callback:
                 return None
             plan["pending"] = "collect-graph"
+            consult = getattr(self, "_graph_first_step", None)
+            if isinstance(consult, dict) and consult.get("source") != _EXPLICIT_COLLECTION_SOURCE:
+                consult["done"] = True      # the consult would propose this same collection again
             expected = {"action": {"capability": "collect-graph", "callback_id": callback, "domain": domain}}
             if _step_bounds.bound_procedure_call(brief.as_metadata(), scope.hosts) == expected:
                 return None
             substitute = _handoff_brief.HandoffBrief(
                 targets=(domain,), callback_display_id=callback, allowed_capabilities=("collect-graph",),
                 expected_result=f"BloodHound holds a collected attack graph for {domain}.")
-            return self._foreign_route_replace(supervisor, substitute, f"`collect-graph` for {domain}",
+            held = f"; `{plan['deferred']}` waits for it" if goal.ordered else ""
+            return self._foreign_route_replace(supervisor, substitute, f"`collect-graph` for {domain}{held}",
                                                f"Collect the attack graph for {domain} on callback {callback} with "
                                                "the catalog procedure `collect-graph`, then report what was collected.")
-        found, _reason = self._catalog_candidates()
-        if found is None:
-            return None
-        candidates = _foreign_route.route(found, domain, capabilities.route_accounts_into(state, domain))
+        if goal.ordered:
+            if not plan["deferred"]:
+                return None
+            candidates = tuple(item for item in candidates if item.procedure == plan["deferred"])
         if not candidates:
-            return self._foreign_route_return(supervisor, f"No current catalog candidate leads into {domain}, so Sage "
+            step = f"`{plan['deferred']}` candidate" if goal.ordered else "catalog candidate"
+            return self._foreign_route_return(supervisor, f"No current {step} leads into {domain}, so Sage "
                                                           "proposes no step.")
         plan["pending"] = candidates[0].procedure
         if brief.candidate_ref in {item.ref for item in candidates}:
@@ -8259,37 +8293,48 @@ class Model:
 
     def _foreign_route_replace(self, supervisor: tuple, substitute: Any, what: str, assignment: str) -> tuple:
         worker, _brief, title, _instruction = supervisor
-        domain = self._foreign_route["domain"]
+        plan = self._foreign_route
         self._record_foreign_route("replaced", supervisor, what, substitute=json.dumps(substitute.as_metadata(),
                                                                                        sort_keys=True))
         logger.info(f"🧭 [foreign-route] {worker} step {title!r} replaced by {what}")
-        note = (f"The operator's goal {domain} is in another forest, and Sage chooses each step it takes toward it: "
-                f"Sage replaced this delegation ({worker}: {title or 'untitled'}) with {what}, for the operator's "
-                "approval. A step the operator orders runs as ordered.")
+        why = (f"The operator's goal {plan['domain']} is in another forest, and Sage chooses each step it takes toward "
+               "it" if plan.get("cross_forest") else
+               f"Sage chooses each step it takes toward the operator's objective ({plan['objective'].describe()})")
+        note = (f"{why}: Sage replaced this delegation ({worker}: {title or 'untitled'}) with {what}, for the "
+                "operator's approval. A step the operator orders runs as ordered.")
         return "Mythic_Operator", substitute, f"Run {substitute.allowed_capabilities[0]}", assignment, note
 
     def _foreign_route_return(self, supervisor: tuple, why: str) -> "_ReturnToOperator":
-        summary = _foreign_route.return_text(self._foreign_route["domain"], why)
+        plan = self._foreign_route
+        summary = (_foreign_route.return_text(plan["domain"], why) if plan.get("cross_forest")
+                   else _foreign_route.objective_return_text(plan["objective"], why))
         self._record_foreign_route("returned", supervisor, why)
         logger.info(f"🧭 [foreign-route] returned to the operator: {why}")
-        return _ReturnToOperator(f"Sage chooses no step toward {self._foreign_route['domain']}: {why}", summary)
+        return _ReturnToOperator(f"Sage chooses no step toward {plan['domain']}: {why}", summary)
 
     def _record_foreign_route(self, phase: str, supervisor: tuple, content: str, **extra: str) -> None:
         """A request event: the Supervisor's delegation, kept beside what Sage did in its place."""
         worker, brief, title, instruction = supervisor
-        ledger = self._ensure_request_event_ledger(str(self._foreign_route["request_id"]))
+        plan = self._foreign_route
+        ledger = self._ensure_request_event_ledger(str(plan["request_id"]))
         ledger.record(
             event_id=f"foreign_route:{ledger.request_id}:{len(ledger.actual_events(kind='foreign_route')) + 1}",
             kind="foreign_route", phase=phase, content=content,
-            metadata={"domain": self._foreign_route["domain"], "supervisor_worker": worker,
-                      "supervisor_title": title, "supervisor_instruction": instruction[:2000],
+            metadata={"domain": plan["domain"], "objective": plan["objective"].describe(),
+                      "mode": "ordered" if plan["objective"].ordered else "objective",
+                      **({"deferred": plan["deferred"]} if plan.get("deferred") else {}),
+                      "supervisor_worker": worker, "supervisor_title": title,
+                      "supervisor_instruction": instruction[:2000],
                       "supervisor_brief": json.dumps(brief.as_metadata(), sort_keys=True), **extra})
 
     def _note_foreign_route_outcome(self, worker: str, outcome: Mapping[str, Any]) -> None:
-        """Remember that the operator rejected the step this request's route hook proposed or kept."""
+        """Remember that the operator rejected the step this request's route hook proposed or kept, and release a
+        held-back step once it ran."""
         plan = getattr(self, "_foreign_route", None)
         if isinstance(plan, dict) and plan.get("pending") and worker == "Mythic_Operator":
             rejected = bool(outcome.get("guarded_rejected")) and not outcome.get("guarded_executed")
+            if outcome.get("guarded_executed") and plan.get("deferred") == plan["pending"]:
+                plan["deferred"] = ""
             plan["rejected"], plan["pending"] = (plan["pending"] if rejected else ""), ""
 
     def _arm_explicit_collection_first_step(self, prompt: Any, request_contract: Any) -> None:

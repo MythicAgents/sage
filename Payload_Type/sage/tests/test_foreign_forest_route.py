@@ -222,11 +222,19 @@ def test_requests_that_are_not_armed_keep_the_supervisors_step(monkeypatch, tmp_
     _unarmed(_replay(mt, split, "span-1220", TEXT.get(prompt) or ORDERED[prompt]))
 
 
-@pytest.mark.parametrize("case", ["authority-in-goal", "no-typed-trust", "same-forest-only", "mixed-trust"])
-def test_a_goal_sage_already_holds_or_not_separated_by_a_forest_trust_is_unchanged(monkeypatch, tmp_path, case):
+def test_a_goal_sage_already_holds_is_unchanged(monkeypatch, tmp_path):
+    # Synthetic, labelled: Domain Admins of the goal domain proved by a task on callback 2.
+    mt, split = _client(monkeypatch, tmp_path, hops=[("domain-admin-membership-check", GOAL, f"da:{GOAL}", "50")])
+
+    _unarmed(_replay(mt, split, "span-1220"))
+
+
+@pytest.mark.parametrize("case", ["no-typed-trust", "same-forest-only", "mixed-trust"])
+def test_a_goal_not_separated_by_a_forest_trust_takes_the_same_route_without_the_forest_text(monkeypatch, tmp_path,
+                                                                                              case):
+    # Changed expectation (plan 2026-11-29_plan_supervised-objective-step-ordering.md, path-trace decision 1): Sage
+    # chooses the step toward every typed domain-control goal, not only one across a forest boundary; was "unchanged".
     options = {
-        # Synthetic, labelled: Domain Admins of the goal domain proved by a task on callback 2.
-        "authority-in-goal": {"hops": [("domain-admin-membership-check", GOAL, f"da:{GOAL}", "50")]},
         "no-typed-trust": {"typed": False},
         # Synthetic, labelled: the recorded cross-forest edge typed as a same-forest trust instead.
         "same-forest-only": {"typed": False, "facts": [f"trust-edge:lab.local:{GOAL}:sameforesttrust"]},
@@ -235,7 +243,11 @@ def test_a_goal_sage_already_holds_or_not_separated_by_a_forest_trust_is_unchang
     }[case]
     mt, split = _client(monkeypatch, tmp_path, **options)
 
-    _unarmed(_replay(mt, split, "span-1220"))
+    run = _replay(mt, split, "span-1220")
+
+    assert [phase for phase, _metadata in run.routes] == ["replaced"], run.routes
+    assert [_carded(card) for card in run.cards] == [ROUTE] and run.issued == []
+    assert run.routes[0][1]["mode"] == "objective" and run.model._foreign_route["cross_forest"] is False
 
 
 def _on_route(index: int):

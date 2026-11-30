@@ -39,7 +39,7 @@ TURN_OTHER = "other"
 _GOAL_OBJECT_RE = re.compile(
     r"(?:administrative\s+(?:control|access)|admin(?:istrator)?\s+(?:access|rights|control)|full\s+control|"
     r"domain\s+admin(?:istrator)?s?|enterprise\s+admin(?:istrator)?s?|\bda\b|\bea\b|control|compromise|"
-    r"take\s*over|takeover|own|pwn|reach|target|dominance)"
+    r"take\s*over|takeover|own|pwn|reach|target|dominance|access(?=\s+to\b))"
     r"\s+(?:on|of|over|in|to|for)?\s*(?:the\s+)?([a-z0-9][a-z0-9.-]*)",
     re.IGNORECASE,
 )

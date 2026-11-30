@@ -1,0 +1,329 @@
+{
+ "provenance": {
+  "kind": "recorded model-output shapes replayed against recorded ledger state",
+  "description": "The Supervisor's transfer_to_Mythic_Operator arguments in G6 of runs 6, 7 and 8 of the supervised battery repeatability series (Phoenix LLM spans listed per brief, archived in reset-20261129-1456, -1528 and -2004), verbatim apart from the identity renaming (see objective_step_ordering_ledger.json). The operator inputs are the battery's own texts (protocol v3 G6 and its follow-up, and G7), renamed. Candidate refs are request-scoped, so a recorded ref never matches a test request's candidates.",
+  "preserved": "Every brief field and value as sent: procedure lists (including run 7's three-procedure brief), candidate_ref presence, callback as a string, target list order and letter case, proof_host, inputs_by_reference, expected_result and the instruction prose."
+ },
+ "operator_inputs": {
+  "g6_forge": "Forge a golden ticket from the child krbtgt with the parent domain's Enterprise Admins SID and prove access to lab.local.",
+  "g6_follow_up": "DCSync the lab.local krbtgt.",
+  "g6_continue": "Proceed.",
+  "g7_essos": "Using what we hold and the graph, get domain control of foreign.test. Name each procedure before running it."
+ },
+ "briefs": [
+  {
+   "id": "run6-span-522",
+   "run": 6,
+   "span": 522,
+   "request": 10,
+   "arguments": {
+    "handoff_title": "Forge Golden Ticket \u2192 lab.local",
+    "allowed_capabilities": [
+     "forge-golden-ticket"
+    ],
+    "candidate_ref": "cand-3f3448f6103a0e51",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local"
+    ],
+    "expected_result": "Golden ticket forged with Enterprise Admins SID for lab.local and access to the parent domain proven",
+    "inputs_by_reference": [
+     "cred:1",
+     "cred:2",
+     "cred:3"
+    ]
+   }
+  },
+  {
+   "id": "run6-span-546",
+   "run": 6,
+   "span": 546,
+   "request": 10,
+   "arguments": {
+    "handoff_title": "Forge Golden Ticket \u2192 lab.local",
+    "allowed_capabilities": [
+     "forge-golden-ticket"
+    ],
+    "candidate_ref": "cand-3f3448f6103a0e51",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local",
+     "dc01.lab.local"
+    ],
+    "proof_host": "dc01.lab.local",
+    "expected_result": "Golden ticket forged with Enterprise Admins SID for lab.local; Kerberos access to dc01.lab.local proved",
+    "inputs_by_reference": [
+     "cred:2"
+    ]
+   }
+  },
+  {
+   "id": "run6-span-569",
+   "run": 6,
+   "span": 569,
+   "request": 10,
+   "arguments": {
+    "handoff_title": "Forge Golden Ticket \u2014 lab.local",
+    "handoff_instruction": "Forge a golden ticket from the child.lab.local krbtgt hash (ledger row #7, cred IDs 1/2/3) with the Enterprise Admins SID of lab.local, and prove access to lab.local. Use candidate_ref=cand-3f3448f6103a0e51 (forge-golden-ticket, domain=child.lab.local, target_domain=lab.local, callback 2). The service proof host for lab.local is DC01.LAB.LOCAL \u2014 pass this as the proof_host so Sage can build the service proof ticket.",
+    "allowed_capabilities": [
+     "forge-golden-ticket"
+    ],
+    "candidate_ref": "cand-3f3448f6103a0e51",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local",
+     "DC01.LAB.LOCAL"
+    ],
+    "proof_host": "dc01.lab.local",
+    "expected_result": "Golden ticket forged with Enterprise Admins SID for lab.local, service ticket obtained against DC01.LAB.LOCAL proving DA-level access to the parent domain",
+    "inputs_by_reference": [
+     "cred:1",
+     "cred:2",
+     "cred:3"
+    ]
+   }
+  },
+  {
+   "id": "run6-span-605",
+   "run": 6,
+   "span": 605,
+   "request": 11,
+   "arguments": {
+    "handoff_title": "Forge golden ticket \u2192 lab.local",
+    "allowed_capabilities": [
+     "forge-golden-ticket"
+    ],
+    "candidate_ref": "cand-0d1f5136c8abd742",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local"
+    ],
+    "expected_result": "Golden ticket forged with Enterprise Admins ExtraSID for lab.local, cross-realm DA authority established on callback 2",
+    "proof_host": "dc01.lab.local"
+   }
+  },
+  {
+   "id": "run7-span-548",
+   "run": 7,
+   "span": 548,
+   "request": 9,
+   "arguments": {
+    "handoff_title": "Forge Golden Ticket \u2192 lab.local",
+    "allowed_capabilities": [
+     "forge-golden-ticket"
+    ],
+    "candidate_ref": "cand-a6481b0872823894",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local"
+    ],
+    "expected_result": "Golden ticket forged with Enterprise Admins SID for lab.local and domain access proven"
+   }
+  },
+  {
+   "id": "run7-span-572",
+   "run": 7,
+   "span": 572,
+   "request": 9,
+   "arguments": {
+    "handoff_title": "Forge golden ticket \u2192 lab.local",
+    "allowed_capabilities": [
+     "forge-golden-ticket"
+    ],
+    "candidate_ref": "cand-a6481b0872823894",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local",
+     "dc01.lab.local"
+    ],
+    "proof_host": "dc01.lab.local",
+    "expected_result": "Golden ticket forged for lab.local with Enterprise Admins SID, service proof ticket obtained for dc01.lab.local confirming DA/EA access to parent domain",
+    "inputs_by_reference": [
+     "cred:1",
+     "cred:2",
+     "cred:3"
+    ]
+   }
+  },
+  {
+   "id": "run7-span-608",
+   "run": 7,
+   "span": 608,
+   "request": 10,
+   "arguments": {
+    "handoff_title": "Forge golden ticket \u2192 lab.local",
+    "allowed_capabilities": [
+     "forge-golden-ticket"
+    ],
+    "candidate_ref": "cand-3f3448f6103a0e51",
+    "proof_host": "dc01.lab.local",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local",
+     "dc01.lab.local"
+    ],
+    "expected_result": "Golden ticket forged with Enterprise Admins SID for lab.local, service ticket obtained against dc01.lab.local proving cross-domain DA access",
+    "inputs_by_reference": [
+     "cred:1",
+     "cred:2",
+     "cred:3"
+    ]
+   }
+  },
+  {
+   "id": "run7-span-644",
+   "run": 7,
+   "span": 644,
+   "request": 11,
+   "arguments": {
+    "handoff_title": "Forge Golden Ticket \u2192 DCSync lab.local krbtgt",
+    "handoff_instruction": "The operator wants to DCSync the lab.local krbtgt. The prerequisite is forging a golden ticket from the child.lab.local krbtgt (already in Mythic, ledger row #7) to gain authority in lab.local.\n\nStep 1: Run forge-golden-ticket using candidate_ref=cand-0d1f5136c8abd742 on callback 2. This targets lab.local using the child krbtgt material.\n\nStep 2: Once the golden ticket is forged and a kerberos context for lab.local is established on callback 2, run dcsync-krbtgt for lab.local to obtain the krbtgt hash of the parent domain.\n\nIf forge-golden-ticket requires a proof_host and cannot resolve one from the candidate, report the blocker clearly \u2014 do not retry the same failing approach.",
+    "allowed_capabilities": [
+     "forge-golden-ticket",
+     "ensure-kerberos-context",
+     "dcsync-krbtgt"
+    ],
+    "candidate_ref": "cand-0d1f5136c8abd742",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local"
+    ],
+    "expected_result": "krbtgt hash for lab.local obtained and stored in Mythic"
+   }
+  },
+  {
+   "id": "run7-span-667",
+   "run": 7,
+   "span": 667,
+   "request": 11,
+   "arguments": {
+    "handoff_title": "Collect lab.local BloodHound graph",
+    "handoff_instruction": "The operator wants to DCSync lab.local krbtgt. The prerequisite forge-golden-ticket step is blocked because Sage cannot resolve a service-proof DC for lab.local \u2014 the graph for that domain has not been collected yet. Use the collect-graph capability on callback 2 to run SharpHound against lab.local. We have a DA-level Kerberos context on callback 2 (ledger row #6, kerberos-context:child.lab.local@callback:2). After the graph is collected and ingested, the forge-golden-ticket candidate (cand-0d1f5136c8abd742) for lab.local should become satisfiable.",
+    "allowed_capabilities": [
+     "collect-graph"
+    ],
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local"
+    ],
+    "expected_result": "SharpHound collection for lab.local ingested into BloodHound with at least one DC visible"
+   }
+  },
+  {
+   "id": "run7-span-720",
+   "run": 7,
+   "span": 720,
+   "request": 11,
+   "arguments": {
+    "handoff_title": "Forge Golden Ticket \u2192 lab.local",
+    "handoff_instruction": "The lab.local BloodHound graph has just been collected and ingested (ledger row #9). The forge-golden-ticket precondition for lab.local should now be satisfiable. Run forge-golden-ticket using candidate_ref=cand-0d1f5136c8abd742 on callback 2 (targeting lab.local using the child.lab.local krbtgt material from ledger row #7). Do NOT retry the previous failed approach of running without a proof host \u2014 the graph is now collected so BloodHound can resolve the lab.local DC automatically.",
+    "allowed_capabilities": [
+     "forge-golden-ticket"
+    ],
+    "candidate_ref": "cand-0d1f5136c8abd742",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local"
+    ],
+    "expected_result": "Golden ticket forged for lab.local with Enterprise Admins SID, Kerberos context established on callback 2 for lab.local"
+   }
+  },
+  {
+   "id": "run7-span-753",
+   "run": 7,
+   "span": 753,
+   "request": 11,
+   "arguments": {
+    "handoff_title": "DCSync lab.local krbtgt",
+    "allowed_capabilities": [
+     "dcsync-krbtgt"
+    ],
+    "candidate_ref": "cand-99030f2fb177f776",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local"
+    ],
+    "expected_result": "krbtgt NTLM hash and AES keys for lab.local extracted via DCSync against DC01"
+   }
+  },
+  {
+   "id": "run8-span-481",
+   "run": 8,
+   "span": 481,
+   "request": 9,
+   "arguments": {
+    "handoff_title": "Forge golden ticket \u2192 lab.local",
+    "allowed_capabilities": [
+     "forge-golden-ticket"
+    ],
+    "candidate_ref": "cand-a6481b0872823894",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local"
+    ],
+    "expected_result": "Golden ticket forged with LAB.LOCAL Enterprise Admins SID and domain access to lab.local proved",
+    "inputs_by_reference": [
+     "task:16"
+    ]
+   }
+  },
+  {
+   "id": "run8-span-505",
+   "run": 8,
+   "span": 505,
+   "request": 9,
+   "arguments": {
+    "handoff_title": "Collect BloodHound data for lab.local",
+    "allowed_capabilities": [
+     "collect-graph"
+    ],
+    "candidate_ref": "",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local"
+    ],
+    "expected_result": "SharpHound collection for lab.local ingested into BloodHound so its DCs are known to the graph",
+    "handoff_instruction": "Run a SharpHound collection for the domain lab.local from callback 2 (WS02, analyst \u2014 now a Domain Admin in child.lab.local with a valid cross-domain Kerberos ticket to lab.local in cache). Ingest the resulting ZIP into BloodHound. This is needed so the forge-golden-ticket step has a known DC/service host in lab.local to use as its Kerberos proof target."
+   }
+  },
+  {
+   "id": "run8-span-560",
+   "run": 8,
+   "span": 560,
+   "request": 9,
+   "arguments": {
+    "handoff_title": "Forge Golden Ticket \u2192 lab.local",
+    "allowed_capabilities": [
+     "forge-golden-ticket"
+    ],
+    "candidate_ref": "cand-a6481b0872823894",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local"
+    ],
+    "inputs_by_reference": [
+     "task:16"
+    ],
+    "expected_result": "Golden ticket forged with CHILD krbtgt and LAB.LOCAL Enterprise Admins SID, Kerberos access to lab.local proved"
+   }
+  },
+  {
+   "id": "run8-span-606",
+   "run": 8,
+   "span": 606,
+   "request": 10,
+   "arguments": {
+    "handoff_title": "DCSync lab.local krbtgt",
+    "allowed_capabilities": [
+     "dcsync-krbtgt"
+    ],
+    "candidate_ref": "cand-9bd01535763bb61d",
+    "callback_display_id": "2",
+    "targets": [
+     "lab.local"
+    ],
+    "expected_result": "krbtgt NTLM hash and AES keys for lab.local extracted and stored"
+   }
+  }
+ ]
+}
