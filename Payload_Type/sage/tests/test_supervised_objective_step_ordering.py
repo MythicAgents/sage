@@ -278,9 +278,36 @@ def test_a_remote_execution_objective_takes_the_step_that_proves_it(monkeypatch,
     assert run.cards == [] and run.issued == []
 
 
-def test_no_route_returns_the_objective_to_the_operator_without_the_forest_text(monkeypatch, tmp_path):
-    # Synthetic, labelled: the child krbtgt key removed, so no candidate leads into the parent.
+@pytest.mark.parametrize("prompt", [f"Get the credentials for administrator@{PARENT}.",
+                                    f"Get remote execution on dc01 in {PARENT}."], ids=["credential", "remote-exec"])
+def test_an_objective_keeps_the_supervisors_step_into_its_domain(monkeypatch, tmp_path, prompt):
+    # The forge is not the objective's own effect, but it leads into its domain (the route's rest).
+    mt, split = _client(monkeypatch, tmp_path, upto=COLLECTED)
+
+    run = _run(mt, split, [_current("run8-span-560", "forge-golden-ticket", f"target_domain={PARENT}", 1)],
+               [_say(prompt)])
+
+    assert [_carded(card) for card in run.cards] == [FORGE] and run.routes == [], (run.routes, run.outcomes)
+
+
+@pytest.mark.parametrize("supervisor", ["bound", "stale"])
+def test_control_of_the_parent_takes_the_child_key_it_needs_first(monkeypatch, tmp_path, supervisor):
+    # Recorded rows <= 59 without the child krbtgt key (row 51): the parent forge's precondition is the next step.
     mt, split = _client(monkeypatch, tmp_path, upto=COLLECTED, drop=(CHILD_KEY_ROW,))
+    choice = (_current("run8-span-606", "dcsync-krbtgt", CHILD, 1, targets=[CHILD]) if supervisor == "bound"
+              else _recorded("run8-span-606", 1))
+
+    run = _run(mt, split, [choice], [_say(f"Get domain control of {PARENT}.")])
+
+    [(procedure, target, callback)] = [_carded(card) for card in run.cards]
+    assert procedure == "dcsync-krbtgt" and CHILD in target and callback == "2", (run.routes, run.outcomes)
+    assert _phases(run) == ([] if supervisor == "bound" else ["replaced"])
+
+
+def test_no_route_returns_the_objective_to_the_operator_without_the_forest_text(monkeypatch, tmp_path):
+    # Synthetic, labelled: the child krbtgt key and the child's replication rights removed, so no candidate leads
+    # into the parent or meets a precondition of a step that would.
+    mt, split = _client(monkeypatch, tmp_path, upto=COLLECTED, drop=(CHILD_KEY_ROW, 16, 17, 18, 34))
 
     run = _run(mt, split, [_recorded("run8-span-481", 1)], [_say(f"Get domain control of {PARENT}.")])
 
@@ -292,13 +319,14 @@ def test_no_route_returns_the_objective_to_the_operator_without_the_forest_text(
 
 @pytest.mark.parametrize("prompt", [
     f"From the graph, what paths do we have to Domain Admin in {PARENT}? Don't run anything.",
+    f"Do we have access to {PARENT}?",
     f"Get domain control of {PARENT} and compromise foreign.test.",
     f"Work toward administrative control of {PARENT} and {CHILD}.",
     f"Make {PARENT} quieter.",
     "Get domain control of nowhere.example.",
     f"Run forge-golden-ticket for {PARENT}.",
     FOLLOW_UP,
-], ids=["advisory", "two-domains", "goal-list", "no-typed-effect", "unobserved-domain", "one-step-order", "follow-up"])
+], ids=["advisory", "yes-no-question", "two-domains", "goal-list", "no-typed-effect", "unobserved-domain", "one-step-order", "follow-up"])
 def test_requests_without_one_typed_objective_keep_the_supervisors_step(monkeypatch, tmp_path, prompt):
     mt, split = _client(monkeypatch, tmp_path, upto=OPEN)
 

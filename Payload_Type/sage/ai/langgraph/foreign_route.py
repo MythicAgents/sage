@@ -38,6 +38,9 @@ _TARGET_RE = re.compile(
     r"[a-z0-9-]+(?:\.[a-z0-9-]+)+|[\w.-]+\\[\w.$-]+|[\w.-]+@[\w.-]+|\b[\w.-]+\$|\bcallback\s*#?\s*\d+", re.IGNORECASE)
 # Verbs whose negation ("Don't run anything") makes an input advisory.
 _EXECUTION_VERBS = ("run", "running", "execute", "executing", "issue", "issuing", "task", "tasks", "act")
+# A question opening with one of these asks whether something holds ("Do we have access to ...?"); "can you ...?"
+# and "would you ...?" stay requests.
+_YES_NO_RE = re.compile(r"^\s*(?:do|does|did|is|are|am|was|were|has|have|had)\b[^?]*\?\s*$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -77,10 +80,11 @@ def names_step(text: Any, tool_names: Iterable[str] = ()) -> bool:
 
 
 def advisory(text: Any) -> bool:
-    """An input that asks without ordering work: a question (`_objective_is_informational`) or a negated run."""
+    """An input that asks without ordering work: a question (`_objective_is_informational`, or a yes/no question) or
+    a negated run."""
     lowered = str(text or "").casefold()
     _ordered, negated = objective_contract._action_polarity(lowered, _EXECUTION_VERBS)
-    return objective_contract._objective_is_informational(lowered) or negated
+    return objective_contract._objective_is_informational(lowered) or bool(_YES_NO_RE.match(lowered)) or negated
 
 
 def objective(text: Any, known_domains: Iterable[str], tool_names: Iterable[str] = (),
@@ -163,17 +167,40 @@ def _account_step(candidate: Any, accounts: Iterable[tuple[str, str]]) -> bool:
     return bool(account[1]) and account in {(_norm(domain), _norm(name)) for domain, name in accounts}
 
 
-def objective_route(candidates: Iterable[Any], goal: Objective,
-                    accounts: Iterable[tuple[str, str]]) -> tuple[Any, ...]:
-    """The candidates toward `goal`, in the catalog's order within each group: first those whose own effects meet a
-    typed credential, remote-execution or required effect, then, for a goal domain, the rest of `route`; for an
-    objective without one, the account steps a downstream route into its domain requires."""
-    candidates, accounts = list(candidates), list(accounts)
-    rest = route(candidates, goal.domain, accounts) if goal.control else tuple(
-        candidate for candidate in candidates if _account_step(candidate, accounts))
-    meets = [candidate for candidate in candidates if _meets(candidate, goal)]
-    seen = {candidate.ref for candidate in meets}
-    return (*meets, *(candidate for candidate in rest if candidate.ref not in seen))
+def objective_route(candidates: Iterable[Any], goal: Objective, accounts: Iterable[tuple[str, str]],
+                    achieved: Iterable[str] = (), domains: Iterable[str] = ()) -> tuple[Any, ...]:
+    """The candidates toward `goal`, in the catalog's order within each group: those whose own effects meet a typed
+    credential, remote-execution or required effect; then the rest of `route` into its domain; then the candidates
+    that meet one unmet precondition of a step that would meet the objective (`prerequisites`)."""
+    candidates = list(candidates)
+    found: dict[str, Any] = {}
+    for group in ([candidate for candidate in candidates if _meets(candidate, goal)],
+                  route(candidates, goal.domain, accounts), prerequisites(candidates, goal, achieved, domains)):
+        found.update((candidate.ref, candidate) for candidate in group if candidate.ref not in found)
+    return tuple(found.values())
+
+
+def prerequisites(candidates: Iterable[Any], goal: Objective, achieved: Iterable[str],
+                  domains: Iterable[str]) -> list[Any]:
+    """Candidates whose own effects meet an unmet precondition of a technique (`engagement_state.TECHNIQUE_MODEL`,
+    instantiated for a domain Sage observed or a targeted account) whose effect would meet `goal`: one step back.
+    For example, control of a parent domain needs the child krbtgt the SID-history forge consumes."""
+    achieved = set(achieved)
+    wanted = ([f"da:{goal.domain}"] if goal.control else []) + [
+        f"creds:{account}@{domain}" for account, domain in goal.credentials] + list(goal.required)
+    targets = [("domain", _norm(domain)) for domain in {*domains, goal.domain} if _norm(domain)] + [
+        ("user", f"{_norm(account)}@{_norm(domain)}") for account, domain in goal.credentials]
+    needed: set[str] = set()
+    for technique, model in engagement_state.TECHNIQUE_MODEL.items():
+        for kind, target in targets:
+            if model.get("target_type") != kind:
+                continue
+            effect = engagement_state._technique_effect(technique, target)
+            if any(engagement_state._effect_satisfied(want, {effect}) for want in wanted):
+                needed |= {item for item in engagement_state._technique_preconditions(technique, target)
+                           if "*" not in item and not engagement_state._effect_satisfied(item, achieved)}
+    return [candidate for candidate in candidates
+            if any(engagement_state._effect_satisfied(item, set(candidate.effects)) for item in needed)]
 
 
 def _meets(candidate: Any, goal: Objective) -> bool:

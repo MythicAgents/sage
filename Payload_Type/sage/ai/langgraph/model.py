@@ -8241,20 +8241,21 @@ class Model:
             why = (f"The operator rejected Sage's `{plan['rejected']}` step toward {domain}; Sage does not choose "
                    "another step in its place.")
             return self._foreign_route_return(supervisor, why)
-        candidates = _foreign_route.objective_route(found, goal, capabilities.route_accounts_into(state, domain))
+        accounts = capabilities.route_accounts_into(state, domain)
+        candidates = _foreign_route.objective_route(found, goal, accounts, achieved, known)
         if f"domain-collected:{domain}" not in facts:
+            held = ""
             if goal.ordered:
-                # Only an ordered step on the route waits for its domain's graph; any other order runs as written.
-                refs = {item.ref: item.procedure for item in candidates}
+                # Only an ordered step that acts in the domain waits for its graph; any other order runs as written.
+                refs = {item.ref: item.procedure for item in _foreign_route.route(found, domain, accounts)}
                 held = refs.get(brief.candidate_ref) or next((name for name in brief.allowed_capabilities
                                                              if name in refs.values()), "")
                 if not held:
                     return None
-                plan["deferred"] = held
             callback, scope = self._first_step_callback(brief)
             if not callback:
                 return None
-            plan["pending"] = "collect-graph"
+            plan["pending"], plan["deferred"] = "collect-graph", held or plan["deferred"]
             consult = getattr(self, "_graph_first_step", None)
             if isinstance(consult, dict) and consult.get("source") != _EXPLICIT_COLLECTION_SOURCE:
                 consult["done"] = True      # the consult would propose this same collection again
