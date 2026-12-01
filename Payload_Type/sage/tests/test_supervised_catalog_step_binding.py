@@ -913,17 +913,21 @@ def test_a_forge_variant_candidate_still_pins_a_held_reference(monkeypatch, tmp_
         hb.HandoffBrief.from_args(inputs_by_reference=references).inputs_by_reference)
 
 
-@pytest.mark.parametrize("references, refusal", [
-    (["task:21", "task:41"], "does not use the input reference task:41"),
-    (["task:41"], "no longer resolves"),
+@pytest.mark.parametrize("references, refusal, worker_calls", [
+    # Conflicting: rejected at brief admission (an unused reference), so the worker is never dispatched.
+    (["task:21", "task:41"], "does not use the input reference task:41", 0),
+    # Unresolvable: dispatched and refused in grounding (the stale krbtgt reference), so — the unplannable-capability
+    # loop-back — the step stays open and the worker gets one re-pick.
+    (["task:41"], "no longer resolves", 1),
 ], ids=["conflicting", "unresolvable"])
 def test_a_forge_variant_candidate_still_refuses_a_conflicting_or_unresolvable_reference(monkeypatch, tmp_path,
-                                                                                       references, refusal):
+                                                                                       references, refusal,
+                                                                                       worker_calls):
     mt, split = _forge_variant(monkeypatch, tmp_path)
 
     run = asyncio.run(_run(mt, split, [_forge_variant_step(inputs_by_reference=references)], decision=None))
 
-    assert run.cards == [] and run.issued == [] and run.before.worker_calls == 0
+    assert run.cards == [] and run.issued == [] and run.before.worker_calls == worker_calls
     refused = [content for phase, content in run.briefs if phase == "rejected"] + [
         str(outcome["detail"]) for outcome in run.outcomes
         if outcome["status"] == sb.StepStatus.PRECONDITION_UNSATISFIABLE.value]

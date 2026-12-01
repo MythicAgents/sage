@@ -2333,31 +2333,13 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
                 output.insert(0, prepared_message)
             update = {**(result or {}), "messages": output}
             if recoverable_verb_error and self._agent_name == "Mythic_Operator":
-                from .request_contract import (
-                    RequestContract, RequestLane, StopConditionKind,
-                )
-                contract = getattr(self._model, "_request_contract", None)
-                current_state = getattr(self._model, "state", None)
-                request_id = (
-                    contract.request_id
-                    if isinstance(contract, RequestContract)
-                    and contract.lane == RequestLane.SUPERVISED_WORKFLOW
-                    and not contract.is_terminal_control
-                    and contract.stop_condition.kind != StopConditionKind.OPERATOR_STOP
-                    and isinstance(current_state, dict)
-                    and current_state.get("_request_id") == contract.request_id
-                    and not getattr(self._model, "_stop_requested", False)
-                    and (getattr(self._model, "_eval_arm_deadline_epoch", None) is None
-                         or time.time() < self._model._eval_arm_deadline_epoch)
-                    and not self._model._request_contract_block_reason("list_callbacks")
-                    else ""
-                )
                 # Tier 2: force one more model turn to re-pick a valid verb, but only while the
                 # bounded, request-scoped repair budget remains. The budget is counted on the
                 # durable event ledger, so a Supervisor↔Operator handoff or turn restart does not
                 # consume it; it is never spent unless an actual re-run fires (the claim is the
                 # last, short-circuited condition), and request_id is already "" when a terminal
                 # blocker halt is pending, so a tripped loop-breaker suppresses the re-run.
+                request_id = self._model._supervised_repair_retry_request_id()
                 if (request_id
                         and not prepared_message.tool_calls
                         and not any(isinstance(message, ToolMessage) for message in output)
@@ -2365,7 +2347,29 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
                         and self._model._claim_unsupported_verb_repair_retry(request_id)):
                     update["jump_to"] = "model"
             return update
-        return result
+        loop_back = self._capability_loop_back_update(state, result)
+        return loop_back if loop_back is not None else result
+
+    def _capability_loop_back_update(self, state, result):
+        """Grant one more model turn when grounding held an unplannable `execute_capability` call open for a re-pick
+        (`StepRecord.pending_refusal`, signalled by the `_capability_loop_back` marker grounding left on the worker's
+        message). The worker re-proposes, reads toward a missing input or hands back inside the same step. Bounded by
+        the loop-back's own repair budget; an identical re-proposal already ended the step in grounding (no marker),
+        and budget exhaustion ends it with the observation. Only the ordinary supervised Mythic_Operator lane."""
+        if self._agent_name != "Mythic_Operator" or (result or {}).get("jump_to"):
+            return None
+        messages = state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", [])
+        last_ai = next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
+        if last_ai is None or not last_ai.additional_kwargs.get("_capability_loop_back") or last_ai.tool_calls:
+            return None
+        request_id = self._model._supervised_repair_retry_request_id()
+        # Consume the marker whatever we decide, so a later model call cannot re-read it; the held observation lives
+        # on the step record, not the marker.
+        last_ai.additional_kwargs.pop("_capability_loop_back", None)
+        if request_id and self._model._claim_unsupported_verb_repair_retry(
+                request_id, kind="capability_loop_back_repair"):
+            return {**(result or {}), "jump_to": "model"}
+        return None
 
     async def awrap_tool_call(self, request, handler):
         from sage_chat.hitl import approval_action_fingerprint
@@ -3540,6 +3544,11 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
                 if str(call.get("name") or "") != "execute_capability":
                     continue
                 args = call.get("args") if isinstance(call.get("args"), dict) else {}
+                # Fingerprint of the call AS PROPOSED (before grounding mutates inputs): an identical re-proposal of a
+                # refused call ends the step rather than earning a second re-pick.
+                proposal_fingerprint = hashlib.sha256(
+                    json.dumps({"name": "execute_capability", "args": args},
+                               sort_keys=True, default=str).encode()).hexdigest()[:16]
                 # Sage's own graph collection is planned by the collection runner, not the capability builder; the
                 # gate special-cases it, so leave it untouched.
                 if collection_capability_binding({"name": "execute_capability", "args": args}) is not None:
@@ -3594,26 +3603,52 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
                     if refusal is None:
                         continue
                     note = client._capability_precard_note(action_obj, refusal)
-                    if record is not None and record.status is None:
-                        record.end(_step_bounds.StepStatus.PRECONDITION_UNSATISFIABLE, "precondition", note)
-                    _remove_tool_calls(message, {str(call.get("id") or "")}, f"[step-boundary] {note}")
+                    refusal_missing = [str(item) for item in refusal.get("missing") or []]
+                    capability = client._capability_text(getattr(action_obj, "name", "")) or "capability"
+                    self._loop_back_or_end_step(record, message, str(call.get("id") or ""), capability,
+                                                refusal_missing, note, proposal_fingerprint)
                     continue
                 plan_missing = [str(item) for item in getattr(plan, "missing", []) or []]
                 if stale_reference and "key" not in plan_missing:
                     plan_missing.insert(0, "key")
                 capability = client._capability_text(getattr(action_obj, "name", "")) or "capability"
-                missing = ", ".join(plan_missing)
-                reason = str(getattr(plan, "reason", "") or "").strip()
-                detail = reason or (f"missing: {missing}" if missing else "a required input is missing")
                 missing_proof = getattr(client, "_krbtgt_missing_proof_reason", None)
                 note = (missing_proof(action_obj, inputs, plan_missing) if callable(missing_proof)
-                        else "") or (f"`{capability}` could not be planned yet — {detail}. Supply that input, or "
-                                     f"send a different step. Nothing was issued.")
-                if record is not None and record.status is None:
-                    record.end(_step_bounds.StepStatus.PRECONDITION_UNSATISFIABLE, "precondition", note)
-                _remove_tool_calls(message, {str(call.get("id") or "")}, f"[step-boundary] {note}")
+                        else "") or client._capability_missing_observation(capability, plan_missing)
+                self._loop_back_or_end_step(record, message, str(call.get("id") or ""), capability,
+                                            plan_missing, note, proposal_fingerprint)
         except Exception as exc:  # pragma: no cover - never break the model path on bookkeeping
             logger.debug(f"capability grounding/plannability check skipped (fail-open): {exc}")
+
+    def _loop_back_or_end_step(self, record: Any, message: AIMessage, call_id: str, capability: str,
+                               missing: list[str], note: str, fingerprint: str) -> None:
+        """Remove an unplannable `execute_capability` call and either hold the step open for a re-pick or end it.
+
+        The call is always removed with its observation (`note`). When the step has no record or already ended, that
+        is all. An identical re-proposal of the call Sage just refused (same `fingerprint`) ends the step
+        `precondition_unsatisfiable` with the observation and earns no further re-pick. Otherwise the step stays open:
+        the observation is held on the record (the step outcome and terminal read it if nothing else runs), the
+        worker's message is marked for the turn-authority re-pick, and one refusal event is recorded as the oracle."""
+        if record is None or record.status is not None:
+            _remove_tool_calls(message, {call_id}, f"[step-boundary] {note}")
+            return
+        if record.last_refused_fingerprint and record.last_refused_fingerprint == fingerprint:
+            record.end(_step_bounds.StepStatus.PRECONDITION_UNSATISFIABLE, "precondition", note)
+            _remove_tool_calls(message, {call_id}, f"[step-boundary] {note}")
+            return
+        record.pending_refusal = note
+        record.last_refused_fingerprint = fingerprint
+        _remove_tool_calls(message, {call_id}, f"[step-boundary] {note}")
+        message.additional_kwargs["_capability_loop_back"] = {"capability": capability, "missing": list(missing)}
+        try:
+            ledger = self._model._ensure_request_event_ledger()
+            ledger.record_once(
+                event_id=f"capability_loop_back:{ledger.request_id}:{record.delegation_seq}:{fingerprint}",
+                kind="capability_loop_back", phase="refusal", content=capability,
+                metadata={"missing": ", ".join(str(item) for item in missing),
+                          "delegation_seq": str(record.delegation_seq)})
+        except Exception as exc:  # pragma: no cover - the oracle event never breaks the model path
+            logger.debug(f"capability loop-back event not recorded (fail-open): {exc}")
 
     def _bound_to_slots(self, request: Any, response: Any) -> None:
         """Keep only as many work calls of a response as the step has call slots left, in order, so a parallel
@@ -3752,7 +3787,10 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
         if bound is not None:
             self._limit_response(request, bound)
             await self._ground_and_limit_capability(request, bound)
-            if bound.tool_calls:
+            if bound.tool_calls or bound.additional_kwargs.get("_capability_loop_back"):
+                # The proposal, or — when grounding removed it and held the step open for a re-pick — Sage's
+                # observation. The re-pick's jump-to-model would otherwise drop this message from the chat stream,
+                # so the operator (and the step-outcome read) would never see why the step looped back.
                 await self._announce(bound)
             return bound
         try:
@@ -10479,8 +10517,10 @@ class Model:
             self._request_event_ledger = ledger
         return ledger
 
-    def _claim_unsupported_verb_repair_retry(self, request_id: str) -> bool:
-        """Spend one unit of the bounded, request-scoped verb-repair retry budget.
+    def _claim_unsupported_verb_repair_retry(
+        self, request_id: str, kind: str = "unsupported_verb_repair",
+    ) -> bool:
+        """Spend one unit of a bounded, request-scoped repair retry budget.
 
         Returns True when a forced jump-back-to-model re-run is still permitted for this logical request,
         and records the attempt so the next call sees the decremented budget. The count lives on the
@@ -10488,21 +10528,46 @@ class Model:
         one-shot flag — it is shared across a Supervisor↔Operator handoff and survives turn restarts within
         the request, while remaining strictly bounded (`_UNSUPPORTED_VERB_REPAIR_BUDGET`) so it can never
         become an unbounded re-prompt loop. Fail-closed on a missing request id (no forced re-run).
+
+        `kind` names the budget: the default is #115's verb/schema re-pick; `capability_loop_back_repair` is the
+        unplannable-capability loop-back's own count. Each `kind` is a separate tally under the same cap, so one
+        does not consume the other.
         """
         rid = str(request_id or "").strip()
         if not rid:
             return False
         ledger = self._ensure_request_event_ledger(rid)
-        spent = len(ledger.actual_events(kind="unsupported_verb_repair", phase="retry"))
+        spent = len(ledger.actual_events(kind=kind, phase="retry"))
         if spent >= _UNSUPPORTED_VERB_REPAIR_BUDGET:
             return False
         ledger.record(
-            event_id=f"unsupported_verb_repair:{rid}:{spent + 1}",
-            kind="unsupported_verb_repair",
+            event_id=f"{kind}:{rid}:{spent + 1}",
+            kind=kind,
             phase="retry",
             content=str(spent + 1),
         )
         return True
+
+    def _supervised_repair_retry_request_id(self) -> str:
+        """The logical request id a supervised worker re-pick may be claimed against, or "" when none may be: the
+        ordinary supervised lane only, not terminal, not an operator stop, matching the live state's request, not
+        stopping, within the deadline, and with `list_callbacks` unblocked. Shared by #115 and the loop-back."""
+        from .request_contract import RequestContract, RequestLane, StopConditionKind
+
+        contract = getattr(self, "_request_contract", None)
+        state = getattr(self, "state", None)
+        if (isinstance(contract, RequestContract)
+                and contract.lane == RequestLane.SUPERVISED_WORKFLOW
+                and not contract.is_terminal_control
+                and contract.stop_condition.kind != StopConditionKind.OPERATOR_STOP
+                and isinstance(state, dict)
+                and state.get("_request_id") == contract.request_id
+                and not getattr(self, "_stop_requested", False)
+                and (getattr(self, "_eval_arm_deadline_epoch", None) is None
+                     or time.time() < self._eval_arm_deadline_epoch)
+                and not self._request_contract_block_reason("list_callbacks")):
+            return contract.request_id
+        return ""
 
     def _record_subgoal_control_events(self, state: Any) -> None:
         """Append newly committed typed subgoal transitions to request evidence."""

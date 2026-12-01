@@ -1340,15 +1340,20 @@ from ai.langgraph import capabilities as _caps  # noqa: E402
 
 
 class _GroundRecord:
-    """Minimal step record: captures the end() outcome the middleware assigns."""
+    """Minimal step record: captures the end() outcome the middleware assigns, and the loop-back fields the
+    grounding writes when it holds an unplannable call open for a re-pick (`pending_refusal`, fingerprint)."""
 
     def __init__(self):
         self.status = None
         self.ended = None
+        self.delegation_seq = 1
+        self.pending_refusal = ""
+        self.last_refused_fingerprint = ""
 
     def end(self, status, bound, reason):
-        self.status = status
-        self.ended = (status, bound, reason)
+        if self.status is None:
+            self.status = status
+            self.ended = (status, bound, reason)
 
 
 class _GroundClient:
@@ -1374,6 +1379,10 @@ class _GroundClient:
     async def _augment_capability_runtime_inputs(self, action, inputs):
         inputs.update(self._grounding)
 
+    def _capability_missing_observation(self, capability, missing, suggested_capability=""):
+        names = "; ".join(f"`{item}`" for item in missing) or "a required input is missing"
+        return f"`{capability}` could not be planned yet — it needs: {names}. Nothing was issued."
+
 
 def _ground_middleware(client):
     model = SimpleNamespace(
@@ -1394,7 +1403,9 @@ def _gpo_call_message():
 
 def test_an_ungroundable_capability_is_returned_as_a_recoverable_step_not_a_terminal():
     # No grounding: the GPO SYSTEM action has no command/principal/DC, so the plan cannot be built. The call is
-    # removed with a plain-words note (never a fabricated command), and the step ends as a recoverable outcome.
+    # removed with a plain-words note (never a fabricated command). Unplannable-capability loop-back: the first
+    # refusal holds the step OPEN for a re-pick (observation on the record, re-pick marker on the message) rather
+    # than ending it at once, so the proposing worker gets the observation back.
     _ground_middleware.record = _GroundRecord()
     mw = _ground_middleware(_GroundClient({}))
     message = _gpo_call_message()
@@ -1402,7 +1413,9 @@ def test_an_ungroundable_capability_is_returned_as_a_recoverable_step_not_a_term
 
     assert message.tool_calls == []  # not surfaced to the approval gate
     assert "could not be planned yet" in str(message.content)
-    assert _ground_middleware.record.status == sb.StepStatus.PRECONDITION_UNSATISFIABLE
+    assert _ground_middleware.record.status is None                       # the step stays open for the re-pick
+    assert _ground_middleware.record.pending_refusal                       # the observation is held for the outcome
+    assert message.additional_kwargs.get("_capability_loop_back")          # the worker is marked for a re-pick
 
 
 def test_a_groundable_capability_survives_with_its_inputs_bound_from_state():

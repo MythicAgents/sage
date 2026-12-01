@@ -197,6 +197,11 @@ class StepRecord:
     wrap_up: WrapUp | None = None
     # The guarded call the step's scope refused (`refused_proposal`); empty unless the step was rejected by scope.
     refused: dict[str, str] = field(default_factory=dict)
+    # An unplannable `execute_capability` call's code-owned observation, held while the step stays open for a re-pick
+    # (the loop-back). If the step ends with this set and no later guarded effect, it becomes the step's outcome
+    # (`step_outcome`). The grounded fingerprint of the refused call: an identical re-proposal ends the step at once.
+    pending_refusal: str = ""
+    last_refused_fingerprint: str = ""
 
     def end(self, status: StepStatus, bound: str = "", detail: str = "") -> None:
         if self.status is None:
@@ -592,19 +597,28 @@ def step_outcome(record: StepRecord, activity: StepActivity, *, now: float, task
                  unused_references: Iterable[str] = (), dropped_proof_host: Mapping[str, Any] | None = None,
                  executor_results: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
     final = status or record.status or StepStatus.ENDED
+    bound, detail = (record.bound, record.detail) if final == record.status else ("", "")
+    # A held loop-back observation (an unplannable call whose step stayed open for a re-pick) becomes the step's
+    # outcome when the step ends with no later guarded effect: no override, no earlier end(), nothing issued or added
+    # and no guarded action run. A re-pick that did issue a task or add a credential overrides it (the effect wins).
+    tasks = list(tasks_issued)
+    creds = list(credentials_added)
+    if (status is None and record.status is None and record.pending_refusal
+            and not tasks and not creds and activity.executed == 0):
+        final, bound, detail = StepStatus.PRECONDITION_UNSATISFIABLE, "precondition", record.pending_refusal
     wall = max(0.0, now - record.started)
     wrap_up = WrapUp.NOT_RUN if record.wrap_up is WrapUp.PENDING else record.wrap_up
     return {
         "version": STEP_OUTCOME_VERSION,
         "worker": record.worker,
         "status": final.value,
-        "bound": record.bound if final == record.status else "",
-        "detail": record.detail if final == record.status else "",
+        "bound": bound,
+        "detail": detail,
         "tool_calls": activity.tool_calls,
         "guarded_executed": activity.executed,
         "guarded_rejected": activity.rejected,
-        "tasks_issued": sorted(tasks_issued, key=lambda item: (len(item), item)),
-        "credentials_added": sorted(credentials_added),
+        "tasks_issued": sorted(tasks, key=lambda item: (len(item), item)),
+        "credentials_added": sorted(creds),
         # Filled from Mythic by the caller before the outcome is rendered (step_references.collect).
         "references": step_references.empty(),
         "active_seconds": round(record.active_seconds, 1),

@@ -16554,6 +16554,58 @@ class MythicTools:
             parts.append("Nothing was issued.")
         return " ".join(part.rstrip() for part in parts)
 
+    # Each missing builder input a worker can be sent back for: a plain-words gloss and what supplies it, in three
+    # supplier classes — restate it in the proposal; a named earlier proved step's effect; or the operator / Sage's
+    # engagement state. The krbtgt `key` (`_krbtgt_missing_proof_reason`) and the service-proof names
+    # (`_capability_unbuildable_plan_failure`) keep their own owners; this table fills the names they do not.
+    _INPUT_SUPPLIERS = {
+        "domain": ("the Active Directory domain to act in",
+                   "the operator names it, or Sage's engagement state holds it"),
+        "source_domain": ("the domain whose krbtgt signs the ticket",
+                          "the operator names it, or Sage's engagement state holds it"),
+        "account": ("the account to act as or against",
+                    "the operator names it, or Sage's engagement state holds it"),
+        "callback_id": ("the live foothold to run from",
+                        "a live callback the operator holds (list the callbacks first)"),
+        "gpo": ("the Group Policy Object to abuse",
+                "an earlier graph-collection step of that domain names it"),
+        "controlled_principal": ("the principal you already control",
+                                 "an earlier graph-collection step proves control of it"),
+        "principal": ("the principal to act on", "an earlier graph-collection step names it"),
+        "domain_sid": ("the domain's SID", "an earlier graph-collection step of that domain supplies it"),
+        "extra_sids": ("the parent domain's privileged SID",
+                       "an earlier graph-collection step of the parent domain supplies it"),
+        "rights": ("the access right to exercise", "restate it in the proposal"),
+        "system_action": ("the SYSTEM action to run", "restate it in the proposal"),
+        "execution_method": ("how the action runs", "restate it in the proposal"),
+        "template": ("the certificate template", "restate it in the proposal"),
+        "capability": ("the capability to run", "restate it in the proposal"),
+        "password": ("the account password", "an earlier read or export step supplies it"),
+        "pfx_password": ("the PFX password", "an earlier read or export step supplies it"),
+        "ca_pfx_path": ("the CA certificate", "an earlier CA-export step stages it"),
+        "key": ("the krbtgt key material", "an earlier proved dcsync step supplies it"),
+    }
+
+    def _capability_input_supplier(self, name) -> str:
+        """One plain-words clause for a missing builder input: `name` — what it is; what supplies it."""
+        key = self._capability_text(name)
+        gloss, supplier = self._INPUT_SUPPLIERS.get(key, ("", ""))
+        if gloss:
+            return f"`{key}` — {gloss}; {supplier}"
+        return f"`{key}` — no input or earlier step supplies it"
+
+    def _capability_missing_observation(self, capability, missing, suggested_capability: str = "") -> str:
+        """The code-owned observation for an unplannable `execute_capability` call: the capability, each missing input
+        named exactly (never the builder's full static input list) with what supplies it, and that nothing was issued.
+        One text, reused by the step note, the step outcome, the HITL fallback and the terminal."""
+        cap = self._capability_text(capability) or "capability"
+        names = [self._capability_text(item) for item in (missing or []) if self._capability_text(item)]
+        body = "; ".join(self._capability_input_supplier(name) for name in names) or "a required input is missing"
+        suggested = self._capability_text(suggested_capability)
+        suffix = f" Run `{suggested}` first." if suggested else ""
+        return (f"`{cap}` could not be planned yet — it needs: {body}.{suffix} "
+                "Supply what each needs, or send a different step. Nothing was issued.")
+
     async def _capability_unbuildable_plan_failure(
         self, action, inputs: dict, callback_id, capabilities_mod, *, read_only: bool = False,
     ) -> dict | None:
@@ -16613,7 +16665,7 @@ class MythicTools:
                     f"or collect {domain}'s graph so BloodHound knows its domain controllers"
                 )
             else:
-                parts.append(f"`{name}`: no input or earlier step supplies it")
+                parts.append(self._capability_input_supplier(name))
         return {"build_payload": payload, "payload": {
             "ok": False,
             "verdict": "failed",

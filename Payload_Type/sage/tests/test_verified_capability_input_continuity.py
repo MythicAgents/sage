@@ -411,7 +411,10 @@ def test_without_a_proved_export_certificate_auth_still_needs_an_explicit_input(
     message, record = _ground(mt, {"proof_host": "dc01.lab.local"})
 
     assert message.tool_calls == [] and "could not be planned yet" in str(message.content)
-    assert record.status is not None
+    # Unplannable-capability loop-back: the first refusal holds the step open for a re-pick — the observation on the
+    # record, the re-pick marker on the message — rather than ending the step at once.
+    assert record.status is None and record.pending_refusal
+    assert message.additional_kwargs.get("_capability_loop_back")
 
 
 # --- issued identity: a step's task and command come from Mythic's issuance record ------------------------

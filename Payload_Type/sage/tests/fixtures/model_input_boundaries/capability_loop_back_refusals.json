@@ -1,0 +1,88 @@
+{
+  "provenance": {
+    "kind": "recorded refusal shapes (capability, action field names, missing set) with synthetic current state",
+    "description": "The execute_capability proposals that Sage removed in an ordinary supervised worker step because their plan could not be built (planner `missing`) or the pre-task check found an input nothing supplies. Each row records the capability, the action's field names, the recorded missing set and, for each missing name, the supplier class the code-owned observation must name. No prose, SIDs, GUIDs, keys, passwords, transaction ids or command arguments are recorded: input field NAMES only. Identities are consistently renamed to the shared lab scheme: the child domain to child.lab.local, its parent to lab.local, a third/foreign realm to foreign.test, a domain controller to dc01.lab.local, the foothold user to analyst, callbacks to 13 and 14. Candidates, callbacks, ledger state and plan.missing reconstructions in the tests are synthetic, so this is not a replay of any run; it pins the refusal shapes the change must loop back.",
+    "sources": {
+      "plan_missing": "Archived Phoenix DBs in Sage .sage_history/runtime-db-archive. reset-20261109-2210 (spans 206, 316, 957), reset-20261110-0737 (span 410), reset-20261113-1547 (spans 205, 227), reset-20261114-0915 (span 646), reset-20261119-0855 (span 1754). These are the distinct plan-missing refusals; the same capability recurred across archives (gpo-controlled-system-exec in 3 archives, dcsync-krbtgt in 2).",
+      "precard_unbuildable": "reset-20261129-0925/-1123/-1414/-1456/-1528/-2004 (spans 501/500/574/542/568/501), forge-golden-ticket refused by the pre-task check with kerberos_service_host and kerberos_service_resource unsupplied. Same shape as the three rows of precard_capability_refusals.json; reproduced live through the built graph in tests (child.lab.local krbtgt proved by dcsync, parent DC absent from BloodHound)."
+    },
+    "count_note": "The 2026-12-01 plan counts 7 plan-missing refusals; this fixture records 8 distinct plan-missing shapes (the forge inter-realm case at reset-20261109-2210 span 957 is distinct from the parent-domain pre-card forge). The plan's figure and this one differ by that one shape.",
+    "overnaming": "In reset-20261119-0855 span 1754 the candidate bound account, domain and callback_id; only account key material was genuinely missing. The recorded note quoted the planner's STATIC reason, which lists every input the capability takes ('needs account, domain, callback id, and account key material'). `rendered_reason_terms` records those over-named terms; `missing` records the reconstructed plan.missing subset the observation must name. The same static-reason over-naming applies to the inter-realm forge.",
+    "supplier_classes": "proposal = restate it in the proposal; earlier_step = a named earlier proved step's effect (graph collection of a domain, a proved dcsync key, a read/export); operator_state = Sage's engagement state or the operator (the per-capability allowlist, the live foothold). The krbtgt `key` owner (_krbtgt_missing_proof_reason) and the service-proof names (proof_host/proof_resource or collect graph) keep precedence; the supplier table fills the remaining names."
+  },
+  "rows": [
+    {
+      "id": "precard-forge-parent",
+      "class": "precard_unbuildable",
+      "capability": "forge-golden-ticket",
+      "action_fields": ["name", "target", "intent", "effects"],
+      "intent_fields": ["domain", "target_domain", "requires_extra_sids"],
+      "domains": {"domain": "child.lab.local", "target_domain": "lab.local"},
+      "missing": ["kerberos_service_host", "kerberos_service_resource"],
+      "suppliers": {"kerberos_service_host": "earlier_step", "kerberos_service_resource": "earlier_step"},
+      "rendered_reason_terms": ["kerberos_service_host", "kerberos_service_resource"],
+      "expected": {"cards": 0, "tasks": 0, "note_names": "kerberos_service_host",
+                   "step_status": "precondition_unsatisfiable"}
+    },
+    {
+      "id": "plan-gpo-missing-domain",
+      "class": "plan_missing",
+      "capability": "gpo-controlled-system-exec",
+      "action_fields": ["name", "callback_id"],
+      "missing": ["domain"],
+      "suppliers": {"domain": "operator_state"},
+      "rendered_reason_terms": ["domain"],
+      "expected": {"cards": 0, "tasks": 0, "note_names": "domain",
+                   "step_status": "precondition_unsatisfiable"}
+    },
+    {
+      "id": "plan-gpo-missing-gpo",
+      "class": "plan_missing",
+      "capability": "gpo-controlled-system-exec",
+      "action_fields": ["name", "callback_id"],
+      "domains": {"gpo_domain": "lab.local"},
+      "missing": ["gpo"],
+      "suppliers": {"gpo": "earlier_step"},
+      "rendered_reason_terms": ["gpo"],
+      "expected": {"cards": 0, "tasks": 0, "note_names": "gpo",
+                   "step_status": "precondition_unsatisfiable"}
+    },
+    {
+      "id": "plan-dcsync-missing-domain",
+      "class": "plan_missing",
+      "capability": "dcsync-krbtgt",
+      "action_fields": ["name", "callback_id", "account"],
+      "missing": ["domain"],
+      "suppliers": {"domain": "operator_state"},
+      "rendered_reason_terms": ["domain"],
+      "expected": {"cards": 0, "tasks": 0, "note_names": "domain",
+                   "step_status": "precondition_unsatisfiable"}
+    },
+    {
+      "id": "plan-forge-inter-realm",
+      "class": "plan_missing",
+      "capability": "forge-golden-ticket",
+      "action_fields": ["name", "target", "intent", "effects"],
+      "intent_fields": ["domain", "source_domain"],
+      "domains": {"domain": "foreign.test", "source_domain": "lab.local"},
+      "missing": ["source_domain", "domain_sid", "extra_sids", "key"],
+      "suppliers": {"source_domain": "operator_state", "domain_sid": "earlier_step",
+                    "extra_sids": "earlier_step", "key": "earlier_step"},
+      "rendered_reason_terms": ["source_domain", "domain_sid", "key", "extra_sids"],
+      "expected": {"cards": 0, "tasks": 0, "note_names": "domain_sid",
+                   "step_status": "precondition_unsatisfiable"}
+    },
+    {
+      "id": "plan-ensure-kerberos-context-key",
+      "class": "plan_missing",
+      "capability": "ensure-account-kerberos-context",
+      "action_fields": ["name", "account", "domain", "callback_id"],
+      "domains": {"domain": "foreign.test"},
+      "missing": ["key"],
+      "suppliers": {"key": "earlier_step"},
+      "rendered_reason_terms": ["account", "domain", "callback_id", "key"],
+      "expected": {"cards": 0, "tasks": 0, "note_names": "key",
+                   "step_status": "precondition_unsatisfiable"}
+    }
+  ]
+}

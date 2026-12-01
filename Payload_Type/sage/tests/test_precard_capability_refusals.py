@@ -317,7 +317,10 @@ def test_each_moved_check_refuses_before_the_card_with_the_executors_reason(bran
 
     assert message.tool_calls == [], message.content
     assert reason in str(message.content) and str(message.content).startswith("[step-boundary] `"), message.content
-    assert record.status == sb.StepStatus.PRECONDITION_UNSATISFIABLE
+    # Unplannable-capability loop-back: the first refusal holds the step open for a re-pick — the observation on the
+    # record, the re-pick marker on the message — rather than ending the step at once.
+    assert record.status is None and record.pending_refusal, record.pending_refusal
+    assert message.additional_kwargs.get("_capability_loop_back")
     # The executor still holds the same check after approval and issues nothing.
     from tests.test_engagement_wiring import _split_issue
 

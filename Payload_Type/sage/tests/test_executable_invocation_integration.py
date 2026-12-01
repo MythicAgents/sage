@@ -228,7 +228,10 @@ def test_invalid_certify_verb_feedback_reaches_model_without_approval(tmp_path, 
     client, _, _, _, _ = _fixture(tmp_path, monkeypatch)
     client._issue_mythic_task = AsyncMock()
     model = SimpleNamespace(mode="supervised", _native_chat_explicit_hitl=True,
-                            mythic_client=client)
+                            mythic_client=client,
+                            # No request contract here, so the shared repair-retry gate yields no request id (as the
+                            # former inline None-contract path did); the feedback still reaches the model.
+                            _supervised_repair_retry_request_id=lambda: "")
     middleware = _TurnAuthorityToolMiddleware(model, agent_name="Mythic_Operator")
     monkeypatch.setattr(middleware, "_after_model_update", lambda state: None)
     message = AIMessage(content="", tool_calls=[{
