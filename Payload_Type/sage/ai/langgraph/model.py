@@ -3821,11 +3821,11 @@ class _ExplicitCollectionRouteMiddleware(AgentMiddleware):
 
     async def awrap_model_call(self, request, handler):
         offered = {_offered_tool_name(tool) for tool in getattr(request, "tools", None) or []}
-        message = self._model._explicit_collection_route_message(
-            offered, _agent_state_messages(getattr(request, "state", None)))
+        messages = _agent_state_messages(getattr(request, "state", None))
+        message = self._model._explicit_collection_route_message(offered, messages)
         if message is None:
             response = await handler(request)
-            message = self._model._turn_end_route_message(offered, response)
+            message = self._model._turn_end_route_message(offered, response, messages)
             if message is None:
                 return response
         await self._announce(message)
@@ -3878,6 +3878,24 @@ def _turn_ending(message: Any) -> tuple[str, str, str] | None:
     if len(calls) != 1 or calls[0].get("name") != "respond_to_user" or outcome not in {"", _TURN_OUTCOME_CHECKPOINT}:
         return None
     return "respond_to_user", outcome, str(args.get("final_response") or "")
+
+
+# Marks the ToolMessage of a delegation the handoff refused before any worker ran (`_brief_rejection_command`,
+# `_answered_step_repeat_command`). Not sent to the provider; model output cannot set it.
+_HANDOFF_NOT_DISPATCHED = "_handoff_not_dispatched"
+
+
+def _refused_since_latest_step(messages: Iterable[Any], request_id: str) -> bool:
+    """Whether the handoff refused a delegation after this request's latest step outcome, or after the operator's input
+    when no step ran yet. A refusal leaves no step outcome of its own, so it is read from the Supervisor's channel."""
+    for message in reversed(list(messages or [])):
+        kwargs = getattr(message, "additional_kwargs", {}) or {}
+        if isinstance(message, ToolMessage) and kwargs.get(_HANDOFF_NOT_DISPATCHED):
+            return True
+        if (isinstance(kwargs.get("_step_outcome"), Mapping) and str(kwargs.get("_request_id") or "") == request_id
+                or isinstance(message, HumanMessage) and kwargs.get("_operator_input") is True):
+            return False
+    return False
 
 
 def _response_message(response: Any) -> AIMessage | None:
@@ -8603,12 +8621,13 @@ class Model:
                     f"callback {brief.callback_display_id} before the Supervisor routes")
         return _route_message(handoff, args, plan["route_handoff"], "handoff")
 
-    def _turn_end_route_message(self, offered: set[str], response: Any) -> AIMessage | None:
+    def _turn_end_route_message(self, offered: set[str], response: Any, messages: Iterable[Any] = ()) -> AIMessage | None:
         """Sage's `transfer_to_Mythic_Operator` call carrying the objective route's step in place of a Supervisor
         response that would end an ordinary supervised request to ask first (`_turn_ending`); None keeps the response.
 
         Only a request whose own opening input armed the route (`_arm_foreign_route`) with no operator steer since.
-        The request's latest step must have completed (`step_bounds.step_completed`), or none ran yet; the route must
+        The request's latest step must have completed (`step_bounds.step_completed`), or none ran yet, and the handoff
+        refused no delegation since (`_refused_since_latest_step`, read from the Supervisor's `messages`); the route must
         yield a step (`_foreign_route_choice`) whose action did not already complete in this request
         (`_completed_action_record`). The call then runs through the handoff, the bound proposal and the card like any
         Supervisor delegation. The replaced response is kept in the request's `turn_end` event, never streamed."""
@@ -8620,7 +8639,8 @@ class Model:
             return None
         ending = _turn_ending(_response_message(response))
         outcomes = [outcome for rid, outcome in getattr(self, "_request_step_outcomes", []) or [] if rid == request_id]
-        if ending is None or (outcomes and not _step_bounds.step_completed(outcomes[-1])):
+        if (ending is None or (outcomes and not _step_bounds.step_completed(outcomes[-1]))
+                or _refused_since_latest_step(messages, request_id)):
             return None
         choice = self._foreign_route_choice(plan, None)
         if choice is None or choice[0] != "replace":
@@ -20745,6 +20765,7 @@ def _answered_step_repeat_command(
                      f"\n\n{answer}"),
             name=tool_name,
             tool_call_id=runtime.tool_call_id,
+            additional_kwargs={_HANDOFF_NOT_DISPATCHED: True},
         )]})
     max_seq = max(
         (_get_seq(message) for key in channels for message in runtime.state.get(key, [])),
@@ -20814,6 +20835,7 @@ def _brief_rejection_command(
         name=tool_name,
         tool_call_id=runtime.tool_call_id,
         status="error",
+        additional_kwargs={_HANDOFF_NOT_DISPATCHED: True},
     )
     if not stop:
         return Command(update={"messages": [tool_message]})

@@ -240,6 +240,46 @@ def test_an_action_that_already_completed_is_not_carded_again(monkeypatch, tmp_p
     assert len(_turn_ends(run)) == 1 and run.closings, (run.routes, run.outcomes)
 
 
+# Synthetic sequences, labelled: a delegation the handoff refuses leaves no step outcome, so the ending after it must
+# not read as the request's opening (the cold review's reproduction: a brief naming a callback that does not exist).
+READ = {"handoff_title": "Review the trust", "allowed_capabilities": ["control_plane"],
+        "expected_result": "The trust is described."}
+UNKNOWN_CALLBACK = {"handoff_title": "Check the callback", "allowed_capabilities": ["control_plane"],
+                    "callback_display_id": "99", "targets": [GOAL], "expected_result": "The callback is described."}
+ASK = {"final_response": "Callback 99 was refused. Which callback should I use?", "outcome": "checkpoint"}
+
+
+def test_a_checkpoint_after_a_refused_brief_stands(monkeypatch, tmp_path):
+    refused = _call("transfer_to_Mythic_Operator", UNKNOWN_CALLBACK, 1)
+
+    _mt, run = _g7(monkeypatch, tmp_path, [refused, _call("respond_to_user", ASK, 2)])
+
+    assert [phase for phase, _content in run.briefs] == ["rejected"] and run.outcomes == [], (run.briefs, run.outcomes)
+    _stands(run)
+
+
+def test_an_ending_after_a_refused_repeat_stands(monkeypatch, tmp_path):
+    # The read step answers with no effect; sent again unchanged, the handoff refuses it with the earlier answer.
+    first, again = (_call("transfer_to_Mythic_Operator", READ, index) for index in (1, 2))
+
+    _mt, run = _g7(monkeypatch, tmp_path, [first, AIMessage(content="The trust is bidirectional."), again,
+                                           _ending("run8-span-743", 3)])
+
+    assert [outcome["status"] for outcome in run.outcomes] == ["ended"], run.outcomes
+    _stands(run)
+
+
+def test_a_completed_step_after_a_refusal_lets_the_ending_card_the_routes_step(monkeypatch, tmp_path):
+    refused, read = _call("transfer_to_Mythic_Operator", UNKNOWN_CALLBACK, 1), _call("transfer_to_Mythic_Operator",
+                                                                                     READ, 2)
+
+    _mt, run = _g7(monkeypatch, tmp_path, [refused, read, AIMessage(content="The trust is bidirectional."),
+                                           _ending("run8-span-743", 3)])
+
+    assert [phase for phase, _content in run.briefs] == ["rejected", "accepted", "accepted"], run.briefs
+    assert [_carded(card) for card in run.cards] == [COLLECT] and len(_turn_ends(run)) == 1, run.routes
+
+
 def test_after_a_respond_steer_the_ending_stands(monkeypatch, tmp_path):
     _mt, run = _g7(monkeypatch, tmp_path, [_ending("run8-span-743"), _ending("run7-span-917", 2)],
                    [_say(G7), _decide("respond", "Explain the trust first.")])
