@@ -29,8 +29,10 @@ from types import SimpleNamespace
 import pytest
 from langchain_core.messages import AIMessage
 
+import importlib.util
+
 from ai.langgraph import step_bounds as sb
-from tests.test_precard_capability_refusals import CHILD, FORGE, PARENT, _child_forge_client, _replay
+from tests.test_precard_capability_refusals import CHILD, FORGE, PARENT, _child_forge_client, _records, _replay
 from tests.test_step_bounds import _GroundRecord, _ground_middleware
 from tests.test_supervised_catalog_step_binding import _run
 
@@ -188,3 +190,47 @@ def test_the_observation_names_each_missing_input_with_a_supplier(monkeypatch, t
             continue   # key/SID suppliers are named by their own owners with their own words
         assert SUPPLIER_CLAUSE[supplier_class] in observation.lower(), (name, supplier_class, observation)
     assert "could not be planned" in observation.lower() or "nothing was issued" in observation.lower(), observation
+
+
+# --- the frozen live check's pass rule, read over this replay's own emissions and spans -------------------------------
+#
+# The rows stand in for Mythic's stored chat rows (content as the emission's message), the spans for the model inputs as
+# Phoenix records them. Both are shapes Sage produced here, not a live run's records; this checks the rule, not a run.
+
+def _loop_back_check():
+    path = (Path(__file__).resolve().parents[3]
+            / "skills/sage-focused-capability-tests/scripts/check_capability_loop_back.py")
+    spec = importlib.util.spec_from_file_location("check_capability_loop_back", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_live_checks_rule_passes_the_loop_back_replay_and_fails_each_violation(monkeypatch, tmp_path):
+    check = _loop_back_check()
+    mt, split = _child_forge_client(monkeypatch, tmp_path)
+    run = asyncio.run(_run(mt, split, [_replay("battery-522"),
+                                       AIMessage(content="Collecting the parent domain's graph next.")]))
+    requests, spans = _records(run)
+
+    passed = check.evaluate(requests, [], spans)
+    assert passed["verdict"] == "pass", passed
+    assert passed["criteria"] == {"C1": True, "P1": True, "P2": True, "P3": True, "P4": True}, passed
+    [refusal] = [r for r in passed["refusals"] if r["source"] == "chat"] or passed["refusals"][:1]
+    assert refusal["capability"] == FORGE and "kerberos_service_host" in refusal["missing"], refusal
+
+    # P1 violation: the old whole-request one-liner terminal is present (no loop-back).
+    broken = [dict(requests[0], rows=requests[0]["rows"] + [{
+        "id": 999, "message": "⛔ Blocked — the capability request could not be planned.", "metadata": {},
+        "deleted": False, "created_at": "2026-11-28T12:01:00+00:00", "updated_at": "2026-11-28T12:01:00+00:00"}])]
+    assert check.evaluate(broken, [], spans)["criteria"]["P1"] is False
+
+    # P4 violation: a task with no accepted approval card anywhere in the window.
+    assert check.evaluate(requests, [{"display_id": 7, "command_name": "shell"}], spans)["criteria"]["P4"] is False
+
+    # not_run: no refusal surfaced at all (strip the observation from rows and outcome spans).
+    bare_rows = [dict(req, rows=[r for r in req["rows"] if "offered for approval" not in str(r.get("message") or "")
+                                 and "could not be planned" not in str(r.get("message") or "")]) for req in requests]
+    bare_spans = [dict(s, texts=[t for t in s.get("texts") or [] if "[step outcome]" not in t]) if s["kind"] == "LLM"
+                  else s for s in spans]
+    assert check.evaluate(bare_rows, [], bare_spans)["verdict"] == "not_run"
