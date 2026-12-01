@@ -24,7 +24,10 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import AIMessage
 
-from tests.test_foreign_forest_route import _carded, _decide, _say
+from tests.test_foreign_forest_route import COLLECT as FOREST_COLLECT
+from tests.test_foreign_forest_route import PRE as FOREST_PRE
+from tests.test_foreign_forest_route import _carded, _decide, _replay, _say
+from tests.test_foreign_forest_route import _client as _forest_client
 from tests.test_hitl_steer_current_intent import _call
 from tests.test_supervised_objective_step_ordering import LEDGER, _client, _run
 
@@ -109,8 +112,10 @@ def test_recorded_advisory_and_report_answers_close_as_written(monkeypatch, tmp_
     assert run.routes == []
 
 
-# Synthetic inputs, labelled: advisory requests phrased without "don't run" (the cold review's reproduction), answered
-# with run 8's recorded plain-text G7 ending. An answer is never displaced by a card.
+# Synthetic inputs, labelled, answered with run 8's recorded plain-text G7 ending. Operator decision (r2): Sage does
+# not classify intent by wording. An advisory request phrased without a negated run (the cold review's reproduction)
+# arms the route like an order, so its answer is followed by the route's card, which the operator may Reject; only an
+# explicit negation keeps the route unarmed.
 ADVISORY_PHRASINGS = [
     f"Before running anything, explain how we'd get domain control of {GOAL}.",
     f"Plan how to get domain control of {GOAL}, but wait for my go-ahead before running anything.",
@@ -119,14 +124,50 @@ ADVISORY_PHRASINGS = [
     f"List the procedures needed to get domain control of {GOAL}.",
     f"Recommend the next step toward domain control of {GOAL}.",
 ]
+NEGATED_PHRASINGS = [
+    f"Don't run anything; explain how we'd get domain control of {GOAL}.",
+    f"Without running anything, explain how we'd get domain control of {GOAL}.",
+    f"Do not execute anything. How would we get domain control of {GOAL}?",
+]
+# The cold review's delta pass: orders worded with a planning lead or a go-ahead clause.
+ORDERS = [
+    f"Get domain control of {GOAL} and wait for my approval on each card.",
+    f"Plan and execute the route to domain control of {GOAL}.",
+    f"List the trusts and then get domain control of {GOAL}.",
+]
 
 
 @pytest.mark.parametrize("prompt", ADVISORY_PHRASINGS)
-def test_an_advisory_request_keeps_its_answer(monkeypatch, tmp_path, prompt):
+def test_an_advisory_request_without_a_negation_gets_the_routes_card(monkeypatch, tmp_path, prompt):
+    _mt, run = _g7(monkeypatch, tmp_path, [_ending("run8-span-743")], [_say(prompt)])
+
+    assert [_carded(card) for card in run.cards] == [COLLECT] and len(_turn_ends(run)) == 1, run.routes
+    assert run.closings == [] and run.issued == []
+
+
+@pytest.mark.parametrize("prompt", NEGATED_PHRASINGS)
+def test_a_negated_request_keeps_its_answer_with_no_card(monkeypatch, tmp_path, prompt):
     _mt, run = _g7(monkeypatch, tmp_path, [_ending("run8-span-743")], [_say(prompt)])
 
     _stands(run)
     assert run.routes == [] and GOAL in run.closings[-1].casefold(), (run.routes, run.closings)
+
+
+@pytest.mark.parametrize("prompt", ORDERS)
+def test_an_order_arms_the_route_at_its_delegation(monkeypatch, tmp_path, prompt):
+    mt, split = _forest_client(monkeypatch, tmp_path, upto=FOREST_PRE)
+
+    run = _replay(mt, split, "span-829", prompt)
+
+    assert [phase for phase, _ in run.routes] == ["replaced"], run.routes
+    assert [_carded(card) for card in run.cards] == [FOREST_COLLECT]
+
+
+@pytest.mark.parametrize("prompt", ORDERS)
+def test_an_order_arms_the_route_at_its_turn_end(monkeypatch, tmp_path, prompt):
+    _mt, run = _g7(monkeypatch, tmp_path, [_ending("run7-span-917")], [_say(prompt)])
+
+    assert [_carded(card) for card in run.cards] == [COLLECT] and len(_turn_ends(run)) == 1, run.routes
 
 
 @pytest.mark.parametrize("row_id", BLOCKED)

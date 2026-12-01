@@ -41,18 +41,6 @@ _EXECUTION_VERBS = ("run", "running", "execute", "executing", "issue", "issuing"
 # A question opening with one of these asks whether something holds ("Do we have access to ...?"); "can you ...?"
 # and "would you ...?" stay requests.
 _YES_NO_RE = re.compile(r"^\s*(?:do|does|did|is|are|am|was|were|has|have|had)\b[^?]*\?\s*$", re.IGNORECASE)
-# A request that asks for a plan, a list or a recommendation rather than ordering the work ("List the procedures
-# needed to ...", "Recommend the next step toward ...").
-_PLANNING_LEAD_RE = re.compile(
-    r"^\s*(?:(?:(?:can|could|would|will)\s+you(?:\s+please)?|please)\s+)?"
-    r"(?:list|outline|plan|recommend|suggest|walk\s+me\s+through|work\s+out|"
-    r"give\s+me\s+(?:a|an|the)\s+(?:plan|list|outline|rundown|steps|options))\b", re.IGNORECASE)
-# The operator holds the work back for a later go-ahead ("wait for my go-ahead", "hold off", "no tasks yet", "before
-# running anything"); "before running it" (an order to name each step first) is not one.
-_DEFERRAL_RE = re.compile(
-    r"\bwait\s+for\s+(?:my|the|your|an?)\s+(?:go[- ]ahead|approval|confirmation|ok(?:ay)?|signal)\b"
-    r"|\bhold\s+off\b|\bnot\s+yet\b|\bno\s+(?:tasks?|actions?|commands?)\s+yet\b"
-    r"|\bbefore\s+(?:running|executing|doing|tasking|touching)\s+anything\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -92,12 +80,11 @@ def names_step(text: Any, tool_names: Iterable[str] = ()) -> bool:
 
 
 def advisory(text: Any) -> bool:
-    """An input that asks without ordering work: a question (`_objective_is_informational`, or a yes/no question), a
-    request for a plan, list or recommendation, a negated run, or work held back for a later go-ahead."""
+    """An input that asks without ordering work: a question (`_objective_is_informational`, or a yes/no question) or
+    a negated run."""
     lowered = str(text or "").casefold()
     _ordered, negated = objective_contract._action_polarity(lowered, _EXECUTION_VERBS)
-    return (objective_contract._objective_is_informational(lowered) or bool(_YES_NO_RE.match(lowered)) or negated
-            or bool(_PLANNING_LEAD_RE.match(lowered)) or bool(_DEFERRAL_RE.search(lowered)))
+    return objective_contract._objective_is_informational(lowered) or bool(_YES_NO_RE.match(lowered)) or negated
 
 
 def objective(text: Any, known_domains: Iterable[str], tool_names: Iterable[str] = (),
