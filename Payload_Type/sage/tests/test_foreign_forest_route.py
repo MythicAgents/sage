@@ -154,6 +154,7 @@ async def _converse(mt, split, script, turns, *, mode="supervised", autonomous_s
             briefs=[(event.phase, event.content) for ledger in ledgers for event in ledger.actual_events(kind="brief")],
             closings=[str(emission.get("message") or emission.get("content") or "") for emission in chat.emissions
                       if emission.get("complete_request")],
+            emissions=list(chat.emissions),
             worker_calls=sum(any("<step_scope>" in str(m.content) for m in messages) for messages in fake.inputs))
     finally:
         await drop_channel_session(build_chat_request("", channel_id=1, operation_id=1))

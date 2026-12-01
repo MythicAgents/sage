@@ -3797,7 +3797,8 @@ class _ExplicitCollectionRouteMiddleware(AgentMiddleware):
     apply to them exactly as to a model's. Every other model call passes through untouched.
 
     After the model answers, a response that would end an objective request to ask first becomes Sage's call carrying
-    the objective route's step (`Model._turn_end_route_message`), so the step's approval card appears instead.
+    the objective route's step (`Model._turn_end_route_message`): its answer is shown first
+    (`Model._show_turn_end_answer`), then the step's approval card appears.
     """
 
     def __init__(self, model: "Model"):
@@ -3825,9 +3826,11 @@ class _ExplicitCollectionRouteMiddleware(AgentMiddleware):
         message = self._model._explicit_collection_route_message(offered, messages)
         if message is None:
             response = await handler(request)
-            message = self._model._turn_end_route_message(offered, response, messages)
-            if message is None:
+            converted = self._model._turn_end_route_message(offered, response, messages)
+            if converted is None:
                 return response
+            message, answer = converted
+            await self._model._show_turn_end_answer(answer)
         await self._announce(message)
         return message
 
@@ -8621,16 +8624,19 @@ class Model:
                     f"callback {brief.callback_display_id} before the Supervisor routes")
         return _route_message(handoff, args, plan["route_handoff"], "handoff")
 
-    def _turn_end_route_message(self, offered: set[str], response: Any, messages: Iterable[Any] = ()) -> AIMessage | None:
+    def _turn_end_route_message(
+        self, offered: set[str], response: Any, messages: Iterable[Any] = (),
+    ) -> tuple[AIMessage, str] | None:
         """Sage's `transfer_to_Mythic_Operator` call carrying the objective route's step in place of a Supervisor
-        response that would end an ordinary supervised request to ask first (`_turn_ending`); None keeps the response.
+        response that would end an ordinary supervised request to ask first (`_turn_ending`), with that response's
+        text to show before the card (`_show_turn_end_answer`); None keeps the response.
 
         Only a request whose own opening input armed the route (`_arm_foreign_route`) with no operator steer since.
         The request's latest step must have completed (`step_bounds.step_completed`), or none ran yet, and the handoff
         refused no delegation since (`_refused_since_latest_step`, read from the Supervisor's `messages`); the route must
         yield a step (`_foreign_route_choice`) whose action did not already complete in this request
         (`_completed_action_record`). The call then runs through the handoff, the bound proposal and the card like any
-        Supervisor delegation. The replaced response is kept in the request's `turn_end` event, never streamed."""
+        Supervisor delegation. The replaced response is also kept in the request's `turn_end` event."""
         plan = getattr(self, "_foreign_route", None)
         request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
         if (not isinstance(plan, dict) or not plan.get("opening") or plan["request_id"] != request_id
@@ -8660,7 +8666,7 @@ class Model:
         logger.info(f"🧭 [foreign-route] the Supervisor's {kind} ending replaced by {what}")
         number = len(self._ensure_request_event_ledger(request_id).actual_events(kind="foreign_route"))
         return _route_message(handoff, args, _route_call_id(request_id, f"turn_end_{number}"), "turn_end",
-                              source="foreign_route")
+                              source="foreign_route"), text
 
     def _explicit_collection_route_eligible(self) -> bool:
         """An ordinary supervised native-chat request with Autonomous Solve off, still current and not stopping."""
@@ -11811,6 +11817,22 @@ class Model:
         if getattr(getattr(contract, "lane", None), "value", "") != "supervised_workflow" or kind != "actions_complete":
             return ""
         return str(getattr(contract, "request_id", "") or "")
+
+    async def _show_turn_end_answer(self, answer: str) -> None:
+        """Show the Supervisor answer a turn-end conversion replaced (`_turn_end_route_message`) in the request's main
+        window, unchanged and before the route's card, as a direct answer is shown. No banner, turn outcome or step
+        verdict lines: those stay with the request's closing. An empty answer (`reuse_latest_worker_answer`: the worker's
+        answer is in its panel) formats to nothing. Nothing either for one carrying Sage's reserved step-report forms
+        before any step ran (the direct answer's guard in `_lead_with_step_verdicts`); the `turn_end` event keeps it."""
+        reply = AIMessage(content=str(answer or ""), name="Supervisor")
+        request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
+        ran = any(rid == request_id for rid, _outcome in getattr(self, "_request_step_outcomes", []) or [])
+        if not ran and _closing_impersonates_step_report(reply):
+            logger.warning("turn-end answer not shown: it carries a reserved step-report form before any step ran")
+            return
+        formatted = self._format_message_for_streaming(reply, agent_name="Supervisor")
+        if formatted:
+            await self._stream_message_to_mythic(formatted)
 
     async def _lead_with_step_verdicts(self, message: AIMessage) -> AIMessage:
         """A model-written closing as streamed: Sage's verification lines for this request's steps first
