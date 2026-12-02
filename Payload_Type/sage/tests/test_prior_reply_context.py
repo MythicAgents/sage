@@ -359,7 +359,7 @@ def test_an_over_cap_reply_keeps_its_tail_with_a_truncation_marker():
 def test_supervised_autonomous_solve_chat_is_controller_owned_and_its_graph_fallback_is_the_supervised_lane(
         monkeypatch):
     """Supervised with Autonomous Solve stays in the supervised lane. In native chat the controller owns the turn, so
-    no worker model call exists; where the graph runs instead (rollback or a non-chat command), workers take the
+    no worker model call exists; where the graph runs instead (a caller other than native chat), workers take the
     supervised branch above."""
     monkeypatch.delenv("SAGE_AUTONOMOUS_CONTROLLER", raising=False)
     monkeypatch.delenv("SAGE_CONTROLLER_HITL", raising=False)
@@ -370,5 +370,5 @@ def test_supervised_autonomous_solve_chat_is_controller_owned_and_its_graph_fall
     model._turn_authority = authority_from_request_contract(model._request_contract)
     assert model._request_contract.lane is RequestLane.SUPERVISED_WORKFLOW
     assert model._should_use_controller(is_interactive=True) is True
-    monkeypatch.setenv("SAGE_CONTROLLER_HITL", "0")
+    model.command_name = ""
     assert model._should_use_controller(is_interactive=True) is False

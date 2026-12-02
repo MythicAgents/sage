@@ -1,0 +1,89 @@
+{
+  "provenance": {
+    "kind": "recorded model-output values with synthetic prose",
+    "description": "Worker handback_to_supervisor tool calls from retained Phoenix LLM spans (model output messages only, not prompt echoes). Only the outcome and next_owner arguments are copied; reason and summary are replaced with neutral text because recorded summaries can carry range values.",
+    "preserved": "The exact outcome and next_owner strings, including an omitted next_owner argument.",
+    "searched": "Every phoenix*.db under .sage_history/runtime-db-archive, the container's InstalledServices/sage/.phoenix and the repo's Payload_Type/sage/.phoenix, on 2026-12-01. No recorded handback names Autonomous_Executor as next_owner.",
+    "routes": "next_owner: the handback's owner; source_worker: back to the worker that handed back; end: the request ends with the typed outcome; requested: the handback is refused and the Supervisor's own delegation stands."
+  },
+  "cases": [
+    {
+      "id": "recorded_handoff_bloodhound",
+      "provenance": "Recorded x37; first: runtime-db-archive/reset-20261109-2210/installed/.phoenix/phoenix.db span 00257db7aa6d3a7c.",
+      "outcome": "handoff",
+      "next_owner": "BloodHound",
+      "expected": {
+        "admitted": true,
+        "route": "next_owner"
+      }
+    },
+    {
+      "id": "recorded_progress_no_owner",
+      "provenance": "Recorded x6 with next_owner omitted; first: runtime-db-archive/reset-20261110-0737/installed/.phoenix/phoenix.db span 5286692ac936401a.",
+      "outcome": "progress",
+      "expected": {
+        "admitted": true,
+        "route": "source_worker"
+      }
+    },
+    {
+      "id": "recorded_blocked_no_owner",
+      "provenance": "Recorded x3 with next_owner omitted; first: runtime-db-archive/reset-20261114-0915/installed/.phoenix/phoenix.db span d3dd3d878c0e2f2b.",
+      "outcome": "blocked",
+      "expected": {
+        "admitted": true,
+        "route": "end"
+      }
+    },
+    {
+      "id": "recorded_progress_with_owner",
+      "provenance": "Recorded x4; first: container .phoenix/phoenix_20261104-1127.db span 53c65351455a0cee. An owner with a non-handoff outcome is malformed.",
+      "outcome": "progress",
+      "next_owner": "BloodHound",
+      "expected": {
+        "admitted": false,
+        "route": "requested"
+      }
+    },
+    {
+      "id": "recorded_blocked_with_owner",
+      "provenance": "Recorded x2; first: container .phoenix/phoenix_20261105-1745.db span 71db5907dac54e7c.",
+      "outcome": "blocked",
+      "next_owner": "BloodHound",
+      "expected": {
+        "admitted": false,
+        "route": "requested"
+      }
+    },
+    {
+      "id": "recorded_progress_payload_owner",
+      "provenance": "Recorded x2; first: container .phoenix/phoenix_20261106-0943.db span a5c2439fa4043654.",
+      "outcome": "progress",
+      "next_owner": "Mythic_Payload",
+      "expected": {
+        "admitted": false,
+        "route": "requested"
+      }
+    },
+    {
+      "id": "synthetic_retired_executor_owner",
+      "provenance": "Synthetic near-match: the retired legacy executor is a recorded owner label, not a graph node. No recording names it.",
+      "outcome": "handoff",
+      "next_owner": "Autonomous_Executor",
+      "expected": {
+        "admitted": false,
+        "route": "requested"
+      }
+    },
+    {
+      "id": "synthetic_lowercase_owner",
+      "provenance": "Synthetic near-match: case variant of the recorded BloodHound owner.",
+      "outcome": "handoff",
+      "next_owner": "bloodhound",
+      "expected": {
+        "admitted": false,
+        "route": "requested"
+      }
+    }
+  ]
+}

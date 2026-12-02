@@ -172,15 +172,6 @@ def test_content_block_encoding_cannot_change_typed_lane():
     _with_default_flags(_case)
 
 
-def test_rollback_flag_disables_controller_regardless_of_objective():
-    def _case():
-        m = _auto_model()
-        os.environ["SAGE_AUTONOMOUS_CONTROLLER"] = "0"
-        assert m._should_use_controller(
-            is_interactive=False, prompt="compromise the corp domain") is False
-    _with_default_flags(_case)
-
-
 def test_padded_and_leading_negation_cannot_change_typed_lane():
     def _case():
         m = _auto_model()

@@ -46,7 +46,7 @@ STEP_ONE = {**SCOPE, "handoff_title": "Read task history", "handoff_instruction"
 STEP_TWO = {**SCOPE, "handoff_title": "Run whoami", "handoff_instruction": f"{CURRENT}-assignment: run whoami.",
             "allowed_tools": ["issue_task_and_waitfor_task_output"], "expected_result": "The callback user."}
 TRANSFER = "transfer_to_Mythic_Operator"
-SOURCE_TEST = "test_a_later_delegation_serializes_no_earlier_worker_transcript[accept-False]"
+SOURCE_TEST = "test_a_later_delegation_serializes_no_earlier_worker_transcript[accept]"
 ENVELOPE = re.compile(r"^\s*<([a-z_]+)>.*</\1>\s*$", re.DOTALL)  # one Sage-authored block wrapped in its own tag
 # Sensitivity only: a separate test process replaces the filter through this variable (see the last test).
 FILTER_VARIANT = "SAGE_TEST_DELEGATION_FILTER"
@@ -54,20 +54,18 @@ VARIANTS = {"identity": lambda messages: list(messages),
             "drop_current": lambda messages: [m for m in messages if isinstance(m, SystemMessage)]}
 
 
-def _operator_script(autonomous_solve: bool) -> list:
-    def handback(text):  # Autonomous Solve's Operator ends a step only through an explicit handback
-        return (("handback_to_supervisor", {"reason": "step ended", "summary": text, "outcome": "progress"})
-                if autonomous_solve else (None, {"content": text}))
-    return [("get_task_history_for_callback", READ), handback(OLD_HANDBACK), ("get_task_history_for_callback", READ),
-            ("issue_task_and_waitfor_task_output", WHOAMI), handback(f"{CURRENT} step two done.")]
+def _operator_script() -> list:
+    return [("get_task_history_for_callback", READ), (None, {"content": OLD_HANDBACK}),
+            ("get_task_history_for_callback", READ), ("issue_task_and_waitfor_task_output", WHOAMI),
+            (None, {"content": f"{CURRENT} step two done."})]
 
 
 class _Provider(httpx.AsyncBaseTransport):
     """The provider endpoint: records each serialized request body and answers from the role's script."""
 
-    def __init__(self, autonomous_solve: bool):
+    def __init__(self):
         self.scripts = {"Supervisor": [(TRANSFER, STEP_ONE), (TRANSFER, STEP_TWO)],
-                        "Mythic_Operator": _operator_script(autonomous_solve)}
+                        "Mythic_Operator": _operator_script()}
         self.calls: list[tuple[str, dict]] = []
         self.gaps: list[str] = []
 
@@ -124,9 +122,9 @@ def _sink(reads: list, effects: list) -> MagicMock:
     return sink
 
 
-async def _session(decision: str, autonomous_solve: bool) -> dict:
+async def _session(decision: str) -> dict:
     """One native supervised request through both steps to the second step's card, then the operator's answer."""
-    provider, reads, effects = _Provider(autonomous_solve), [], []
+    provider, reads, effects = _Provider(), [], []
     factory = model_module.init_chat_model
 
     def offline_factory(*args, **kwargs):
@@ -138,7 +136,7 @@ async def _session(decision: str, autonomous_solve: bool) -> dict:
         model = model_module.Model(
             provider="openai", model="gpt-4o-mini", system_prompt="offline isolation",
             config={"configurable": {"api_key": "offline-only", "base_url": "http://127.0.0.1:9/v1"}},
-            task_id=0, agent_task_id="isolation", mode="supervised", autonomous_solve=autonomous_solve,
+            task_id=0, agent_task_id="isolation", mode="supervised", autonomous_solve=False,
             operation_id=1, channel_id=1, apitoken_id=0)
         model.mythic_client = _sink(reads, effects)
         model._payload_names = []
@@ -188,12 +186,9 @@ def _envelope(message: dict) -> tuple[str | None, str]:
     return None, ""
 
 
-def _assert_isolated(run: dict, decision: str, *, earlier_steps: bool = True) -> None:
+def _assert_isolated(run: dict, decision: str) -> None:
     """The second step's provider requests: no earlier-step transcript, and every current-step carrier present.
-
-    `earlier_steps`: Sage records a step outcome when the worker's turn ends in its node; an explicit
-    `handback_to_supervisor` (how an Autonomous Solve worker ends a step) returns straight to the Supervisor and
-    records none, so that lane has no earlier-step facts to carry."""
+    Sage records a step outcome when the worker's turn ends in its node, so the earlier step's facts are carried."""
     assert run["gaps"] == [], run["gaps"]
     first, second, *step_two = run["operator"]
     assert any(OLD in _text(m) for m in second if m["role"] == "tool")  # positive control: the marker is visible
@@ -213,9 +208,7 @@ def _assert_isolated(run: dict, decision: str, *, earlier_steps: bool = True) ->
             f"current assignment missing in the {label}"
         assert "issue_task_and_waitfor_task_output" in envelopes.get("step_scope", ""), \
             f"current scope missing in the {label}"
-        if earlier_steps:
-            assert "Mythic_Operator" in envelopes.get("earlier_steps", ""), \
-                f"earlier step facts missing in the {label}"
+        assert "Mythic_Operator" in envelopes.get("earlier_steps", ""), f"earlier step facts missing in the {label}"
         if index:
             assert any(CURRENT in _text(m) for m in messages if m["role"] == "tool"), \
                 f"current step's own tool result missing in the {label}"
@@ -237,14 +230,11 @@ def _offline(monkeypatch):
         monkeypatch.setattr(model_module, "_current_delegation_invocation", VARIANTS[os.environ[FILTER_VARIANT]])
 
 
-@pytest.mark.parametrize("autonomous_solve", [False, True])
 @pytest.mark.parametrize("decision", ["accept", "reject"])
-def test_a_later_delegation_serializes_no_earlier_worker_transcript(decision, autonomous_solve, monkeypatch):
-    if autonomous_solve:
-        monkeypatch.setenv("SAGE_CONTROLLER_HITL", "0")  # the Supervisor/worker graph, not the controller
-    run = asyncio.run(_session(decision, autonomous_solve))
+def test_a_later_delegation_serializes_no_earlier_worker_transcript(decision):
+    run = asyncio.run(_session(decision))
 
-    _assert_isolated(run, decision, earlier_steps=not autonomous_solve)
+    _assert_isolated(run, decision)
     # One card for the second step's task: nothing before the answer, exactly that task after Accept, none after Reject.
     assert len(run["cards"]) == 1 and run["effects_at_card"] == [] and len(run["reads"]) == 2
     if decision == "accept":

@@ -864,17 +864,6 @@ def test_a_failed_missing_domain_collection_does_not_force_a_second_proposal():
     assert len(run.cards) == 1
 
 
-def test_supervised_with_autonomous_solve_on_the_supervisor_path_proposes_the_missing_domain_for_approval(
-        monkeypatch):
-    # With the controller rolled back, Autonomous Solve requests run the Supervisor graph in the supervised lane.
-    monkeypatch.setenv("SAGE_CONTROLLER_HITL", "0")
-    run = asyncio.run(_graph_request(_supervisor_ttp_lookup_first(), objective=PARTIAL_OBJECTIVE,
-                                     consult=_real_consult(NORTH_ONLY), autonomous_solve=True))
-    (card,) = run.cards
-    assert card["data"]["arguments"] == {"action": SOUTH_COLLECT}
-    assert run.ran == [] and run.at_card.ran == 0
-
-
 def test_supervised_with_autonomous_solve_by_default_stays_controller_owned_and_executes_nothing_unapproved():
     """By default the controller owns a supervised Autonomous Solve objective; the Supervisor hook does not reach it."""
     run = asyncio.run(_graph_request(_supervisor_ttp_lookup_first(), objective=PARTIAL_OBJECTIVE,
@@ -1088,15 +1077,6 @@ TWO_APOLLO = [*APOLLO_5, {"id": 7, "host": "WORKSTATION-7", "agent": "apollo", "
 NORTH_COLLECT = {"capability": "collect-graph", "callback_id": "5", "domain": "north.test"}
 EXACT_SCOPE = {"targets": ["north.test"], "callback_display_id": "5", "allowed_capabilities": ["collect-graph"],
                "allowed_tools": [], "inputs_by_reference": []}
-RAW_RECIPE = {
-    "handoff_title": "Collect BloodHound data - north.test",
-    "handoff_instruction": ("Collect BloodHound/SharpHound data for the domain north.test using callback 5. Download "
-                            "SharpHound if not already staged, run it against north.test, retrieve the ZIP and "
-                            "ingest it."),
-    "allowed_tools": ["issue_task_and_waitfor_task_output", "download_tool", "ingest_collection"],
-    "callback_display_id": 5, "targets": ["north.test", "WORKSTATION-5"],
-    "expected_result": "SharpHound ZIP collected from north.test and ingested into BloodHound.",
-}
 FINALS = [AIMessage(content="Final answer.")] * 4
 
 
@@ -1354,69 +1334,6 @@ def test_conversation_mode_binds_no_collection_and_executes_nothing():
     run = _explicit(script, mode="conversation")
     assert run.ran == [] and run.cards == [] and run.bound_ids == [] and run.routed == []
     assert all(b.get("allowed_capabilities") != ["collect-graph"] for b in run.briefs)
-
-
-# --- supervised Autonomous Solve keeps the first-delegation hook: Sage does not route its opening turn -------------
-
-@pytest.fixture
-def supervisor_autonomy(monkeypatch):
-    monkeypatch.setenv("SAGE_CONTROLLER_HITL", "0")  # reach the Supervisor rather than the controller
-
-
-def test_supervised_autonomous_solve_on_the_supervisor_path_gets_the_same_bound_proposal(supervisor_autonomy):
-    script = [_call("transfer_to_Mythic_Operator", RAW_RECIPE, 1), AIMessage(content="Collected."), *FINALS]
-    run = _explicit(script, autonomous_solve=True)
-    assert run.routed == []
-    _assert_exact_proposal(run, model_calls=1)
-    assert run.titles[0] != RAW_RECIPE["handoff_title"]
-    note = next(text for text in run.supervisor_tools if "collect-graph" in text)
-    assert "requested" in note and "no collected graph" not in note and "by hand" not in note
-
-
-def test_the_supervisors_exact_collection_procedure_passes_the_hook_once_unchanged(supervisor_autonomy):
-    own = {"handoff_title": "collect north", "allowed_capabilities": ["collect-graph"], "callback_display_id": 5,
-           "targets": ["north.test"], "expected_result": "A collected graph of north.test."}
-    script = [_call("transfer_to_Mythic_Operator", own, 1), AIMessage(content="Collected."), *FINALS]
-    run = _explicit(script, "accept", autonomous_solve=True)
-
-    assert run.titles[0] == "collect north"
-    _assert_exact_proposal(run, model_calls=1)
-    assert run.ran == [{"action": NORTH_COLLECT, "inputs": None}]
-    assert [b["allowed_capabilities"] for b in run.briefs].count(["collect-graph"]) == 1
-
-
-@pytest.mark.parametrize("first", [
-    pytest.param(_call("transfer_to_Mythic_Operator", {**RAW_RECIPE, "allowed_tools": [
-        "issue_task_and_waitfor_task_output"]}, 1), id="raw-issue-only"),
-    pytest.param(_call("transfer_to_Mythic_Operator", TTP_STEP, 1), id="control-plane"),
-    pytest.param(_call("transfer_to_BloodHound", {"handoff_title": "Check the graph",
-                                                  "allowed_capabilities": ["control_plane"],
-                                                  "expected_result": "Graph coverage."}, 1), id="other-worker-read"),
-    pytest.param(_collect(["north.test"], worker="Mythic_Payload"), id="other-worker-collection"),
-    pytest.param(_collect(["south.test"]), id="wrong-domain"),
-    pytest.param(_collect(None), id="omitted-domain"),
-    pytest.param(_collect(["workstation-5"]), id="callback-host-default"),
-    pytest.param(_collect(["north.test", "south.test"]), id="several-domains"),
-    pytest.param(_collect(["north.test", "workstation-5"]), id="extra-host-target"),
-])
-def test_a_replaceable_first_delegation_cannot_bypass_the_requested_procedure(supervisor_autonomy, first):
-    run = _explicit([first, AIMessage(content="Collection result read."), *FINALS], autonomous_solve=True)
-
-    assert run.titles[0] == "Collect BloodHound data", run.titles  # Sage's step, not the Supervisor's
-    assert run.other_delegations == []
-    _assert_exact_proposal(run, model_calls=1)
-
-
-def test_a_conflicting_supervisor_callback_is_a_recoverable_brief_error_at_the_hook(supervisor_autonomy):
-    prompt = "Collect BloodHound data for north.test through callback 7; collection only."
-    script = [_collect(["north.test"]),  # names callback 5, not the operator's 7
-              _call("transfer_to_Mythic_Operator", TTP_STEP, 2), AIMessage(content="Collected."), *FINALS]
-    run = _explicit(script, prompt=prompt, callbacks=TWO_APOLLO, autonomous_solve=True)
-
-    (rejected, accepted) = run.brief_events
-    assert rejected[0] == "rejected" and "callback_display_id: 5 is not callback 7" in rejected[1], run.brief_events
-    assert accepted == ("accepted", "Mythic_Operator")
-    _assert_exact_proposal(run, callback="7", model_calls=2)
 
 
 # --- the approved procedure drives the real collection runner through each backend's adapter --------------------

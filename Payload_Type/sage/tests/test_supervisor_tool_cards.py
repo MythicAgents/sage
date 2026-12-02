@@ -127,13 +127,14 @@ def test_a_supervisor_direct_listing_shows_one_card_and_no_supervisor_text(monke
     _assert_closed_request(process)
 
 
-@pytest.mark.parametrize("mode", ["conversation", "supervised", "auto"])
+# Changed expectation (retire the legacy autonomous executor plan, decision C): the `auto` case is gone. Auto reached
+# the Supervisor graph only through the retired SAGE_AUTONOMOUS_CONTROLLER=0 rollback; the controller runs every auto
+# turn, so no Supervisor tool card exists there to show.
+@pytest.mark.parametrize("mode", ["conversation", "supervised"])
 def test_the_engagement_tools_show_their_cards_in_every_mode(monkeypatch, mode):
     steps = [[("read_engagement_state", {}, "call_r")], [("submit_engagement_evidence", {"citations": ["42"]}, "call_s")],
              ANSWER]
-    if mode == "auto":  # auto reaches the Supervisor graph only on the deterministic controller's rollback setting
-        monkeypatch.setenv("SAGE_AUTONOMOUS_CONTROLLER", "0")
-    process = _turn(monkeypatch, steps, mode=mode, channel=320 + ["conversation", "supervised", "auto"].index(mode))
+    process = _turn(monkeypatch, steps, mode=mode, channel=320 + ["conversation", "supervised"].index(mode))
 
     _assert_one_card(process, "read_engagement_state", "call_r")
     (_, submitted) = _assert_one_card(process, "submit_engagement_evidence", "call_s", preview="42")

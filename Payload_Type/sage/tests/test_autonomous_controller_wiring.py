@@ -1716,23 +1716,21 @@ def test_controller_gate_uses_typed_lane_not_prompt_content():
         m._turn_authority = authority_from_request_contract(m._request_contract)
         assert m._should_use_controller(is_interactive=False, prompt="compromise the corp domain") is False
 
+        # The retired rollback flags select nothing: chat supervised + Autonomous Solve stays controller-owned.
         os.environ["SAGE_AUTONOMOUS_CONTROLLER"] = "0"
-        assert m._should_use_controller(is_interactive=False) is False
-
-        os.environ.pop("SAGE_AUTONOMOUS_CONTROLLER", None)
+        os.environ["SAGE_CONTROLLER_HITL"] = "0"
         m.mode = "supervised"
         m.command_name = "chat"
         m._autonomous_solve = True
         m._request_contract = build_request_contract(
-            request_id="supervised-hitl-off",
+            request_id="supervised-retired-flags",
             channel_id="channel",
             operation_id="operation",
             mode="supervised",
             autonomous_solve=True,
         )
         m._turn_authority = authority_from_request_contract(m._request_contract)
-        os.environ["SAGE_CONTROLLER_HITL"] = "0"
-        assert m._should_use_controller(is_interactive=False) is False
+        assert m._should_use_controller(is_interactive=False) is True
     finally:
         if saved_controller is None:
             os.environ.pop("SAGE_AUTONOMOUS_CONTROLLER", None)
@@ -3747,23 +3745,6 @@ def test_graph_reconciler_gpo_scope_query_is_ce_compatible():
     assert "ENDS WITH '-516'" in src, "DC-scope must be filtered in WHERE (CE-compatible), not via CASE WHEN"
 
 
-def test_controller_flag_on_by_default_with_explicit_rollback():
-    import os
-    saved = os.environ.pop("SAGE_AUTONOMOUS_CONTROLLER", None)
-    try:
-        assert model._controller_flag_enabled() is True
-        os.environ["SAGE_AUTONOMOUS_CONTROLLER"] = "1"
-        assert model._controller_flag_enabled() is True
-        os.environ["SAGE_AUTONOMOUS_CONTROLLER"] = "off"
-        assert model._controller_flag_enabled() is False
-        os.environ["SAGE_AUTONOMOUS_CONTROLLER"] = ""
-        assert model._controller_flag_enabled() is True
-    finally:
-        os.environ.pop("SAGE_AUTONOMOUS_CONTROLLER", None)
-        if saved is not None:
-            os.environ["SAGE_AUTONOMOUS_CONTROLLER"] = saved
-
-
 def test_controller_runs_inside_offensive_mcp_context_and_resets_it():
     from ai import mcp as mcpmod
 
@@ -3778,64 +3759,6 @@ def test_controller_runs_inside_offensive_mcp_context_and_resets_it():
 
     assert mcpmod.MCPManager.current_execution_context() == mcpmod.MCP_EXECUTION_CONTEXT_GENERAL
     assert asyncio.run(m._run_autonomous_controller("objective")) == "done"
-    assert observed == [mcpmod.MCP_EXECUTION_CONTEXT_OFFENSIVE_RUNTIME]
-    assert mcpmod.MCPManager.current_execution_context() == mcpmod.MCP_EXECUTION_CONTEXT_GENERAL
-
-
-def test_legacy_autonomous_executor_runs_inside_offensive_mcp_context_and_resets_it():
-    from ai import mcp as mcpmod
-
-    observed = []
-
-    class FakeMythic:
-        async def execute_capability(self, action, _inputs):
-            observed.append(mcpmod.MCPManager.current_execution_context())
-            return json.dumps({
-                "ok": True,
-                "verdict": "achieved",
-                "capability": action["name"],
-                "issued": [],
-                "recorded_effects": [],
-            })
-
-    m = object.__new__(model.Model)
-    m.mythic_client = FakeMythic()
-    m._message_seq = 0
-    m.state = {"_message_seq": 0}
-
-    async def _open(*_args, **_kwargs):
-        return None
-
-    async def _close(*_args, **_kwargs):
-        return None
-
-    m._open_execution_activity = _open
-    m._close_execution_activity = _close
-    action = {
-        "name": "test-capability",
-        "target": "test-target",
-        "preconditions": [],
-        "effects": [],
-        "intent": {"capability": "test-capability"},
-        "verifier": {},
-        "reason": "boundary test",
-        "source_facts": [],
-    }
-    instruction = (
-        "AUTONOMOUS STEP DRIVER: boundary test\n"
-        f"`action={json.dumps(action, sort_keys=True)}`\n"
-        '`inputs={"callback_id": "3"}`'
-    )
-    state = {
-        "messages": [],
-        "supervisor_messages": [],
-        "mythic_operator_messages": [],
-        "bloodhound_messages": [],
-        "autonomous_executor_messages": [model.HumanMessage(content=instruction)],
-    }
-
-    assert mcpmod.MCPManager.current_execution_context() == mcpmod.MCP_EXECUTION_CONTEXT_GENERAL
-    asyncio.run(m._autonomous_executor_node(state))
     assert observed == [mcpmod.MCP_EXECUTION_CONTEXT_OFFENSIVE_RUNTIME]
     assert mcpmod.MCPManager.current_execution_context() == mcpmod.MCP_EXECUTION_CONTEXT_GENERAL
 
@@ -3879,7 +3802,6 @@ def test_autonomous_agent_topology_excludes_generic_mcp_and_sandbox_handoffs(mon
         }
         m._get_base_chat_model = lambda: object()
         m._context_middleware = lambda *args, **kwargs: []
-        m._autonomous_handoff_step_redirect = lambda *_args, **_kwargs: None
         m._mcp_manager_agent()
         m._sandbox_agent()
         m._mythic_operator_agent()

@@ -116,10 +116,6 @@ _AUTONOMOUS_OPERATOR_CONTINUE_CAP = 6  # max autonomous re-invocations of Mythic
 # fires. A node that returns nothing gives the Supervisor nothing to act on, so it re-delegates the
 # identical objective forever (the supervised re-approval livelock). N=3 tolerates one genuinely empty-but-legitimate cycle, still bounds the loop to seconds.
 _ZERO_PROGRESS_DELEGATION_CAP = 3
-# Halt the autonomous solve after this many consecutive capability steps that add NO new achieved effect
-# (the ledger doesn't grow) — a stall detector so a dead/unsatisfiable hop (e.g. a dcsync that keeps failing)
-# halts with a report instead of looping forever and burning tokens.
-_AUTONOMOUS_STALL_LIMIT = 6
 _MCP_NO_PROGRESS_LIMIT = 6
 _MCP_EMPTY_VARIANT_LIMIT = 16
 # Identical recon re-reads (same tool, same target, no command issued since) that end a worker's
@@ -173,20 +169,19 @@ def _eval_unbounded_auto_arm(mode: str) -> bool:
     return mode == "auto" and os.environ.get("SAGE_EVAL_UNBOUNDED_ARM", "").strip() == "1"
 
 
-def _controller_flag_enabled() -> bool:
-    """Use deterministic control by default for autonomous solves, with an explicit legacy-path rollback."""
-    value = os.environ.get("SAGE_AUTONOMOUS_CONTROLLER")
-    if value is None or not value.strip():
-        return True
-    return value.strip().lower() not in ("0", "false", "no", "off")
+# Retired rollback flags. The controller is the only frontier executor, so an off value selects nothing; it is
+# named once per process so an environment that still sets one sees that it no longer applies.
+_RETIRED_CONTROLLER_FLAGS = ("SAGE_AUTONOMOUS_CONTROLLER", "SAGE_CONTROLLER_HITL")
+_RETIRED_FLAG_WARNINGS: set[str] = set()
 
 
-def _controller_hitl_flag_enabled() -> bool:
-    """Use controller-native HITL by default for supervised autonomous chat, with an explicit rollback."""
-    value = os.environ.get("SAGE_CONTROLLER_HITL")
-    if value is None or not value.strip():
-        return True
-    return value.strip().lower() not in ("0", "false", "no", "off")
+def _warn_retired_controller_flags() -> None:
+    for name in _RETIRED_CONTROLLER_FLAGS:
+        value = str(os.environ.get(name) or "").strip()
+        if value.lower() in ("0", "false", "no", "off") and name not in _RETIRED_FLAG_WARNINGS:
+            _RETIRED_FLAG_WARNINGS.add(name)
+            logger.warning(f"{name}={value} is ignored: the legacy executor it selected was removed, "
+                           "and the controller runs this lane.")
 
 
 # Minimal non-empty fallback for a top-level system prompt. Anthropic-on-Bedrock rejects an empty/blank
@@ -6922,10 +6917,6 @@ class Model:
         self._controller_hitl_approved_key = ""
         self._controller_hitl_approved_pending = None
         self._controller_hitl_objective = ""
-        # Autonomous-solve stall detector state (reset per solve in invoke() so counters never cross objectives).
-        self._autonomous_stall_progress = None
-        self._autonomous_stall_count = 0
-        self._autonomous_stall_sig = None
         # Control-state loop-breaker: see _note_capability_outcome. The per-solve state object is (re)created
         # in invoke() so a prior objective's blockers never leak into the next solve (a Sage session reuses one
         # Model across invoke() calls — the same reuse hazard as the stall counters).
@@ -10216,14 +10207,12 @@ class Model:
             .add_node("BloodHound", self._bloodhound_agent())
             .add_node("MCP_Manager", self._mcp_manager_agent())
             .add_node("Sandbox", self._sandbox_agent())
-            .add_node("Autonomous_Executor", self._autonomous_executor_node)
             .add_edge(START, start_node)
             .add_edge("Generalist", "Supervisor")
             .add_edge("Mythic_Payload", "Supervisor")
             .add_edge("BloodHound", "Supervisor")
             .add_edge("MCP_Manager", "Supervisor")
             .add_edge("Sandbox", "Supervisor")
-            .add_edge("Autonomous_Executor", "Supervisor")
             .compile(checkpointer=self.memory, name="Sage")
         )
 
@@ -13848,100 +13837,6 @@ class Model:
         except Exception:
             return None
 
-    def _autonomous_handoff_step_redirect(
-        self,
-        agent_name: str,
-        handoff_instruction: str,
-        state: dict,
-    ) -> _HandoffDirective | None:
-        """Compile autonomous handoffs from the ledger-selected next capability.
-
-        Specialist handbacks and Supervisor routing are useful for coordination, but
-        they are not allowed to choose executable tradecraft when the engagement
-        ledger already exposes a grounded next capability. This synchronous gate
-        reads only cached footholds/hops/graph facts and rewrites Mythic/BloodHound
-        handoffs to a concrete execute_capability request.
-        """
-        if agent_name not in {"Mythic_Operator", "BloodHound"}:
-            return None
-        if not self._autonomous_execution_enabled_for_turn():
-            return None
-        snapshot = self._current_engagement_state_snapshot(require_autonomous=True)
-        if snapshot is None:
-            return None
-        try:
-            try:
-                from . import capabilities
-            except ImportError:
-                import capabilities
-            actions = capabilities.actions_from_state(snapshot)
-        except Exception:
-            actions = []
-        if not actions:
-            try:
-                try:
-                    from . import engagement_state as _es
-                except ImportError:
-                    import engagement_state as _es
-                if _es.current_access_collection_missing(snapshot):
-                    instruction = _compiled_autonomous_collection_instruction(
-                        snapshot,
-                        handoff_instruction=handoff_instruction,
-                        requested_agent=agent_name,
-                    )
-                    if instruction:
-                        return _handoff_directive("Mythic_Operator", instruction, "Collect BloodHound graph")
-                phase = str(_es.engagement_phase(snapshot))
-                if phase.startswith("BLOCKED"):
-                    if _recent_bloodhound_blocker_observed(state):
-                        # Managed requests terminalize through typed worker/request
-                        # state, never through a parallel display-prose redirect.
-                        return None
-                    if agent_name == "Mythic_Operator":
-                        instruction = _compiled_autonomous_blocked_bloodhound_instruction(
-                            snapshot,
-                            handoff_instruction=handoff_instruction,
-                            requested_agent=agent_name,
-                        )
-                        if instruction:
-                            return _handoff_directive("BloodHound", instruction, "Analyze graph blocker")
-            except Exception:
-                return None
-            return None
-        action = actions[0]
-        # Stall detector: halt if the SAME hop is re-selected with no ledger progress for N consecutive steps
-        # (a dead hop, e.g. a dcsync whose precondition/execution keeps failing) — recover instead of looping
-        # and burning tokens. Skip when the objective is already a completion candidate, so a just-completed
-        # run reports completion, not "stalled".
-        try:
-            _progress = len(snapshot.achieved_effects())
-        except Exception:
-            _progress = 0
-        try:
-            from . import engagement_state as _es_stall
-        except ImportError:
-            import engagement_state as _es_stall
-        try:
-            _complete = str(_es_stall.engagement_phase(snapshot)).startswith("COMPLETE-CANDIDATE")
-        except Exception:
-            _complete = False
-        if not _complete and self._autonomous_stall_halt(
-            _progress,
-            _action_signature(action),
-        ):
-            return None
-        instruction = _compiled_autonomous_capability_instruction(
-            action,
-            snapshot,
-            handoff_instruction=handoff_instruction,
-            requested_agent=agent_name,
-        )
-        return _handoff_directive(
-            "Autonomous_Executor",
-            instruction,
-            _autonomous_capability_handoff_title(action),
-        )
-
     def _note_capability_outcome(self, payload, turn_key: str = "") -> None:
         """Observe a terminal execute_capability result (control-state loop-breaker).
 
@@ -13971,28 +13866,6 @@ class Model:
                     "re-delegating it (breaks the supervisor↔worker loop).")
         except Exception:
             pass
-
-    def _autonomous_stall_halt(self, progress: int, action_sig=None) -> bool:
-        """Track progress across autonomous capability steps. `progress` is the count of achieved effects;
-        `action_sig` identifies the selected hop. Returns True only when the SAME hop has been re-selected with
-        NO new progress for _AUTONOMOUS_STALL_LIMIT consecutive steps — the dead-loop signature. Real progress
-        (count grows) OR moving to a DIFFERENT hop resets the counter, so a solve that keeps advancing — or that
-        legitimately works through distinct multi-step precondition hops — never trips; only a genuinely stuck
-        re-selection of one dead hop does. Pure counter; never raises.
-        """
-        last_progress = getattr(self, "_autonomous_stall_progress", None)
-        last_sig = getattr(self, "_autonomous_stall_sig", None)
-        progressed = last_progress is not None and progress > last_progress
-        if progressed or action_sig != last_sig:
-            self._autonomous_stall_count = 0
-        else:
-            self._autonomous_stall_count = getattr(self, "_autonomous_stall_count", 0) + 1
-        self._autonomous_stall_progress = progress
-        self._autonomous_stall_sig = action_sig
-        if self._autonomous_stall_count >= _AUTONOMOUS_STALL_LIMIT:
-            self._autonomous_stall_count = 0  # reset after signalling so a resumed solve gets a fresh window
-            return True
-        return False
 
     def _objective_completion_report(self, *, require_autonomous: bool = True) -> str | None:
         """Return a terminal objective-complete report when the observed state proves it."""
@@ -14381,10 +14254,11 @@ class Model:
     def _should_use_controller(self, is_interactive: bool, prompt: Any = "") -> bool:
         """Route only from the installed typed lane; prose and reuse state are display inputs."""
         del is_interactive, prompt
+        _warn_retired_controller_flags()
         authority = getattr(self, "_turn_authority", None)
         if not isinstance(authority, TurnAuthority):
             return False
-        if not self._controller_owned_solve() or not _controller_flag_enabled():
+        if not self._controller_owned_solve():
             return False
         if authority.is_autonomous_objective:
             return True
@@ -14398,7 +14272,6 @@ class Model:
             self._controller_owned_solve()
             and getattr(self, "mode", "auto") == "supervised"
             and getattr(self, "command_name", "") == "chat"
-            and _controller_hitl_flag_enabled()
         )
 
     def _controller_hitl_key(self, kind: str, args: dict[str, Any]) -> str:
@@ -16885,129 +16758,6 @@ class Model:
                 result[key] = parsed.get(key)
         return result
 
-    async def _autonomous_executor_node(self, state: SageState | dict, config=None):
-        """Execute a compiled autonomous capability step without another LLM handoff."""
-        del config
-        if isinstance(state, dict):
-            channel = list(state.get("autonomous_executor_messages", []) or [])
-        else:
-            channel = list(getattr(state, "autonomous_executor_messages", []) or [])
-        request = next(
-            (
-                msg for msg in reversed(channel)
-                if isinstance(msg, HumanMessage) and not _is_internal_human_message(msg)
-            ),
-            None,
-        )
-        action_payload: dict[str, Any] | None = None
-        inputs_payload: dict[str, Any] = {}
-        if request is not None:
-            action_payload, inputs_payload = _parse_compiled_autonomous_capability_instruction(
-                _message_content_as_text(request.content)
-            )
-
-        state_dict = state if isinstance(state, dict) else {}
-        max_seq = 0
-        for ch_key in [
-            "supervisor_messages",
-            "generalist_messages",
-            "mythic_operator_messages",
-            "mythic_payload_messages",
-            "mcp_manager_messages",
-            "bloodhound_messages",
-            "sandbox_messages",
-            "autonomous_executor_messages",
-            "messages",
-        ]:
-            value = state_dict.get(ch_key, []) if isinstance(state_dict, dict) else []
-            if isinstance(value, list):
-                for msg in value:
-                    max_seq = max(max_seq, _get_seq(msg))
-        next_seq = max_seq + 1
-        tool_call_id = f"autonomous-executor-{next_seq}"
-
-        if not action_payload:
-            result_text = json.dumps({
-                "ok": False,
-                "verdict": "failed",
-                "capability": "autonomous-step-driver",
-                "reason": "compiled autonomous capability instruction was missing or unparsable",
-                "issued": [],
-                "recorded_effects": [],
-            }, sort_keys=True)
-        elif getattr(self, "mythic_client", None) is None:
-            result_text = json.dumps({
-                "ok": False,
-                "verdict": "failed",
-                "capability": action_payload.get("name") or "autonomous-step-driver",
-                "reason": "Mythic client is not initialized",
-                "issued": [],
-                "recorded_effects": [],
-            }, sort_keys=True)
-        else:
-            capability_name = str(action_payload.get("name") or "capability")
-            activity = await self._open_execution_activity(
-                "Execution",
-                title=f"Execute {capability_name}",
-                instruction=f"Execute `{capability_name}` through the autonomous executor.",
-            )
-            activity_token = MCPManager.set_execution_activity(activity) if activity is not None else None
-            execution_context_token = MCPManager.set_execution_context(
-                MCP_EXECUTION_CONTEXT_OFFENSIVE_RUNTIME
-            )
-            activity_status = "finished"
-            activity_content = f"`{capability_name}` execution completed."
-            try:
-                result_text = await self.mythic_client.execute_capability(action_payload, inputs_payload)
-            except BaseException:
-                activity_status = "error"
-                activity_content = f"`{capability_name}` execution did not complete."
-                raise
-            finally:
-                MCPManager.reset_execution_context(execution_context_token)
-                if activity_token is not None:
-                    MCPManager.reset_execution_activity(activity_token)
-                await self._close_execution_activity(
-                    activity,
-                    content=activity_content,
-                    status=activity_status,
-                )
-
-        tool_msg = ToolMessage(
-            content=result_text,
-            name="execute_capability",
-            tool_call_id=tool_call_id,
-        )
-        _tag_msg(tool_msg, next_seq)
-        next_seq += 1
-
-        terminal = _terminal_execute_capability_payload([tool_msg])
-        summary_text = (
-            _terminal_execute_capability_report(terminal, bounded_one_action=True)
-            if terminal is not None
-            else "Autonomous executor returned a non-terminal execute_capability result."
-        )
-        summary_msg = AIMessage(
-            content=summary_text,
-            name="Autonomous_Executor",
-            additional_kwargs={"_autonomous_executor_result": True},
-        )
-        _tag_msg(summary_msg, next_seq)
-        next_seq += 1
-
-        self._message_seq = next_seq
-        self.state["_message_seq"] = next_seq
-
-        update = {
-            "messages": [tool_msg, summary_msg],
-            "autonomous_executor_messages": [tool_msg, summary_msg],
-            "supervisor_messages": [summary_msg],
-            "_message_seq": next_seq,
-            "recursion_summary_requested": False,
-            "recursion_handback": False,
-        }
-        return Command(goto="Supervisor", update=update)
-
     async def _refresh_footholds_for_objective_completion(self) -> None:
         """Populate cached live footholds once for a pre-graph terminal objective check.
 
@@ -17511,7 +17261,6 @@ class Model:
             agent_name="Generalist",
             **handoff_context,
             description="Assign task to Generalist for general questions, explanations, advice, and tasks that don't require Mythic operations or external tools.",
-            autonomous_redirect=self._autonomous_handoff_step_redirect,
             worker_outcome_lookup=self._latest_admitted_worker_handoff,
             assisted_operator_lookup=self._assisted_operator_input_for_handoff,
         )
@@ -17520,7 +17269,6 @@ class Model:
                 agent_name="Mythic_Operator",
                 **handoff_context,
                 description="Assign task to Mythic Operator for ALL Mythic C2 operations: callbacks, agents, tasks, commands, files, reconnaissance. ALWAYS use this for Mythic-related queries instead of the BloodHound agent.",
-                autonomous_redirect=self._autonomous_handoff_step_redirect,
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
@@ -17529,7 +17277,6 @@ class Model:
                 agent_name="Mythic_Payload",
                 **handoff_context,
                 description="Assign task to Mythic Payload for creating Mythic payloads, configuring C2 profiles, and build options.",
-                autonomous_redirect=self._autonomous_handoff_step_redirect,
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
@@ -17538,7 +17285,6 @@ class Model:
                 agent_name="BloodHound",
                 **handoff_context,
                 description="Assign to the BloodHound agent for the BloodHound attack-graph: INGEST a staged SharpHound/AzureHound collection (file_upload) then VERIFY it, and attack-path ANALYSIS (shortest path, ADCS/ESC paths, Cypher, object detail). NOTE: the Operator auto-hands-off freshly-staged collections to BloodHound; route here for any BloodHound/graph work, to re-attempt a failed ingest, or for path analysis. Do NOT route BloodHound work to Mythic_Operator.",
-                autonomous_redirect=self._autonomous_handoff_step_redirect,
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
@@ -17547,7 +17293,6 @@ class Model:
                 agent_name="MCP_Manager",
                 **handoff_context,
                 description="Assign to the general-purpose MCP Manager for tools from ARBITRARY third-party MCP servers a user has connected (web fetching, external APIs, non-Mythic integrations) — anything that is NOT BloodHound, NOT Mythic C2, and NOT a payload build. For BloodHound/graph work use the BloodHound agent; for Mythic operations use Mythic_Operator.",
-                autonomous_redirect=self._autonomous_handoff_step_redirect,
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
@@ -17556,7 +17301,6 @@ class Model:
                 agent_name="Sandbox",
                 **handoff_context,
                 description="Assign to the Sandbox agent for isolated LOCAL scratch execution only: run shell/Python snippets, parse/transform text, test regexes, or perform ad-hoc computation in Sage's isolated sandbox (a throwaway container, or a confined local process). Do NOT use this for Mythic, BloodHound, target-facing actions, payload work, or proof.",
-                autonomous_redirect=self._autonomous_handoff_step_redirect,
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
@@ -18819,11 +18563,6 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         self._refresh_graph_for_turn()
         effective_objective = _coerce_prompt_text(prompt)
 
-        # Fresh stall-detector window per solve — never carry a prior objective's counters into this one
-        # (a Sage session may reuse one Model across invoke() calls).
-        self._autonomous_stall_progress = None
-        self._autonomous_stall_count = 0
-        self._autonomous_stall_sig = None
         # The delegation no-progress instruments are IN-REQUEST detectors (fresh window per
         # operator request). Cross-request repetition is handled by the failure-signature
         # memory and the repeat-issuance flag, which live on the Mythic client instead.
@@ -18941,11 +18680,11 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         # Policy-selected execution kernel. For autonomous auto one-shots, supervised autonomous chat, or an explicit
         # supervised chat objective turn with controller-native HITL, OWN the
         # observe->policy-select->execute->verify->stop cycle in bounded code, bypassing the
-        # Supervisor/worker astream negotiation entirely. SAGE_AUTONOMOUS_CONTROLLER=0 is the rollback path.
+        # Supervisor/worker astream negotiation entirely. The controller is the only frontier executor.
         # SAFETY GATE: supervised controller execution is chat-only and pauses inside the controller seams before
-        # any capability or collection move; query remains one-shot and falls through to the legacy graph HITL
-        # path because it has no interactive approve/deny transport. Interactive approval replies are handled
-        # above before a fresh solve is seeded.
+        # any capability or collection move; a caller without native chat's approve/deny transport runs the
+        # Supervisor graph, where a guarded move still needs an exact approval claim at the effect sink.
+        # Interactive approval replies are handled above before a fresh solve is seeded.
         if self._should_use_controller(is_interactive, prompt):
             try:
                 return await self._run_autonomous_controller(effective_objective)
@@ -20410,7 +20149,6 @@ def _create_handoff_tool(
     caller_agent_name: str | None = None,
     caller_request_id_lookup: Callable[[], str] | None = None,
     description: str | None = None,
-    autonomous_redirect: Callable[[str, str, dict], _HandoffDirective | tuple[str, str] | dict[str, str] | None] | None = None,
     worker_outcome_lookup: Callable[[dict[str, Any]], tuple[dict[str, Any], str] | None] | None = None,
     assisted_operator_lookup: Callable[[], str | None] | None = None,
     brief_check: Callable[..., tuple | None] | None = None,
@@ -20439,7 +20177,6 @@ def _create_handoff_tool(
         "BloodHound": "bloodhound_messages",
         "MCP_Manager": "mcp_manager_messages",
         "Sandbox": "sandbox_messages",
-        "Autonomous_Executor": "autonomous_executor_messages",
     }
     target_channel_key = channel_map.get(agent_name)
 
@@ -20519,11 +20256,6 @@ def _create_handoff_tool(
             subgoal_caller = source_worker
             outcome = str(metadata.get("outcome") or "")
             next_owner = str(metadata.get("next_owner") or "")
-        if admitted is None and autonomous_redirect is not None:
-            try:
-                redirect = autonomous_redirect(delegate_to, handoff_instruction, runtime.state)
-            except Exception:
-                redirect = None
         if admitted is not None:
             if outcome == "handoff":
                 redirect = _handoff_directive(
@@ -20543,8 +20275,7 @@ def _create_handoff_tool(
             fallback_instruction=requested.instruction,
             fallback_title=requested.title,
         )
-        terminal_redirect = directive.agent_name == "__terminal__"
-        actual_agent_name = "Supervisor" if terminal_redirect else directive.agent_name
+        actual_agent_name = directive.agent_name
         actual_instruction = directive.instruction
         actual_title = directive.title
         if admitted is not None and outcome in {"blocked", "complete"}:
@@ -20588,7 +20319,7 @@ def _create_handoff_tool(
         # may choose the worker, but assisted lanes serialize only the exact transport-bound operator
         # input. Keep this selection immediately before the target-channel HumanMessage so neither a
         # later scheduler summary nor Sandbox payload rendering can replace those bytes.
-        if assisted_operator_input is not None and not terminal_redirect:
+        if assisted_operator_input is not None:
             delegated_instruction = assisted_operator_input
         elif actual_agent_name == "Sandbox":
             delegated_instruction = _render_sandbox_handoff_instruction(
@@ -20612,14 +20343,11 @@ def _create_handoff_tool(
         logger.debug(f"🔄 Handoff to {agent_name}: computed next seq={current_seq} (max in channels was {max_seq})")
 
         # ToolMessage confirming delegation
-        if terminal_redirect:
-            ack_prefix = "Terminal autonomous report"
-        else:
-            ack_prefix = f"Redirected to {actual_agent_name}" if redirect else f"Delegated to {actual_agent_name}"
-            if replaced_note and not redirect:
-                ack_prefix = f"{replaced_note} {ack_prefix}"
+        ack_prefix = f"Redirected to {actual_agent_name}" if redirect else f"Delegated to {actual_agent_name}"
+        if replaced_note and not redirect:
+            ack_prefix = f"{replaced_note} {ack_prefix}"
         bound_note = ""
-        if not_run and not terminal_redirect:
+        if not_run:
             bound_note = (f"\n\nSage bound this step to `{brief.allowed_capabilities[0]}`, the selected candidate's "
                           f"procedure. This step does not run {', '.join(f'`{item}`' for item in not_run)}: each needs "
                           "its own step that selects a current candidate.")
@@ -20645,7 +20373,7 @@ def _create_handoff_tool(
             injected_human.additional_kwargs["_handoff_unused_references"] = list(unused)
         if dropped_host:
             injected_human.additional_kwargs["_handoff_dropped_proof_host"] = dict(zip(("host", "reason"), dropped_host))
-        if assisted_operator_input is not None and not terminal_redirect and actual_instruction.strip():
+        if assisted_operator_input is not None and actual_instruction.strip():
             # Materialized as explicitly non-authoritative AI context at the worker
             # invocation, after the current request/operator binding is checked.
             injected_human.additional_kwargs["_assisted_assignment"] = actual_instruction
@@ -20658,8 +20386,6 @@ def _create_handoff_tool(
             "messages": [acknowledgment, injected_human],
             "_message_seq": current_seq,
         }
-        if terminal_redirect:
-            update_state["recursion_handback"] = True
 
         # Inject into target channel (only new messages with operator.add)
         if actual_target_channel_key:
@@ -20951,276 +20677,6 @@ def _brief_rejection_command(
         },
         graph=Command.PARENT,
     )
-
-
-def _autonomous_capability_handoff_title(action: Any) -> str:
-    payload = _capability_action_payload(action)
-    name = str(payload.get("name") or "capability").strip()
-    target = str(payload.get("target") or "").strip()
-    title = f"Execute {name}"
-    if target:
-        title += f" on {target}"
-    return _normalize_handoff_title(title, title)
-
-
-def _compiled_autonomous_capability_instruction(
-    action: Any,
-    engagement_snapshot: Any,
-    *,
-    handoff_instruction: str,
-    requested_agent: str,
-) -> str:
-    action_payload = _capability_action_payload(action)
-    inputs_payload = _autonomous_capability_inputs(action, engagement_snapshot)
-    original = _message_content_as_text(handoff_instruction).strip()
-    if len(original) > 600:
-        original = original[:597].rstrip() + "..."
-    action_json = json.dumps(action_payload, sort_keys=True)
-    inputs_json = json.dumps(inputs_payload, sort_keys=True)
-    lines = [
-        "AUTONOMOUS STEP DRIVER: The engagement ledger and cached BloodHound facts were re-evaluated "
-        "at the handoff boundary. The selected capability below supersedes the delegated prose from "
-        f"{requested_agent}.",
-        "Call `execute_capability` now with these arguments:",
-        f"`action={action_json}`",
-        f"`inputs={inputs_json}`",
-        "Do not re-plan from task history, do not repeat achieved hops, and do not call BloodHound before "
-        "this capability. After `execute_capability` returns a terminal JSON result, allow Sage to return "
-        "to Supervisor/state reconciliation so the next step is recomputed from the updated ledger.",
-    ]
-    if original:
-        lines.append(f"Superseded handoff text: {original}")
-    return "\n".join(lines)
-
-
-def _compiled_autonomous_collection_instruction(
-    engagement_snapshot: Any,
-    *,
-    handoff_instruction: str,
-    requested_agent: str,
-) -> str:
-    foothold = _autonomous_collection_foothold(engagement_snapshot)
-    if foothold is None:
-        return ""
-    callback_id = str(getattr(foothold, "callback_id", "") or "").strip()
-    if not callback_id:
-        return ""
-    try:
-        try:
-            from . import engagement_state as _es
-        except ImportError:
-            import engagement_state as _es
-        access_key = _es.access_context_key(engagement_snapshot, foothold)
-    except Exception:
-        access_key = ""
-    original = _message_content_as_text(handoff_instruction).strip()
-    if len(original) > 600:
-        original = original[:597].rstrip() + "..."
-    host = str(getattr(foothold, "host", "") or "").strip() or "the live foothold"
-    identity = str(getattr(foothold, "identity", "") or "").strip() or "the current user"
-    lines = [
-        "AUTONOMOUS COLLECTION DRIVER: The engagement ledger was re-evaluated at the handoff boundary. "
-        f"No executable capability is currently available, and the current access context on callback {callback_id} "
-        "has no verified BloodHound collection. This supersedes the delegated prose from "
-        f"{requested_agent}.",
-        f"Target callback: {callback_id} ({host} as {identity}).",
-    ]
-    if access_key:
-        lines.append(f"Required access-context key: `{access_key}`.")
-    lines.extend([
-        "Run exactly one NEW SharpHound collection task on that callback now. Do not use task history, task 5, "
-        "task 7, any previous file UUID, or any previous ZIP to satisfy this collection requirement.",
-        "Use Apollo `execute_assembly` with registered `SharpHound.exe` and arguments "
-        "`-c All --SearchForest --CollectAllProperties --OutputDirectory C:\\Users\\Public`.",
-        "After the collection task completes, list `C:\\Users\\Public`, download the BloodHound ZIP produced by "
-        "this new collection task, then call `ingest_collection` with `callback_display_id="
-        f"{callback_id}` and `name_contains=\"zip\"` (or the exact new file UUID plus callback_display_id="
-        f"{callback_id}).",
-        "Do not run GPO abuse, DCSync, RBCD, ticket forging, or any other attack action during this collection "
-        "driver. After `ingest_collection` returns `graph_verified=true`, hand back so Sage can recompute the "
-        "next step from the updated ledger.",
-    ])
-    if original:
-        lines.append(f"Superseded handoff text: {original}")
-    return "\n".join(lines)
-
-
-def _compiled_autonomous_blocked_bloodhound_instruction(
-    engagement_snapshot: Any,
-    *,
-    handoff_instruction: str,
-    requested_agent: str,
-) -> str:
-    original = _message_content_as_text(handoff_instruction).strip()
-    if len(original) > 600:
-        original = original[:597].rstrip() + "..."
-    phase = _engagement_phase_text(engagement_snapshot)
-    lines = [
-        "AUTONOMOUS BLOCKED-STATE GRAPH ANALYSIS: The engagement ledger was re-evaluated at the handoff "
-        f"boundary and no Mythic-executable hop is modeled. This supersedes the delegated prose from "
-        f"{requested_agent}.",
-        f"Current phase: {phase or 'BLOCKED'}.",
-        "Analyze BloodHound graph coverage and path facts from the proven current control state. Do not ask "
-        "Mythic_Operator to rerun GPO abuse, DCSync, RBCD, ticket forging, collection, or any achieved hop.",
-        "Return exactly one of: a concrete graph-supported next capability/hop with target object and "
-        "preconditions, or a blocker stating which required target-side objects/edges are absent from the graph.",
-    ]
-    _append_control_milestones(lines, engagement_snapshot)
-    if original:
-        lines.append(f"Superseded handoff text: {original}")
-    return "\n".join(lines)
-
-
-def _action_signature(action) -> tuple:
-    """A stable identity for a selected capability action (handles dict or object), used by the stall detector
-    to tell "re-selecting the same dead hop" from "advancing through distinct hops". Never raises.
-    """
-    try:
-        if isinstance(action, dict):
-            return (action.get("name"), action.get("target"), action.get("effect"))
-        return (getattr(action, "name", None), getattr(action, "target", None), getattr(action, "effect", None))
-    except Exception:
-        return (None, None, None)
-
-
-def _autonomous_stall_report(snapshot) -> str:
-    """Terminal report when the autonomous solve stalls (no ledger progress for _AUTONOMOUS_STALL_LIMIT steps).
-    Self-contained string surfaced to the operator via the __terminal__ handback. Never raises.
-    """
-    try:
-        objective = str(getattr(snapshot, "objective", "") or "")
-        achieved = sorted(snapshot.achieved_effects()) if snapshot is not None else []
-    except Exception:
-        objective, achieved = "", []
-    return (
-        f"AUTONOMOUS SOLVE HALTED — no new objective progress in {_AUTONOMOUS_STALL_LIMIT} consecutive "
-        f"capability steps: the selected hop is not advancing the engagement ledger (likely an unmet "
-        f"precondition or a repeatedly-failing execution). Stopping to avoid a token-burning loop.\n"
-        f"Objective: {objective}\n"
-        f"Achieved so far: {achieved}\n"
-        f"Operator: inspect why the next capability is not progressing, then resume manually."
-    )
-
-
-def _compiled_autonomous_blocked_report(
-    engagement_snapshot: Any,
-    *,
-    handoff_instruction: str,
-    requested_agent: str,
-) -> str:
-    original = _message_content_as_text(handoff_instruction).strip()
-    if len(original) > 600:
-        original = original[:597].rstrip() + "..."
-    phase = _engagement_phase_text(engagement_snapshot)
-    objective = str(getattr(engagement_snapshot, "objective", "") or "").strip()
-    lines = [
-        "AUTONOMOUS BLOCKED REPORT: Sage is stopping this run because the authoritative engagement state has "
-        "no modeled next hop after current-access collection and BloodHound analysis.",
-    ]
-    if objective:
-        lines.append(f"Objective: {objective}")
-    lines.append(f"Current phase: {phase or 'BLOCKED — no modeled hop available'}.")
-    _append_control_milestones(lines, engagement_snapshot)
-    lines.extend([
-        "No reset is indicated by this state. The missing input is graph/capability coverage for the next "
-        "sevenkingdoms.local -> essos.local hop, not a clean range.",
-        "Do not repeat achieved NORTH or SEVENKINGDOMS GPO, golden-ticket, Kerberos-context, DCSync, or account "
-        "harvesting steps. Continue only after adding the missing graph facts/capability for the ESSOS route or "
-        "after obtaining a new access context.",
-    ])
-    if original:
-        lines.append(f"Suppressed handoff text: {original}")
-    return "\n".join(lines)
-
-
-def _engagement_phase_text(engagement_snapshot: Any) -> str:
-    try:
-        try:
-            from . import engagement_state as _es
-        except ImportError:
-            import engagement_state as _es
-        return str(_es.engagement_phase(engagement_snapshot))
-    except Exception:
-        return ""
-
-
-def _append_control_milestones(lines: list[str], engagement_snapshot: Any) -> None:
-    try:
-        try:
-            from . import engagement_state as _es
-        except ImportError:
-            import engagement_state as _es
-        candidates = _es.objective_completion_candidates(engagement_snapshot)
-    except Exception:
-        candidates = []
-    if not candidates:
-        return
-    lines.append("Recorded administrative-control milestones:")
-    for candidate in candidates[:6]:
-        domain = str(candidate.get("domain") or "").strip()
-        if not domain:
-            continue
-        pieces = [f"- {domain}"]
-        for key in ("admin_effect", "access_effect", "key_effect", "auth_effect"):
-            value = str(candidate.get(key) or "").strip()
-            if value:
-                pieces.append(f"{key.removesuffix('_effect')}={value}")
-        lines.append(" | ".join(pieces))
-
-
-def _recent_bloodhound_blocker_observed(state: dict) -> bool:
-    text = _safe_lower(_recent_channel_text(state, ("bloodhound_messages", "supervisor_messages", "messages"), limit=18))
-    if "blocker / missing capability" not in text:
-        return False
-    if "essos.local" not in text:
-        return False
-    return any(marker in text for marker in (
-        "collected=false",
-        "users: `0`",
-        "groups: `0`",
-        "computers: `0`",
-        "no modeled hop",
-        "domain admins@essos.local",
-        "target-side",
-    ))
-
-
-def _autonomous_collection_foothold(engagement_snapshot: Any) -> Any | None:
-    footholds = list(getattr(engagement_snapshot, "footholds", []) or [])
-    for foothold in footholds:
-        try:
-            if not bool(getattr(foothold, "alive", False)):
-                continue
-            if str(getattr(foothold, "agent", "") or "").strip().casefold() == "sage":
-                continue
-            return foothold
-        except Exception:
-            continue
-    return None
-
-
-def _parse_compiled_autonomous_capability_instruction(text: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    if "AUTONOMOUS STEP DRIVER" not in str(text or ""):
-        return None, {}
-    action = _json_backtick_payload(text, "action")
-    inputs = _json_backtick_payload(text, "inputs")
-    if not isinstance(action, dict):
-        return None, {}
-    if not isinstance(inputs, dict):
-        inputs = {}
-    return action, inputs
-
-
-def _json_backtick_payload(text: str, label: str) -> Any:
-    pattern = rf"`{re.escape(label)}=(.*?)`"
-    match = re.search(pattern, str(text or ""), re.DOTALL)
-    if not match:
-        return None
-    raw = match.group(1).strip()
-    try:
-        return json.loads(raw)
-    except Exception:
-        return None
 
 
 def _collection_profile_text(config: dict[str, Any], key: str, default: str) -> str:
@@ -21739,464 +21195,6 @@ def _is_live_tradecraft_foothold(foothold: Any) -> bool:
     agent = str(getattr(foothold, "agent", "") or "").strip().casefold()
     return agent != "sage"
 
-
-def _autonomous_handoff_redirect(agent_name: str, handoff_instruction: str, state: dict) -> _HandoffDirective | None:
-    """Deterministically block autonomous handoff regressions from observed progress.
-
-    This runs before a delegated task reaches the target agent. It intentionally uses tool-result evidence from
-    the graph state, not prompt text, so stale Supervisor narration cannot send the Operator backwards after a
-    verified collection or terminal capability result.
-    """
-    if agent_name != "Mythic_Operator":
-        return None
-    instruction = _safe_lower(handoff_instruction)
-
-    progress_redirect = _redirect_stale_handoff_after_capability_progress(instruction, state)
-    if progress_redirect:
-        return progress_redirect
-    gpo_progress_redirect = _redirect_stale_gpo_handoff_from_observed_effects(instruction, state)
-    if gpo_progress_redirect:
-        return gpo_progress_redirect
-
-    if _requests_collection_confirmation(instruction):
-        facts = _observed_handoff_facts(state)
-        if facts.get("graph_verified"):
-            terminal = facts.get("terminal_capability") or {}
-            if terminal and str(terminal.get("verdict") or "").casefold() in {"failed", "blocked", "partial"}:
-                capability = str(terminal.get("capability") or "the latest capability").strip()
-                verdict = str(terminal.get("verdict") or "failed").strip()
-                reason = str(terminal.get("reason") or "no reason supplied").strip()
-                tasks = _terminal_capability_task_summary(terminal)
-                return _handoff_directive(
-                    "Mythic_Operator",
-                    "Do not perform SharpHound collection confirmation, ZIP discovery, download, or BloodHound "
-                    "ingest for this access context. Tool-result evidence in the current run already shows "
-                    f"`graph_verified=true`. Continue from the observed graph and recover from the latest "
-                    f"terminal capability result: `{capability}` returned `{verdict}`"
-                    f"{tasks}; reason: {reason}. Inspect the referenced task output if needed, repair and retry "
-                    "that capability only when the error is recoverable, or replan from the verified graph. "
-                    "Do not regress to collection work.",
-                    f"Recover {capability}",
-                )
-            return _handoff_directive(
-                "BloodHound",
-                "Tool-result evidence in the current run already shows `graph_verified=true` for the current "
-                "access context. Do not ask Mythic_Operator to confirm SharpHound completion, list ZIPs, "
-                "download collections, or ingest again. Analyze the verified BloodHound graph and return the "
-                "next concrete graph-supported hop plus the exact Mythic action needed next.",
-                "Analyze verified graph",
-            )
-
-    if not (
-        "starkwallpaper" in instruction
-        and "gpo" in instruction
-        and "domain admins" in instruction
-        and ("sharpgpoabuse" in instruction or "net group" in instruction)
-    ):
-        return None
-    recent = _recent_channel_text(state, ("supervisor_messages", "messages"), limit=8)
-    low = _safe_lower(recent)
-    if not (
-        "handback to supervisor" in low
-        and "done (do not repeat)" in low
-        and "starkwallpaper" in low
-        and "domain admins" in low
-        and "graph-supported" in low
-        and "bloodhound" in low
-        and "essos" in low
-    ):
-        return None
-    callback_id = _extract_callback_id(recent) or "the live CASTELBLACK callback"
-    return _handoff_directive(
-        "BloodHound",
-        "Analyze the current BloodHound graph for the next concrete sevenkingdoms.local -> essos.local hop "
-        f"from proven sevenkingdoms administrative control on callback {callback_id}. Do not repeat the "
-        "STARKWALLPAPER/GPO hop, do not rerun sevenkingdoms krbtgt DCSync after the recorded 0x20f7/8439 "
-        "failures, and return the exact next traversable principal/group/edge plus the Mythic action needed next.",
-        "Analyze next graph hop",
-    )
-
-
-def _redirect_stale_gpo_handoff_from_observed_effects(instruction: str, state: dict) -> _HandoffDirective | None:
-    """Advance stale GPO handoffs when tool-result effects prove the GPO chain is already past that hop."""
-    if not _requests_gpo_domain_admin_add(instruction):
-        return None
-    effects = _observed_effects_from_execute_capability_results(state)
-    if not effects:
-        return None
-
-    contexts = _kerberos_contexts_from_effects(effects)
-    for domain in sorted(_domains_with_effect_prefix(effects, "krbtgt-hash:")):
-        callback_id = contexts.get(domain) or _extract_callback_id(_recent_channel_text(
-            state, ("mythic_operator_messages", "supervisor_messages", "messages"), limit=12
-        )) or "the live callback"
-        parent = _parent_domain(domain)
-        if parent:
-            return _handoff_directive(
-                "Mythic_Operator",
-                f"Observed execute_capability results already prove the STARKWALLPAPER/GPO chain is past the "
-                f"GPO hop: `krbtgt-hash:{domain}` is achieved. Do not repeat GPO abuse, Domain Admins "
-                f"membership polling, Kerberos PAC refresh, or NORTH DCSync. Execute the next capability now: "
-                f"call `build_capability_commands` for `forge-golden-ticket` with `domain={domain}`, "
-                f"`target_domain={parent}`, and callback {callback_id}; then issue the returned structured "
-                "commands exactly without editing SID/key/domain fields. Verify administrative control over "
-                f"`{parent}` before any ESSOS trust hop.",
-                "Forge golden ticket",
-            )
-        return _handoff_directive(
-            "Mythic_Operator",
-            f"Observed execute_capability results already prove `krbtgt-hash:{domain}` is achieved. Do not "
-            "repeat GPO abuse or membership/PAC checks. Replan from the achieved krbtgt hash and execute the "
-            "next non-GPO capability toward the objective.",
-            "Advance from krbtgt hash",
-        )
-
-    for domain, callback_id in sorted(contexts.items()):
-        netbios = _netbios_from_domain(domain)
-        user = f"{netbios}\\krbtgt" if netbios else f"{domain}\\krbtgt"
-        return _handoff_directive(
-            "Mythic_Operator",
-            f"Observed execute_capability results already prove `kerberos-context:{domain}@callback:{callback_id}`. "
-            "Do not repeat STARKWALLPAPER/GPO abuse, Domain Admins membership polling, or PAC refresh. Execute "
-            f"NORTH DCSync now from callback {callback_id}: DCSync `{user}` against `{domain}` and record "
-            f"`krbtgt-hash:{domain}` from real secret material.",
-            f"DCSync {domain}",
-        )
-
-    for domain in sorted(_domains_with_effect_prefix(effects, "da:")):
-        return _handoff_directive(
-            "Mythic_Operator",
-            f"Observed execute_capability results already prove `da:{domain}`. Do not repeat STARKWALLPAPER/GPO "
-            "abuse or Domain Admins membership polling. Execute `ensure-kerberos-context` for that domain on the "
-            "live callback, then proceed to DCSync only after the context effect is recorded.",
-            "Refresh Kerberos context",
-        )
-
-    system_exec = sorted(_gpo_system_exec_effects(effects))
-    if system_exec:
-        gpo, domain = system_exec[0]
-        return _handoff_directive(
-            "Mythic_Operator",
-            f"Observed execute_capability results already prove `system-exec:gpo:{gpo}@{domain}`. Do not repeat "
-            "the GPO write. Verify/record the durable domain-admin effect if missing, then continue to Kerberos "
-            "context refresh and DCSync.",
-            "Verify domain admin effect",
-        )
-
-    return None
-
-
-def _requests_gpo_domain_admin_add(instruction: str) -> bool:
-    if not instruction:
-        return False
-    has_gpo = "gpo" in instruction or "starkwallpaper" in instruction or "sharpgpoabuse" in instruction
-    has_group_add = (
-        "domain admins" in instruction
-        or "net group" in instruction
-        or "addcomputertask" in instruction
-        or "gpo-controlled-system-exec" in instruction
-    )
-    return bool(has_gpo and has_group_add)
-
-
-def _observed_effects_from_execute_capability_results(state: dict) -> set[str]:
-    effects: set[str] = set()
-    for msg in _state_messages(state):
-        text = _message_content_as_text(getattr(msg, "content", ""))
-        effects.update(_effect_tokens_from_text(text))
-        effects.update(_dcsync_krbtgt_effects_from_task_text(text))
-        if not isinstance(msg, ToolMessage):
-            continue
-        if (getattr(msg, "name", "") or "") != "execute_capability":
-            continue
-        raw = text.strip()
-        if not raw:
-            continue
-        try:
-            payload = json.loads(raw)
-        except Exception:
-            continue
-        if not isinstance(payload, dict):
-            continue
-        for key in ("achieved_effects", "recorded_effects", "satisfied_effects"):
-            values = payload.get(key)
-            if isinstance(values, list):
-                effects.update(str(item).strip().casefold() for item in values if str(item).strip())
-    return effects
-
-
-def _effect_tokens_from_text(text: str) -> set[str]:
-    if not text:
-        return set()
-    patterns = (
-        r"\bkrbtgt-hash:[a-z0-9.-]+",
-        r"\bda:[a-z0-9.-]+",
-        r"\bea:[a-z0-9.-]+",
-        r"\bds-replication-rights:[a-z0-9.-]+",
-        r"\bkerberos-context:[a-z0-9.-]+@callback:\d+",
-        r"\bsystem-exec:gpo:[^@\s`,]+@[a-z0-9.-]+",
-    )
-    effects: set[str] = set()
-    for pattern in patterns:
-        effects.update(match.group(0).strip("`'\".,;").casefold() for match in re.finditer(pattern, text, re.IGNORECASE))
-    return effects
-
-
-def _dcsync_krbtgt_effects_from_task_text(text: str) -> set[str]:
-    if not text:
-        return set()
-    low = text.casefold()
-    if "dcsync" not in low or "krbtgt" not in low:
-        return set()
-    success_markers = (
-        '"status": "success"',
-        "'status': 'success'",
-        '"status":"success"',
-        "hash ntlm:",
-        "aes256_hmac",
-        "[*] process exited",
-    )
-    if not any(marker in low for marker in success_markers):
-        return set()
-    effects: set[str] = set()
-    for match in re.finditer(
-        r"lsadump::dcsync\s+/domain:([a-z0-9.-]+)[^\r\n\"']*/user:(?:[a-z0-9_.-]+\\+)?krbtgt\b",
-        text,
-        re.IGNORECASE,
-    ):
-        domain = match.group(1).strip().casefold()
-        if domain:
-            effects.add(f"krbtgt-hash:{domain}")
-    return effects
-
-
-def _domains_with_effect_prefix(effects: set[str], prefix: str) -> set[str]:
-    prefix_key = prefix.casefold()
-    return {
-        effect[len(prefix_key):].strip()
-        for effect in effects
-        if effect.startswith(prefix_key) and effect[len(prefix_key):].strip()
-    }
-
-
-def _kerberos_contexts_from_effects(effects: set[str]) -> dict[str, str]:
-    contexts: dict[str, str] = {}
-    for effect in effects:
-        parsed = _parse_kerberos_context_effect_text(effect)
-        if not parsed:
-            continue
-        domain, callback_id = parsed
-        contexts[domain] = callback_id
-    return contexts
-
-
-def _gpo_system_exec_effects(effects: set[str]) -> set[tuple[str, str]]:
-    out: set[tuple[str, str]] = set()
-    prefix = "system-exec:gpo:"
-    for effect in effects:
-        if not effect.startswith(prefix):
-            continue
-        tail = effect[len(prefix):]
-        gpo, sep, domain = tail.partition("@")
-        if sep and gpo.strip() and domain.strip():
-            out.add((gpo.strip(), domain.strip()))
-    return out
-
-
-def _parent_domain(domain: str) -> str:
-    parts = [part for part in str(domain or "").strip().split(".") if part]
-    if len(parts) <= 2:
-        return ""
-    return ".".join(parts[1:])
-
-
-def _redirect_stale_handoff_after_capability_progress(instruction: str, state: dict) -> _HandoffDirective | None:
-    """Rewrite stale autonomous handoffs after a capability recorded a new effect.
-
-    The supervisor often phrases the next delegation by replaying the previous user prompt. If a just-finished
-    capability already recorded the sub-effect named in that prompt, replaying it sends the operator back to a
-    completed proof loop. Use the latest execute_capability tool result as the source of truth and advance to
-    the next deterministic capability.
-    """
-    if not instruction:
-        return None
-    terminal = _terminal_execute_capability_payload(_state_messages(state))
-    if not terminal or str(terminal.get("verdict") or "").casefold() != "achieved":
-        return None
-    recorded = _terminal_recorded_effects(terminal)
-    if not recorded:
-        return None
-
-    for effect in recorded:
-        parsed_context = _parse_kerberos_context_effect_text(effect)
-        if parsed_context:
-            domain, callback_id = parsed_context
-            if not _handoff_is_stale_context_or_dcsync_request(instruction, domain):
-                continue
-            netbios = _netbios_from_domain(domain)
-            user = f"{netbios}\\krbtgt" if netbios else f"{domain}\\krbtgt"
-            return _handoff_directive(
-                "Mythic_Operator",
-                f"Tool-result evidence in this run already recorded `kerberos-context:{domain}@callback:{callback_id}`. "
-                "Do not repeat Domain Admins membership checks, klist/PAC refresh, or C$ proof for that same "
-                f"context. Execute the next capability now: DCSync `{user}` from callback {callback_id} against "
-                f"`{domain}` using the payload-native `dcsync` command or `execute_capability` for "
-                f"`dcsync-krbtgt` if available. Record `krbtgt-hash:{domain}` from the real secret material "
-                "before ticket forging or any parent/forest hop. With this domain-qualified user, an 8439 is a "
-                "replication refusal like 8453: if DCSync fails with either after the recorded Kerberos context, "
-                "surface that as a rights/context blocker instead of re-running the completed Kerberos proof.",
-                f"DCSync {domain}",
-            )
-
-    return None
-
-
-def _terminal_recorded_effects(payload: dict[str, Any]) -> list[str]:
-    effects: list[str] = []
-    for key in ("recorded_effects", "satisfied_effects"):
-        values = payload.get(key)
-        if isinstance(values, list):
-            effects.extend(str(item).strip() for item in values if str(item).strip())
-    action = payload.get("action")
-    if isinstance(action, dict):
-        values = action.get("effects")
-        if isinstance(values, list) and effects:
-            # Action effects are plan-shaped; include them only when the terminal payload also recorded an effect.
-            effects.extend(str(item).strip() for item in values if str(item).strip())
-    return list(dict.fromkeys(effects))
-
-
-def _parse_kerberos_context_effect_text(effect: str) -> tuple[str, str] | None:
-    match = re.match(r"^kerberos-context:([^@\s]+)@callback:(\d+)$", str(effect or "").strip(), re.IGNORECASE)
-    if not match:
-        return None
-    return match.group(1).casefold(), match.group(2)
-
-
-def _handoff_is_stale_context_or_dcsync_request(instruction: str, domain: str) -> bool:
-    domain_key = _safe_lower(domain)
-    netbios = _safe_lower(_netbios_from_domain(domain))
-    mentions_domain = domain_key in instruction or (netbios and netbios in instruction)
-    if not mentions_domain:
-        return False
-    progress_terms = ("continue", "autonomous", "solve", "objective", "essos", "dcsync", "krbtgt")
-    stale_terms = (
-        "kerberos",
-        "ticket",
-        "pac",
-        "klist",
-        "c$",
-        "domain admins",
-        "membership",
-        "context",
-        "dcsync",
-        "krbtgt",
-    )
-    return any(term in instruction for term in progress_terms) and any(term in instruction for term in stale_terms)
-
-
-def _netbios_from_domain(domain: str) -> str:
-    first = str(domain or "").split(".", 1)[0].strip()
-    return first.upper()
-
-
-def _state_messages(state: dict, channel_keys: tuple[str, ...] | None = None) -> list[AnyMessage]:
-    keys = channel_keys or (
-        "messages",
-        "supervisor_messages",
-        "mythic_operator_messages",
-        "mythic_payload_messages",
-        "bloodhound_messages",
-        "mcp_manager_messages",
-        "generalist_messages",
-        "sandbox_messages",
-        "autonomous_executor_messages",
-    )
-    messages: list[AnyMessage] = []
-    for key in keys:
-        value = state.get(key, []) if isinstance(state, dict) else []
-        if isinstance(value, list):
-            messages.extend(msg for msg in value if isinstance(msg, BaseMessage))
-    return messages
-
-
-def _observed_handoff_facts(state: dict) -> dict[str, Any]:
-    messages = _state_messages(state)
-    tool_text = "\n".join(
-        _message_content_as_text(msg.content)
-        for msg in messages
-        if isinstance(msg, ToolMessage)
-    )
-    graph_verified = bool(re.search(
-        r"(?:graph[_ -]?verified)[\"'\s:=]+true\b",
-        tool_text,
-        re.IGNORECASE,
-    ))
-    return {
-        "graph_verified": graph_verified,
-        "terminal_capability": _terminal_execute_capability_payload(messages),
-    }
-
-
-def _requests_collection_confirmation(instruction: str) -> bool:
-    if not instruction:
-        return False
-    collection_terms = (
-        "sharphound",
-        "bloodhound zip",
-        "ingest_collection",
-        "graph_verified",
-        "domain_info was empty",
-    )
-    phase_terms = (
-        "zip",
-        "download",
-        "ingest",
-        "completion",
-        "collection",
-        "list c:\\users\\public",
-        "do not rerun",
-        "do not re-run",
-    )
-    return any(term in instruction for term in collection_terms) and any(
-        term in instruction for term in phase_terms
-    )
-
-
-def _terminal_capability_task_summary(payload: dict[str, Any]) -> str:
-    issued = payload.get("issued") if isinstance(payload.get("issued"), list) else []
-    task_ids: list[str] = []
-    for item in issued:
-        if not isinstance(item, dict):
-            continue
-        task_id = item.get("task_id") or item.get("mythic_task_id")
-        if task_id:
-            task_ids.append(str(task_id))
-    if not task_ids:
-        return ""
-    return f" on Mythic task(s) {', '.join(task_ids[:6])}"
-
-
-def _recent_channel_text(state: dict, channel_keys: tuple[str, ...], limit: int = 8) -> str:
-    parts: list[str] = []
-    for key in channel_keys:
-        for msg in list(state.get(key, []) or [])[-limit:]:
-            content = getattr(msg, "content", "")
-            if content:
-                parts.append(str(content))
-    return "\n".join(parts[-limit:])
-
-
-def _safe_lower(value: Any) -> str:
-    return str(value or "").casefold()
-
-
-def _extract_callback_id(text: str) -> str:
-    for pattern in (r"callback[:\s]+(\d+)", r"callback@?:(\d+)", r"callback\s+\*\*(\d+)\*\*"):
-        match = re.search(pattern, text, re.IGNORECASE)
-        if match:
-            return match.group(1)
-    return ""
 
 sessions: dict[str, Model] = {}
 

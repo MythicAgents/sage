@@ -32,15 +32,18 @@ from typing import Any
 
 CONTRACT_VERSION = 1
 HANDOFF_METADATA_VERSION = 3
-KNOWN_WORKERS = frozenset({
+# Worker nodes of the built graph: the only owners a handback may route to.
+ROUTABLE_WORKERS = frozenset({
     "Generalist",
     "Mythic_Operator",
     "Mythic_Payload",
     "BloodHound",
     "MCP_Manager",
     "Sandbox",
-    "Autonomous_Executor",
 })
+# Owners a record may name. `Autonomous_Executor` is the retired legacy executor's label: old checkpoints and the
+# controller's collection projection still carry it, but it is no longer a graph node.
+KNOWN_WORKERS = ROUTABLE_WORKERS | {"Autonomous_Executor"}
 
 
 class Outcome(str, Enum):
@@ -280,7 +283,7 @@ def build_handoff_metadata(
         return None
     if (
         not isinstance(next_owner, str)
-        or next_owner not in {*KNOWN_WORKERS, ""}
+        or next_owner not in {*ROUTABLE_WORKERS, ""}
         or next_owner == source_worker
         or not isinstance(verified_revision, str)
     ):
@@ -343,7 +346,10 @@ def latest_admitted_handoff(messages: list[Any], current_turn_id: str) -> tuple[
         or metadata.get("source_worker") not in KNOWN_WORKERS
         or metadata.get("source_turn_id") != current_turn_id
         or metadata.get("outcome") not in {item.value for item in Outcome}
-        or metadata.get("next_owner") not in {*KNOWN_WORKERS, ""}
+        or metadata.get("next_owner") not in {*ROUTABLE_WORKERS, ""}
+        # A progress outcome routes back to its source worker, which must be a graph node too.
+        or (metadata.get("outcome") == Outcome.PROGRESS.value
+            and metadata.get("source_worker") not in ROUTABLE_WORKERS)
         or not isinstance(metadata.get("outcome_id"), str)
         or len(metadata.get("outcome_id", "")) != 64
         or not isinstance(metadata.get("verified_revision"), str)

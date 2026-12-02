@@ -46,7 +46,6 @@ def _assemble(model, operator, payload, supervisor):
     model._bloodhound_agent = lambda: idle
     model._mcp_manager_agent = lambda: idle
     model._sandbox_agent = lambda: idle
-    model._autonomous_executor_node = idle
     model._rebuild_graph()
     return model.graph
 

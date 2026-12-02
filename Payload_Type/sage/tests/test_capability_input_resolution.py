@@ -9,7 +9,7 @@ A step that can reach `achieved` before the unfilled placeholder (the current-co
 it reads, `proof_unc`) keeps the request from being refused early.
 
 Fixtures run the production executor, binder, builder, adapter, proved-key ledger, worker handback, supervised card
-flow and autonomous executor node; only Mythic's issue/wait seam is inert, and every domain, SID and key is
+flow and the controller's execute seam; only Mythic's issue/wait seam is inert, and every domain, SID and key is
 synthetic (`lab.local`, `north.lab.local`).
 """
 
@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ai" / "langgraph"))
@@ -202,26 +202,34 @@ def test_conversation_still_denies(monkeypatch, tmp_path):
     assert run.cards == [] and run.issued == []
 
 
-def test_the_autonomous_executor_entry_gets_the_same_refusal(monkeypatch, tmp_path):
-    mt, _ = _client(monkeypatch, tmp_path, "same-domain")
-    m = model.Model.__new__(model.Model)
-    m._autonomous_solve = True
-    m.mythic_client = mt
-    m._message_seq = 0
-    m.state = {"_message_seq": 0}
-    action = {"name": "ensure-kerberos-context", "target": f"domain={PARENT}", "effects": [],
-              "intent": {"capability": "ensure-kerberos-context", "domain": PARENT}}
-    inputs = {"callback_id": "13", "source_domain": PARENT, "target_domain": PARENT, "timeout": 5}
-    instruction = ("AUTONOMOUS STEP DRIVER: test\n"
-                   f"`action={json.dumps(action, sort_keys=True)}`\n`inputs={json.dumps(inputs, sort_keys=True)}`")
-    state = {"messages": [], "supervisor_messages": [], "mythic_operator_messages": [], "bloodhound_messages": [],
-             "autonomous_executor_messages": [HumanMessage(content=instruction)]}
-    calls: dict = {}
+def test_the_controller_entry_gets_the_same_refusal(monkeypatch, tmp_path):
+    """Auto's only frontier executor, the controller, reaches the executor through its own execute seam."""
+    from test_step_bounds import _bound_forge_script, _live_on_13, _proved_krbtgt_client, _rescope_run
 
-    with _split_issue(lambda: "ok", calls, display_id=lambda: 30 + len(calls.get("issued", []))):
-        command = asyncio.run(m._autonomous_executor_node(state))
+    mt, split_issue = _proved_krbtgt_client(monkeypatch, tmp_path)
+    _live_on_13(mt, monkeypatch)
+    mt._resolve_domain_controller_host = lambda domain: asyncio.sleep(0, result="")  # BloodHound knows no DC
+    executed: list[str] = []
+    execute = mt.execute_capability
 
-    assert _issued(calls) == []
-    _assert_refused(json.loads(command.update["messages"][0].content), PARENT)
-    report = command.update["supervisor_messages"][0].content
-    assert "kerberos_service_resource" in report and "Task IDs: none issued" in report, report
+    async def observed(action, inputs=None):
+        result = await execute(action, inputs)
+        executed.append(result)
+        return result
+
+    mt.execute_capability = observed
+
+    def select_the_sole_forge(messages):  # the controller's policy picks the one forge candidate (a scripted choice)
+        [candidate] = json.loads(messages[-1].content)["candidates"]
+        assert candidate["name"] == "forge-golden-ticket", candidate
+        return AIMessage(content=json.dumps({"disposition": "select", "candidate_id": candidate["candidate_id"]}))
+
+    run = asyncio.run(_rescope_run(mt, split_issue, _bound_forge_script(), mode="auto",
+                                   policy_answers=[select_the_sole_forge] * 4))
+
+    assert run.cards == [] and run.issued == [], [issue["command_name"] for issue in run.issued]
+    assert executed, "the controller never reached the executor"
+    for raw in executed:
+        result = json.loads(raw)
+        assert result["issued"] == [] and result["missing"] == ["kerberos_service_resource"], result
+        assert result["stopped_after"] == "unresolved_inputs", result
