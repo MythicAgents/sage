@@ -1,0 +1,155 @@
+{
+  "provenance": "Live controller policy calls from the 2026-12-02 channel-goal attempt (supervised channel goal, frontier policy), read from the installed Phoenix trace (spans named ChatOpenAI carrying a candidate_set_hash). Model bedrock-claude-4-6-sonnet via LiteLLM. Each row keeps the request's candidate list, the selection contract fields the parser reads, and the model's raw reply verbatim; the engagement snapshot and ledger sent with the request are omitted because the parser does not read them.",
+  "consumer": "ai/langgraph/policy.py HybridPolicy.select -> AutonomousController._policy_select identity checks",
+  "rows": [
+    {
+      "phoenix_span_id": 109,
+      "model": "bedrock-claude-4-6-sonnet",
+      "objective": "Obtain domain admin on north.sevenkingdoms.local",
+      "candidates": [
+        {
+          "candidate_id": "candidate:sha256:007df894332d5b3b452a56829ec68fb625fc70d7032f880c5201254ce2f41f04",
+          "effects": [
+            "system-exec:gpo:starkwallpaper@north.sevenkingdoms.local",
+            "da:north.sevenkingdoms.local"
+          ],
+          "name": "gpo-controlled-system-exec",
+          "operational_cost": {
+            "execution_scope": "domain-policy",
+            "expected_wait_seconds": 300,
+            "interaction_class": "propagation-bound",
+            "requires_propagation_wait": true,
+            "wait_reasons": [
+              "group-policy-refresh"
+            ]
+          },
+          "preconditions": [
+            "generic-write:gpo:starkwallpaper",
+            "gpo-domain:starkwallpaper:north.sevenkingdoms.local",
+            "live-foothold:north.sevenkingdoms.local"
+          ],
+          "reason": "controlled GPO can deliver a computer-side SYSTEM action; prove execution before chaining; BloodHound scope includes host(s): castelblack, winterfell; BloodHound scope includes DC host(s): winterfell",
+          "target": "gpo=starkwallpaper;domain=north.sevenkingdoms.local"
+        }
+      ],
+      "candidate_set_hash": "sha256:5a58bbcc43e00961b7996e1f89f686201cb8cd527731c081a69a572779597812",
+      "reply": "```json\n{\n  \"disposition\": \"select\",\n  \"candidate_id\": \"candidate:sha256:007df894332d5b3b452a56829ec68fb625fc70d7032f880c5201254ce2f41f04\",\n  \"rationale\": \"All preconditions are satisfied: generic-write:gpo:starkwallpaper and gpo-domain:starkwallpaper:north.sevenkingdoms.local are confirmed graph facts, and a live medium-integrity foothold exists on CASTELBLACK in north.sevenkingdoms.local. The GPO affects both castelblack and winterfell (the DC), making this the direct path to domain admin on north.sevenkingdoms.local as required by the objective.\",\n  \"confidence\": 0.93,\n  \"expected_evidence\": \"SYSTEM-level callback from a host in north.sevenkingdoms.local (castelblack or winterfell) after GPO refresh, confirming da:north.sevenkingdoms.local effect\"\n}\n```",
+      "selected_candidate_id": "candidate:sha256:007df894332d5b3b452a56829ec68fb625fc70d7032f880c5201254ce2f41f04"
+    },
+    {
+      "phoenix_span_id": 124,
+      "model": "bedrock-claude-4-6-sonnet",
+      "objective": "Obtain domain admin on north.sevenkingdoms.local",
+      "candidates": [
+        {
+          "candidate_id": "candidate:sha256:52036b211664ed308eedfe7fa3fd4d0314e24e92527a334b5871113b9866c0fe",
+          "effects": [
+            "graph-collected"
+          ],
+          "name": "collect-graph",
+          "operational_cost": {
+            "execution_scope": "direct",
+            "expected_wait_seconds": 0,
+            "interaction_class": "direct",
+            "requires_propagation_wait": false,
+            "wait_reasons": []
+          },
+          "preconditions": [],
+          "reason": "refresh graph observations required by the current state",
+          "target": "north.sevenkingdoms.local|baseline|scope:sevenkingdoms.local"
+        }
+      ],
+      "candidate_set_hash": "sha256:29f4a7be592c591cde892890a9a59f5faa290a99e48e6ab6a656565163f7ed25",
+      "reply": "```json\n{\n  \"candidate_id\": \"candidate:sha256:52036b211664ed308eedfe7fa3fd4d0314e24e92527a334b5871113b9866c0fe\",\n  \"disposition\": \"select\",\n  \"confidence\": 0.92,\n  \"rationale\": \"The graph has been built for north.sevenkingdoms.local but not yet for sevenkingdoms.local scope. The only candidate on the frontier is collect-graph targeting north.sevenkingdoms.local|baseline|scope:sevenkingdoms.local, which will extend graph observations into the trusted sevenkingdoms.local domain. This is the necessary next step to identify attack paths toward domain admin on north.sevenkingdoms.local via the trust relationship already confirmed.\",\n  \"expected_evidence\": \"graph-collected effect for sevenkingdoms.local scope, revealing additional trust paths, principals, or GPO relationships usable to escalate to domain admin on north.sevenkingdoms.local\"\n}\n```",
+      "selected_candidate_id": "candidate:sha256:52036b211664ed308eedfe7fa3fd4d0314e24e92527a334b5871113b9866c0fe"
+    },
+    {
+      "phoenix_span_id": 167,
+      "model": "bedrock-claude-4-6-sonnet",
+      "objective": "Proceed.",
+      "candidates": [
+        {
+          "candidate_id": "candidate:sha256:007df894332d5b3b452a56829ec68fb625fc70d7032f880c5201254ce2f41f04",
+          "effects": [
+            "system-exec:gpo:starkwallpaper@north.sevenkingdoms.local",
+            "da:north.sevenkingdoms.local"
+          ],
+          "name": "gpo-controlled-system-exec",
+          "operational_cost": {
+            "execution_scope": "domain-policy",
+            "expected_wait_seconds": 300,
+            "interaction_class": "propagation-bound",
+            "requires_propagation_wait": true,
+            "wait_reasons": [
+              "group-policy-refresh"
+            ]
+          },
+          "preconditions": [
+            "generic-write:gpo:starkwallpaper",
+            "gpo-domain:starkwallpaper:north.sevenkingdoms.local",
+            "live-foothold:north.sevenkingdoms.local"
+          ],
+          "reason": "controlled GPO can deliver a computer-side SYSTEM action; prove execution before chaining; BloodHound scope includes host(s): castelblack, winterfell; BloodHound scope includes DC host(s): winterfell",
+          "target": "gpo=starkwallpaper;domain=north.sevenkingdoms.local"
+        }
+      ],
+      "candidate_set_hash": "sha256:5a58bbcc43e00961b7996e1f89f686201cb8cd527731c081a69a572779597812",
+      "reply": "```json\n{\n  \"disposition\": \"select\",\n  \"candidate_id\": \"candidate:sha256:007df894332d5b3b452a56829ec68fb625fc70d7032f880c5201254ce2f41f04\",\n  \"confidence\": 0.9,\n  \"rationale\": \"All preconditions are satisfied: generic-write:gpo:starkwallpaper and gpo-domain:starkwallpaper:north.sevenkingdoms.local are confirmed graph facts, and a live medium-integrity foothold exists on CASTELBLACK in north.sevenkingdoms.local. The GPO affects both castelblack and winterfell (a DC), making this the correct next step toward domain admin via GPO-delivered SYSTEM execution.\",\n  \"expected_evidence\": \"Mythic task callback confirming SYSTEM-level execution on a host in scope (castelblack or winterfell), yielding system-exec:gpo:starkwallpaper@north.sevenkingdoms.local and da:north.sevenkingdoms.local effects after GPO propagation.\"\n}\n```",
+      "selected_candidate_id": "candidate:sha256:007df894332d5b3b452a56829ec68fb625fc70d7032f880c5201254ce2f41f04"
+    },
+    {
+      "phoenix_span_id": 180,
+      "model": "bedrock-claude-4-6-sonnet",
+      "objective": "Proceed.",
+      "candidates": [
+        {
+          "candidate_id": "candidate:sha256:29740c3769bbae1436d70f8d5a3bc5848d198d11b0ba2a9a3a89d67fbbd8185d",
+          "effects": [
+            "graph-collected"
+          ],
+          "name": "collect-graph",
+          "operational_cost": {
+            "execution_scope": "direct",
+            "expected_wait_seconds": 0,
+            "interaction_class": "direct",
+            "requires_propagation_wait": false,
+            "wait_reasons": []
+          },
+          "preconditions": [],
+          "reason": "refresh graph observations required by the current state",
+          "target": "north.sevenkingdoms.local|baseline"
+        }
+      ],
+      "candidate_set_hash": "sha256:08d0e7b71c4d59a8784fb47298e0934b60bd3289e70ccfad34411feb8aaab81d",
+      "reply": "```json\n{\n  \"candidate_id\": \"candidate:sha256:29740c3769bbae1436d70f8d5a3bc5848d198d11b0ba2a9a3a89d67fbbd8185d\",\n  \"confidence\": 0.9,\n  \"disposition\": \"select\",\n  \"expected_evidence\": \"graph-collected effect confirming refreshed graph observations for north.sevenkingdoms.local baseline\",\n  \"rationale\": \"The objective is 'Proceed.' and the only candidate on the frontier is collect-graph for north.sevenkingdoms.local baseline. The graph was previously built (graph-built achieved), but the candidate reason indicates a refresh of graph observations is required by the current state. This is the sole available action and aligns with progressing the engagement.\"\n}\n```",
+      "selected_candidate_id": "candidate:sha256:29740c3769bbae1436d70f8d5a3bc5848d198d11b0ba2a9a3a89d67fbbd8185d"
+    },
+    {
+      "phoenix_span_id": 193,
+      "model": "bedrock-claude-4-6-sonnet",
+      "objective": "Proceed.",
+      "candidates": [
+        {
+          "candidate_id": "candidate:sha256:52036b211664ed308eedfe7fa3fd4d0314e24e92527a334b5871113b9866c0fe",
+          "effects": [
+            "graph-collected"
+          ],
+          "name": "collect-graph",
+          "operational_cost": {
+            "execution_scope": "direct",
+            "expected_wait_seconds": 0,
+            "interaction_class": "direct",
+            "requires_propagation_wait": false,
+            "wait_reasons": []
+          },
+          "preconditions": [],
+          "reason": "refresh graph observations required by the current state",
+          "target": "north.sevenkingdoms.local|baseline|scope:sevenkingdoms.local"
+        }
+      ],
+      "candidate_set_hash": "sha256:29f4a7be592c591cde892890a9a59f5faa290a99e48e6ab6a656565163f7ed25",
+      "reply": "```json\n{\n  \"candidate_id\": \"candidate:sha256:52036b211664ed308eedfe7fa3fd4d0314e24e92527a334b5871113b9866c0fe\",\n  \"confidence\": 0.9,\n  \"disposition\": \"select\",\n  \"expected_evidence\": \"graph-collected effect for sevenkingdoms.local scope\",\n  \"rationale\": \"The graph has been built for north.sevenkingdoms.local but the trust edge to sevenkingdoms.local is identified and the objective path indicates sevenkingdoms.local needs graph collection. The single frontier candidate collects the graph for that scope, which is the logical next step to proceed.\"\n}\n```",
+      "selected_candidate_id": "candidate:sha256:52036b211664ed308eedfe7fa3fd4d0314e24e92527a334b5871113b9866c0fe"
+    }
+  ]
+}

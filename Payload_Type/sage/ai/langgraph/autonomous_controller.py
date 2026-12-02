@@ -77,6 +77,7 @@ STATUS_BUDGET = "halted_budget"               # token or wall-clock budget exhau
 STATUS_MAX_CYCLES = "halted_max_cycles"       # absolute cycle backstop
 STATUS_ABORTED = "halted_aborted"             # operator stop requested between cycles (cooperative kill switch)
 STATUS_REFUSAL = "halted_refusal"             # completed model response refused the request
+STATUS_ANSWERED = "answered"                  # the selector closed the request (actions complete / response emitted)
 
 
 @dataclass
@@ -327,7 +328,9 @@ class AutonomousController:
                  recovery_store: Any | None = None,
                  recovery_binding: dict[str, Any] | None = None,
                  recovery_state: dict[str, Any] | None = None,
-                 recovery_resources: Callable[[], dict[str, Any]] | None = None):
+                 recovery_resources: Callable[[], dict[str, Any]] | None = None,
+                 step_policy: Any | None = None,
+                 stall_detector: wo.StepStallDetector | None = None):
         self._observe = observe
         self._execute = execute
         self._objective_met = objective_met
@@ -345,10 +348,16 @@ class AutonomousController:
         self._episode_id = str(episode_id or "")
         self.config = config or ControllerConfig()
         self._log = logger or (lambda _m: None)
-        self._loop = wo.LoopBreakerState()
+        # The request's one stall detector. A caller that owns the request passes its own so every step of the
+        # request (including steps after an approval resume) shares it; otherwise each run starts a fresh one.
+        self._stall_source = stall_detector
+        self._loop = stall_detector or wo.StepStallDetector()
+        # A step policy supplies selection and execution for a lane whose selector is not the frontier policy
+        # (the Supervisor/worker graph). None means the frontier policy over the injected seams below.
+        self._step_policy = step_policy
+        self._passthrough: tuple[type[BaseException], ...] = tuple(getattr(step_policy, "passthrough", ()) or ())
         self._collections = 0
         self._collection_attempts: dict[str, int] = {}
-        self._no_effect = 0
         self._recovery_store = recovery_store
         self._recovery_binding = recovery_binding
         self._recovery_state = recovery_state
@@ -515,10 +524,16 @@ class AutonomousController:
                             value = await asyncio.wait_for(value, min(timeout_candidates))
                         else:
                             value = await value
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as e:
+                if self._passthrough and isinstance(e, self._passthrough):
+                    raise
                 status = "timeout"
                 value = f"{name} exceeded seam_timeout_s={self.config.seam_timeout_s}"
             except Exception as e:  # a live observe/execute WILL occasionally throw; convert, don't crash the loop
+                if self._passthrough and isinstance(e, self._passthrough):
+                    # A step policy's own control exceptions (stop, recursion budget, failures its caller
+                    # reports) keep their existing handling outside the driver.
+                    raise
                 status = "error"
                 value = f"{name} raised {type(e).__name__}: {e}"
             _tracing.record_seam_outcome(span, status, None if status == "ok" else value)
@@ -603,11 +618,10 @@ class AutonomousController:
     async def _run(self) -> ControllerResult:
         # Per-solve reset (a Sage Model may reuse one controller across solves; never leak a prior objective's
         # blockers/counters across solves).
-        self._loop = wo.LoopBreakerState()
+        self._loop = self._stall_source or wo.StepStallDetector()
         self._current_cycle = 0  # span attribute only; never read by control flow
         self._collections = 0
         self._collection_attempts = {}
-        self._no_effect = 0
         cycles: list[CycleRecord] = []
         decisions: list[Any] = []
         transactions: list[dict[str, Any]] = []
@@ -627,7 +641,7 @@ class AutonomousController:
             achieved = set(saved["achieved_effects"])
             self._collections = int(saved["collections"])
             self._collection_attempts = dict(saved["collection_attempts"])
-            self._no_effect = int(saved["no_effect"])
+            self._loop.no_effect = int(saved["no_effect"])
             self._loop.progress_epoch = int(saved["loop_progress_epoch"])
             self._loop.last_turn_key = str(saved["loop_last_turn_key"])
             self._loop.outcomes = [wo.WorkerOutcome.from_dict(item) for item in saved["loop_outcomes"]]
@@ -641,7 +655,7 @@ class AutonomousController:
                 "achieved_effects": sorted(achieved),
                 "collections": self._collections,
                 "collection_attempts": dict(self._collection_attempts),
-                "no_effect": self._no_effect,
+                "no_effect": self._loop.no_effect,
                 "loop_progress_epoch": self._loop.progress_epoch,
                 "loop_last_turn_key": self._loop.last_turn_key,
                 "loop_outcomes": [item.to_dict() for item in self._loop.outcomes],
@@ -713,13 +727,26 @@ class AutonomousController:
                 if over:
                     return done(STATUS_BUDGET, over)
 
-                # 3) Compute collection and capability candidates once so policy sees the complete peer set.
-                frontier = list(self._frontier_fn(state) or [])
                 action = None
                 decision = None
                 phase = ""
                 need = False
-                if self._needs_collection is not None and self._collect is not None:
+                frontier: list[Any] = []
+                if self._step_policy is not None:
+                    # 3') A step policy's selector chooses the step: one admitted assignment, or a terminal.
+                    st, picked = await self._seam(lambda: self._step_policy.select(state), "policy_select")
+                    if st != "ok" or not isinstance(picked, dict):
+                        blocker = {"reason": f"step selection unavailable: {picked}"}
+                        return done(STATUS_NO_ACTION, "step policy produced no selection")
+                    if picked.get("terminal"):
+                        blocker = picked.get("blocker")
+                        return done(str(picked["status"]), str(picked.get("reason") or ""))
+                    action = picked["action"]
+                    phase = str(picked.get("phase") or "execute")
+                # 3) Compute collection and capability candidates once so policy sees the complete peer set.
+                if self._step_policy is None:
+                    frontier = list(self._frontier_fn(state) or [])
+                if self._step_policy is None and self._needs_collection is not None and self._collect is not None:
                     st, requested = await self._seam(lambda: self._needs_collection(state), "needs_collection")
                     if st == "ok":
                         need = requested
@@ -819,7 +846,9 @@ class AutonomousController:
                         phase = "execute"
 
                 # 4) Resolve the already-computed capability frontier when collection was absent or not selected.
-                if action is None and not frontier:
+                if self._step_policy is not None:
+                    pass
+                elif action is None and not frontier:
                     if self._policy is not None:
                         blocker = {
                             "reason": "no admissible capability action from observed state",
@@ -880,8 +909,14 @@ class AutonomousController:
                 expected = _action_effects(action)
 
                 # 6) execute (exception/timeout -> a blocker result, never a crash or a silent success)
-                transactions.append(_transaction_record("capability", name, target, decision))
-                est, eres = await self._execute_seam(action, decision)
+                transactions.append(_transaction_record(
+                    "capability" if self._step_policy is None else str(getattr(self._step_policy, "step_kind", "step")),
+                    name, target, decision,
+                ))
+                if self._step_policy is not None:
+                    est, eres = await self._seam(lambda: self._step_policy.execute(action), "execute")
+                else:
+                    est, eres = await self._execute_seam(action, decision)
                 result = _parse_result(eres) if est == "ok" else {"ok": False, "reason": f"{est}: {eres}"}
 
                 # 7) verify — re-observe and diff achieved effects; PROGRESS is attributed to THIS action's expected
@@ -907,6 +942,19 @@ class AutonomousController:
                 self._log(f"cycle {cycle}: {phase} {name}->{target} ok={result.get('ok')} "
                           f"progressed={progressed} new_effects={new_effects}")
 
+                halt_status = str(result.get("halt_status") or "")
+                if halt_status:
+                    # The step itself ended the request (a stop, or a stall its own lane's progress rule detected
+                    # through the shared detector); the step policy already reported it to the operator.
+                    blocker = result.get("blocker") if isinstance(result.get("blocker"), dict) else None
+                    return done(halt_status, str(result.get("halt_reason") or ""))
+                if not getattr(self._step_policy, "effect_progress", True):
+                    # Delegation steps report their progress to the shared detector from inside the step, by the
+                    # graph lane's rule (a new non-repeat Mythic task); effect-attributed checks do not apply.
+                    self._recovery_snapshot.update(snapshot())
+                    self._recovery_write("clean")
+                    continue
+
                 zero_retry_blocker = _trajectory_zero_retry_blocker(result, progressed=progressed)
                 if zero_retry_blocker is not None:
                     blocker = {
@@ -924,7 +972,7 @@ class AutonomousController:
                 #    real retry after a verified state change is not over-suppressed, a self-reported success with no
                 #    verified effect cannot mask a loop, AND a slow/idempotent real success is not mislabeled a
                 #    blocker. Same blocker + same epoch -> STOP (kills the 1116 redelegation tail).
-                should_stop = wo.observe_capability_outcome(self._loop, name or target, result,
+                should_stop = self._loop.observe_capability(name or target, result,
                                                             turn_key=str(cycle), progressed=progressed)
                 if should_stop:
                     blocker = {"capability": name, "reason": str(result.get("reason") or result.get("error") or ""),
@@ -935,15 +983,11 @@ class AutonomousController:
                     return done(STATUS_BLOCKED, f"terminal blocker on {name}: same blocker recurred without progress")
 
                 # 9) no-progress stop-loss
-                if progressed:
-                    self._no_effect = 0
-                else:
-                    self._no_effect += 1
-                    if self._no_effect >= self.config.max_no_effect_cycles:
-                        blocker = {"reason": "no new verified effect", "last_action": name,
-                                   "achieved": sorted(achieved)}
-                        return done(STATUS_NO_PROGRESS,
-                                    f"{self._no_effect} consecutive cycles produced no new verified effect")
+                if self._loop.observe_effect_step(progressed, self.config.max_no_effect_cycles):
+                    blocker = {"reason": "no new verified effect", "last_action": name,
+                               "achieved": sorted(achieved)}
+                    return done(STATUS_NO_PROGRESS,
+                                f"{self._loop.no_effect} consecutive cycles produced no new verified effect")
 
                 self._recovery_snapshot.update(snapshot())
                 self._recovery_write("clean")

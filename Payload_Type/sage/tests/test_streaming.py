@@ -290,8 +290,13 @@ class TestStateManagement:
     """Tests for state management during streaming."""
 
     def test_isc16_state_updated_incrementally(self):
-        """self.state channels updated incrementally during astream loop."""
-        invoke_src = get_method_source("invoke")
+        """self.state channels updated incrementally during the astream loop.
+
+        The loop is the request-step driver's phase runner (``_run_graph_phase``), which invoke, the approval
+        resume and the continuation all reach through ``_run_graph_steps``.
+        """
+        invoke_src = get_method_source("_run_graph_phase")
+        assert "_run_graph_steps" in get_method_source("invoke")
         # Must extend channels (not replace) since astream yields deltas
         assert ".extend(" in invoke_src, (
             "invoke() must extend state channels with event data (not replace)"
@@ -390,14 +395,16 @@ class TestRecursionHandling:
         """handle_continuation_response resumes with configured recursion budget."""
         continuation_src = get_method_source("handle_continuation_response")
         assert continuation_src, "handle_continuation_response must exist"
-        assert "_graph_run_config" in continuation_src, (
+        # The continuation runs through the request-step driver, whose phase runner uses the central config.
+        assert "_run_graph_steps" in continuation_src
+        assert "_graph_run_config" in get_method_source("_run_graph_phase"), (
             "Continuation must use the centralized graph recursion config"
         )
         graph_config_src = get_method_source("_graph_run_config")
         assert "recursion_limit" in graph_config_src, (
             "Central graph config must set recursion_limit"
         )
-        assert "astream" in continuation_src, (
+        assert "astream" in get_method_source("_run_graph_phase"), (
             "Continuation must use astream for streaming"
         )
 

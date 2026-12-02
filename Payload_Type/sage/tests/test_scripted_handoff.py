@@ -57,7 +57,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ai.langgraph.model import Model, _create_handoff_tool  # noqa: E402
+from ai.langgraph.model import Model, _GraphStepPaused, _create_handoff_tool  # noqa: E402
 from ai.langgraph.request_contract import build_request_contract  # noqa: E402
 from sage_chat.headless import HeadlessSageChat, build_chat_request  # noqa: E402
 from sage_chat.service import bind_channel_thread_id  # noqa: E402
@@ -71,6 +71,24 @@ _FINAL_ANSWER = "One callback is alive: callback 1 on CASTELBLACK."
 # Low on purpose. The real limit is large enough that a routing bug becomes a long hang instead of a
 # fast red; a scripted conversation of this length needs only a handful of super-steps.
 _RECURSION_LIMIT = 8
+
+
+async def drive_request(model: Model, graph_input: Any, config: dict[str, Any], *, resume: bool = False) -> dict:
+    """Run one request (or one approval resume) the way production does: through the request-step driver.
+
+    The compiled graph breaks before and after every worker, so the graph alone no longer runs a request to its
+    end; ``Model._run_graph_steps`` does, one assignment per step. The config's recursion limit stays the
+    request's graph budget. Returns the checkpoint's values, as ``graph.ainvoke`` did.
+    """
+    limit = config.get("recursion_limit")
+    if limit is not None:
+        model._graph_recursion_limit = lambda: limit  # type: ignore[method-assign]
+    model._graph_request_steps = 0
+    try:
+        await model._run_graph_steps(graph_input, config["configurable"]["thread_id"], resume=resume)
+    except _GraphStepPaused:
+        pass
+    return (await model.graph.aget_state(config)).values
 
 # A supervised Mythic_Operator delegation carries a structural brief. These flows only read Mythic records,
 # so they declare a control-plane step; test_handoff_brief.py covers target-facing briefs.
@@ -166,12 +184,10 @@ class _Harness:
             model.state["messages"] = [HumanMessage(content=prompt)]
         config = model._graph_run_config("scripted-handoff-thread")
         config["recursion_limit"] = _RECURSION_LIMIT
+        values = await drive_request(model, model.state, config)
         if stream:
-            async for event in model.graph.astream(model.state, config):
-                await model._process_stream_event(event)
             self.snapshot = await model.graph.aget_state(config)
-            return self.snapshot.values
-        return await model.graph.ainvoke(model.state, config)
+        return values
 
 
 def _handoff_call() -> AIMessage:
@@ -846,7 +862,7 @@ def test_new_consultant_request_does_not_replay_prior_explicit_handback(monkeypa
             update = {"messages": [operator], "supervisor_messages": [operator],
                       "_request_id": contract.request_id,
                       "_request_lane": contract.lane.value}
-            result = await graph_model.graph.ainvoke(update, config)
+            result = await drive_request(graph_model, update, config)
         return result
 
     result = asyncio.run(run_both())

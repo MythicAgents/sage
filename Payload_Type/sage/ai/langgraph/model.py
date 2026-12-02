@@ -1706,6 +1706,146 @@ class _ProviderFilteredResponse(Exception):
         super().__init__("Model response filtered by the provider route (content_filter).")
 
 
+#: The graph's worker nodes. The graph is compiled with a static break before and after each of them, so every
+#: Supervisor selection and every worker execution returns to the request-step driver as its own phase.
+_GRAPH_WORKER_NODES: tuple[str, ...] = (
+    "Generalist", "Mythic_Operator", "Mythic_Payload", "BloodHound", "MCP_Manager", "Sandbox",
+)
+_NO_GRAPH_INPUT = object()
+#: Request-control flags a graph event may carry into the Model's state mirror.
+_GRAPH_EVENT_FLAGS: tuple[str, ...] = ("recursion_summary_requested", "recursion_handback")
+
+
+class _GraphStepPaused(BaseException):
+    """A graph step paused behind an approval card (or a guard that ended the step at its card).
+
+    Like ``_ControllerHitlPause``, it unwinds the request-step driver without being classified as a failure; the
+    operator's decision resumes the same request through the driver.
+    """
+
+
+@dataclass(frozen=True)
+class _GraphAssignment:
+    """One admitted graph assignment: the worker node the selector handed the step to."""
+    name: str
+    target: str = ""
+    preconditions: tuple[str, ...] = ()
+    effects: tuple[str, ...] = ()
+
+
+class _DelegationObservation:
+    """The graph lane's observation: the cached engagement state when the request pursues an objective."""
+
+    def __init__(self, state: Any) -> None:
+        self.state = state
+
+    def achieved_effects(self) -> set[str]:
+        if self.state is None:
+            return set()
+        try:
+            return set(self.state.achieved_effects())
+        except Exception:
+            return set()
+
+    @property
+    def objective_proved(self) -> bool:
+        if self.state is None:
+            return False
+        try:
+            from . import engagement_state as _es
+        except ImportError:  # pragma: no cover
+            import engagement_state as _es
+        return _es.objective_proved(self.state)
+
+
+class _GraphStepPolicy:
+    """The graph lane's step policy for the request-step driver (``AutonomousController``).
+
+    Selection is the existing producer: the Supervisor's admitted handoff, a worker's direct transfer, or a
+    bounded turn's first worker. Execution runs exactly that worker. Every graph call returns to the driver at a
+    static break compiled before and after each worker node, so an assignment never schedules the next step;
+    the driver checks the stop policy, the objective proof and the request's stall detector between steps.
+    """
+    passthrough: tuple[type[BaseException], ...] = (Exception,)
+    effect_progress = False
+    step_kind = "delegation"
+
+    def __init__(self, model: "Model", thread_id: str, first_input: Any, *, resume_first: bool = False,
+                 after_approval: bool = False, stop_notice: bool = True) -> None:
+        self._model = model
+        self._thread_id = thread_id
+        self._pending_input = first_input
+        self._resume_first = resume_first
+        self._after_approval = after_approval
+        self._stop_notice = stop_notice
+
+    async def _phase(self) -> str:
+        graph_input = None if self._pending_input is _NO_GRAPH_INPUT else self._pending_input
+        self._pending_input = _NO_GRAPH_INPUT
+        outcome = await self._model._run_graph_phase(
+            graph_input,
+            self._thread_id,
+            after_approval=self._after_approval,
+            stop_notice=self._stop_notice,
+        )
+        logger.debug(f"[step-driver] graph phase ended: {outcome}")
+        return outcome
+
+    def _terminal(self, outcome: str) -> dict[str, Any] | None:
+        if outcome == "card":
+            raise _GraphStepPaused()
+        if outcome == "stop":
+            reason = str(getattr(self._model, "_stop_reason", "") or "")
+            status = {
+                STOP_REASON_NO_PROGRESS: "halted_no_progress",
+                STOP_REASON_TERMINAL_BLOCKER: "halted_blocked",
+            }.get(reason, "halted_aborted")
+            return {"terminal": True, "status": status, "reason": reason or "stop requested"}
+        if outcome == "blocked":
+            return {"terminal": True, "status": "halted_blocked",
+                    "reason": "the approved action was refused at the effect boundary"}
+        if outcome == "handback":
+            return {"terminal": True, "status": "answered", "reason": "handed back to the operator"}
+        return None
+
+    async def _assignment_or_answer(self) -> dict[str, Any]:
+        pending = await self._model._graph_pending_nodes(self._thread_id)
+        workers = [node for node in pending if node in _GRAPH_WORKER_NODES]
+        logger.debug(f"[step-driver] pending graph nodes: {pending}")
+        if workers:
+            return {"action": _GraphAssignment(workers[0]), "phase": "delegate"}
+        return {"terminal": True, "status": "answered", "reason": "the selector closed the request"}
+
+    async def select(self, state: Any) -> dict[str, Any]:
+        del state
+        if self._resume_first:
+            self._resume_first = False
+            pending = await self._model._graph_pending_nodes(self._thread_id)
+            if any(node in _GRAPH_WORKER_NODES for node in pending):
+                # An approval resume continues the paused worker: its step was selected before the card.
+                return await self._assignment_or_answer()
+            # The selector itself paused at the card (a guarded Supervisor tool): the resume continues selection.
+        if self._pending_input is _NO_GRAPH_INPUT:
+            pending = await self._model._graph_pending_nodes(self._thread_id)
+            if any(node in _GRAPH_WORKER_NODES for node in pending):
+                # A worker transferred directly to another worker; that transfer is this step's selection.
+                return await self._assignment_or_answer()
+            if not pending:
+                return {"terminal": True, "status": "answered", "reason": "the selector closed the request"}
+        # New request input starts from START; otherwise the Supervisor selects the next step.
+        terminal = self._terminal(await self._phase())
+        if terminal is not None:
+            return terminal
+        return await self._assignment_or_answer()
+
+    async def execute(self, action: Any) -> dict[str, Any]:
+        del action
+        terminal = self._terminal(await self._phase())
+        if terminal is not None:
+            return {"ok": True, "halt_status": terminal["status"], "halt_reason": terminal["reason"]}
+        return {"ok": True}
+
+
 class _ControllerHitlPause(BaseException):
     """Escape the controller loop without classifying a pending approval as a capability failure.
 
@@ -6781,6 +6921,28 @@ def _headless_request_goal(goal: Any) -> Any:
     return RequestGoal(goal_id=f"headless-{digest}", kind=GoalKind.TEXT, text=text, source="headless")
 
 
+def _stall_field_property(field_name: str) -> property:
+    """Model attribute backed by the request's one stall detector; absent until the detector exists."""
+    def getter(self: Any) -> Any:
+        stall = self.__dict__.get("_step_stall")
+        if stall is None:
+            raise AttributeError(field_name)
+        return getattr(stall, field_name)
+
+    def setter(self: Any, value: Any) -> None:
+        setattr(self._request_stall_detector(), field_name, value)
+
+    return property(getter, setter)
+
+
+def _loop_breaker_get(self: Any) -> Any:
+    return self.__dict__.get("_step_stall")
+
+
+def _loop_breaker_set(self: Any, value: Any) -> None:
+    self.__dict__["_step_stall"] = value
+
+
 class Model:
     """A class to represent an LLM model with its configuration for use with Mythic commands.
     
@@ -6794,6 +6956,15 @@ class Model:
     task_id: int # The Mythic task ID, taskData.Task.ID, used for logging LLM interactions into the LangChain SQLite database in sage.db
     config: RunnableConfig | None # The LangChain configuration options for the model {"configurable": {}}
     llm: BaseChatModel | Any # The initialized LangChain BaseChatModel instance for the specified provider and model
+
+    # The request-step stall counts live in one worker_outcome.StepStallDetector per request; these names remain
+    # readable for diagnostics and older callers.
+    _nonprogress_delegations = _stall_field_property("nonprogress_delegations")
+    _neutral_delegations = _stall_field_property("neutral_delegations")
+    _pair_bounce_node = _stall_field_property("pair_bounce_node")
+    _pair_bounce_count = _stall_field_property("pair_bounce_count")
+    _pair_bounce_mixed = _stall_field_property("pair_bounce_mixed")
+    _loop_breaker = property(_loop_breaker_get, _loop_breaker_set)
     messages: list[AnyMessage]
     system_message: SystemMessage
     memory: SageAsyncSqliteSaver # The LangChain SQLite checkpointer for messages in sage.db
@@ -10295,7 +10466,14 @@ class Model:
             .add_edge("BloodHound", "Supervisor")
             .add_edge("MCP_Manager", "Supervisor")
             .add_edge("Sandbox", "Supervisor")
-            .compile(checkpointer=self.memory, name="Sage")
+            # Static breaks around every worker return each selection and each execution to the request-step
+            # driver (_run_graph_steps). They carry no interrupt value, so they are never read as an approval card.
+            .compile(
+                checkpointer=self.memory,
+                name="Sage",
+                interrupt_before=list(_GRAPH_WORKER_NODES),
+                interrupt_after=list(_GRAPH_WORKER_NODES),
+            )
         )
 
     def _refresh_graph_for_turn(self, *, force: bool = False) -> None:
@@ -12903,143 +13081,116 @@ class Model:
 
             # The streak is REQUEST-scoped, not per node. A loop that alternates nodes is still a
             # loop, and a per-node counter lets it hide by rotating.
-            if _progressed:
-                self._nonprogress_delegations = 0
-                self._neutral_delegations = 0
-                self._pair_bounce_node = ""
-                self._pair_bounce_count = 0
-                self._pair_bounce_mixed = False
-            else:
-                # Class accounting first. Analysis-only delegations stay neutral to the
-                # no-progress streak, but the neutral cap now STOPS the request
-                # instead of only warning: advisories let a purely analytical loop run
-                # until an unrelated detector happened to end it.
-                if not _attempted_effect and _returned_something:
-                    _neutral = int(getattr(self, "_neutral_delegations", 0)) + 1
-                    self._neutral_delegations = _neutral
-                    _NEUTRAL_SOFT_CAP = 6
-                    if _neutral >= _NEUTRAL_SOFT_CAP:
-                        _warn_msg = AIMessage(
+            # One request-step stall detector (worker_outcome.StepStallDetector) owns these counts; this
+            # delegation step supplies the graph lane's progress definition and renders its verdict.
+            _stall = self._request_stall_detector()
+            _verdict = _stall.observe_delegation(
+                progressed=_progressed,
+                attempted_effect=_attempted_effect,
+                returned_something=_returned_something,
+            )
+            if _verdict.kind == "neutral_stop":
+                # Analysis-only delegations stay neutral to the no-progress streak, but the neutral cap STOPS
+                # the request: advisories let a purely analytical loop run until an unrelated detector ended it.
+                _neutral = _verdict.count
+                _warn_msg = AIMessage(
+                    content=(
+                        f"🛑 **Stopped — no action.** I've been routing internally for {_neutral} "
+                        "delegations without issuing a task, attempting a guarded action, or "
+                        "completing a response, so I stopped rather than keep going.\n\n"
+                        "Nothing was executed on the target. Tell me how you'd like to proceed, "
+                        "or start a new request."
+                    ),
+                    name=node_name,
+                )
+                new_messages_from_agent = [_warn_msg]
+                self._stop_requested = True
+                self._stop_reason = STOP_REASON_NO_PROGRESS
+                logger.warning(
+                    f"🛑 [{node_name}] neutral-delegation cap {_neutral} reached — halting the "
+                    "request (no task issued, no guarded action attempted)"
+                )
+            elif _verdict.kind in {"streak", "streak_stop"}:
+                _streak = _verdict.count
+                logger.warning(
+                    f"🔁 [{node_name}] NO-PROGRESS delegation {_streak}/{_ZERO_PROGRESS_DELEGATION_CAP} — "
+                    f"task_marker={_task_marker or '(none)'} returned={len(new_messages_from_agent)}"
+                )
+                if _verdict.kind == "streak_stop":
+                    # Distinguish denial-driven halts from genuine stalls. When the operator repeatedly
+                    # declined proposed actions, use a collaborative tone instead of "no progress."
+                    if _attempted_effect:
+                        _stall_msg = AIMessage(
                             content=(
-                                f"🛑 **Stopped — no action.** I've been routing internally for {_neutral} "
-                                "delegations without issuing a task, attempting a guarded action, or "
-                                "completing a response, so I stopped rather than keep going.\n\n"
-                                "Nothing was executed on the target. Tell me how you'd like to proceed, "
-                                "or start a new request."
+                                f"I've proposed {_streak} actions that weren't approved. Rather than "
+                                "keep suggesting similar approaches, I'd like your direction on how "
+                                "to proceed.\n\n"
+                                "You can tell me what you'd like me to try instead, ask me to explain "
+                                "my reasoning, or start a new request."
                             ),
                             name=node_name,
                         )
-                        new_messages_from_agent = [_warn_msg]
-                        self._neutral_delegations = 0
-                        self._pair_bounce_node = ""
-                        self._pair_bounce_count = 0
-                        self._stop_requested = True
-                        self._stop_reason = STOP_REASON_NO_PROGRESS
-                        logger.warning(
-                            f"🛑 [{node_name}] neutral-delegation cap {_neutral} reached — halting the "
-                            "request (no task issued, no guarded action attempted)"
-                        )
-                else:
-                    _streak = int(getattr(self, "_nonprogress_delegations", 0)) + 1
-                    self._nonprogress_delegations = _streak
-                    self._neutral_delegations = 0
-                    logger.warning(
-                        f"🔁 [{node_name}] NO-PROGRESS delegation {_streak}/{_ZERO_PROGRESS_DELEGATION_CAP} — "
-                        f"task_marker={_task_marker or '(none)'} returned={len(new_messages_from_agent)}"
-                    )
-                    if _streak >= _ZERO_PROGRESS_DELEGATION_CAP:
-                        self._nonprogress_delegations = 0
-                        self._pair_bounce_node = ""
-                        self._pair_bounce_count = 0
-                        # Distinguish denial-driven halts from genuine stalls. When the
-                        # operator repeatedly declined proposed actions, use a collaborative tone
-                        # instead of "no progress."
-                        if _attempted_effect:
-                            _stall_msg = AIMessage(
-                                content=(
-                                    f"I've proposed {_streak} actions that weren't approved. Rather than "
-                                    "keep suggesting similar approaches, I'd like your direction on how "
-                                    "to proceed.\n\n"
-                                    "You can tell me what you'd like me to try instead, ask me to explain "
-                                    "my reasoning, or start a new request."
-                                ),
-                                name=node_name,
-                            )
-                        else:
-                            _stall_msg = AIMessage(
-                                content=(
-                                    f"🛑 **Stopped — no progress.** `{node_name}` was delegated this "
-                                    f"objective {_streak} times in a row without anything taking effect "
-                                    "or any new result coming back, so I stopped rather than keep "
-                                    "retrying.\n\n"
-                                    "Nothing was executed on the target by these attempts. If you "
-                                    "approved an action, check the callback's task output before "
-                                    "re-running — a completed result that never comes back is "
-                                    "indistinguishable, from here, from work that never happened.\n\n"
-                                    "Tell me how you'd like to proceed, or start a new request."
-                                ),
-                                name=node_name,
-                            )
-                        new_messages_from_agent = [_stall_msg]
-                        self._stop_requested = True
-                        self._stop_reason = STOP_REASON_NO_PROGRESS
-                        logger.warning(
-                            f"🛑 [{node_name}] no-progress backstop fired after {_streak} consecutive "
-                            f"non-progressing delegations — halting the request"
-                        )
-                if not getattr(self, "_stop_requested", False):
-                    # Widened: every non-progressed delegation counts toward the
-                    # same-node ping-pong detector, regardless of class. The hard stop needs
-                    # at least one blocked attempt in the window — a PURE-analysis window
-                    # stays advisory there (legitimate multi-query analysis must not be
-                    # truncated; the neutral cap above is that class's stop).
-                    _last_pair = str(getattr(self, "_pair_bounce_node", "") or "")
-                    if node_name == _last_pair:
-                        _bounces = int(getattr(self, "_pair_bounce_count", 0)) + 1
-                        self._pair_bounce_count = _bounces
                     else:
-                        self._pair_bounce_node = node_name
-                        self._pair_bounce_count = _bounces = 1
-                    self._pair_bounce_mixed = bool(
-                        getattr(self, "_pair_bounce_mixed", False)
-                    ) or bool(_attempted_effect)
-                    _PAIR_BOUNCE_CAP = 3
-                    if _bounces >= _PAIR_BOUNCE_CAP:
-                        if self._pair_bounce_mixed:
-                            _bounce_msg = AIMessage(
-                                content=(
-                                    f"🛑 **Stopped — routing loop.** The Supervisor and `{node_name}` "
-                                    f"have handed the same objective back and forth {_bounces} times "
-                                    "without anything taking effect, so I stopped rather than "
-                                    "continue bouncing.\n\n"
-                                    "Tell me how you'd like to proceed, or start a new request."
-                                ),
-                                name=node_name,
-                            )
-                            new_messages_from_agent = [_bounce_msg]
-                            self._stop_requested = True
-                            self._stop_reason = STOP_REASON_NO_PROGRESS
-                            logger.warning(
-                                f"🛑 [{node_name}] same-agent bounce {_bounces} with a blocked attempt "
-                                "in the window — halting the request"
-                            )
-                        else:
-                            logger.warning(
-                                f"⚠️ [{node_name}] same-agent bounce {_bounces}/{_PAIR_BOUNCE_CAP} — "
-                                "Supervisor and this agent are handing back without progress"
-                            )
-                            _bounce_msg = AIMessage(
-                                content=(
-                                    f"⚠️ `{node_name}` and the Supervisor have been handing back to each "
-                                    f"other {_bounces} times without any action taking effect. This may "
-                                    "indicate a routing loop. Tell me how you'd like to proceed."
-                                ),
-                                name=node_name,
-                                additional_kwargs={"_internal_progress_notice": True},
-                            )
-                            new_messages_from_agent = list(new_messages_from_agent) + [_bounce_msg]
-                        self._pair_bounce_count = 0
-                        self._pair_bounce_mixed = False
+                        _stall_msg = AIMessage(
+                            content=(
+                                f"🛑 **Stopped — no progress.** `{node_name}` was delegated this "
+                                f"objective {_streak} times in a row without anything taking effect "
+                                "or any new result coming back, so I stopped rather than keep "
+                                "retrying.\n\n"
+                                "Nothing was executed on the target by these attempts. If you "
+                                "approved an action, check the callback's task output before "
+                                "re-running — a completed result that never comes back is "
+                                "indistinguishable, from here, from work that never happened.\n\n"
+                                "Tell me how you'd like to proceed, or start a new request."
+                            ),
+                            name=node_name,
+                        )
+                    new_messages_from_agent = [_stall_msg]
+                    self._stop_requested = True
+                    self._stop_reason = STOP_REASON_NO_PROGRESS
+                    logger.warning(
+                        f"🛑 [{node_name}] no-progress backstop fired after {_streak} consecutive "
+                        f"non-progressing delegations — halting the request"
+                    )
+            if not _progressed and not getattr(self, "_stop_requested", False):
+                # Every non-progressed delegation counts toward the same-node ping-pong detector, regardless of
+                # class. The hard stop needs at least one blocked attempt in the window — a PURE-analysis window
+                # stays advisory (the neutral cap above is that class's stop).
+                _bounce = _stall.observe_bounce(node_name, attempted_effect=_attempted_effect)
+                _bounces = _bounce.count
+                if _bounce.kind == "bounce_stop":
+                    _bounce_msg = AIMessage(
+                        content=(
+                            f"🛑 **Stopped — routing loop.** The Supervisor and `{node_name}` "
+                            f"have handed the same objective back and forth {_bounces} times "
+                            "without anything taking effect, so I stopped rather than "
+                            "continue bouncing.\n\n"
+                            "Tell me how you'd like to proceed, or start a new request."
+                        ),
+                        name=node_name,
+                    )
+                    new_messages_from_agent = [_bounce_msg]
+                    self._stop_requested = True
+                    self._stop_reason = STOP_REASON_NO_PROGRESS
+                    logger.warning(
+                        f"🛑 [{node_name}] same-agent bounce {_bounces} with a blocked attempt "
+                        "in the window — halting the request"
+                    )
+                elif _bounce.kind == "bounce_notice":
+                    logger.warning(
+                        f"⚠️ [{node_name}] same-agent bounce {_bounces}/{_worker_outcome.DELEGATION_PAIR_BOUNCE_CAP} — "
+                        "Supervisor and this agent are handing back without progress"
+                    )
+                    _bounce_msg = AIMessage(
+                        content=(
+                            f"⚠️ `{node_name}` and the Supervisor have been handing back to each "
+                            f"other {_bounces} times without any action taking effect. This may "
+                            "indicate a routing loop. Tell me how you'd like to proceed."
+                        ),
+                        name=node_name,
+                        additional_kwargs={"_internal_progress_notice": True},
+                    )
+                    new_messages_from_agent = list(new_messages_from_agent) + [_bounce_msg]
 
             # Tag new messages with sequence numbers for chronological ordering
             # Compute from max of existing messages to avoid collisions with handoff-created messages
@@ -13919,6 +14070,19 @@ class Model:
         except Exception:
             return None
 
+    def _request_stall_detector(self) -> "_worker_outcome.StepStallDetector":
+        """The request's one stall detector; created on first use and replaced at every new request."""
+        stall = self.__dict__.get("_step_stall")
+        if not isinstance(stall, _worker_outcome.StepStallDetector):
+            upgraded = _worker_outcome.StepStallDetector()
+            if isinstance(stall, _worker_outcome.LoopBreakerState):
+                upgraded.outcomes = stall.outcomes
+                upgraded.progress_epoch = stall.progress_epoch
+                upgraded.last_turn_key = stall.last_turn_key
+            stall = upgraded
+            self.__dict__["_step_stall"] = stall
+        return stall
+
     def _note_capability_outcome(self, payload, turn_key: str = "") -> None:
         """Observe a terminal execute_capability result (control-state loop-breaker).
 
@@ -13930,16 +14094,13 @@ class Model:
         never raises into the agent loop.
         """
         try:
-            if not isinstance(payload, dict) or self._loop_breaker is None:
+            stall = self.__dict__.get("_step_stall")
+            if not isinstance(payload, dict) or stall is None:
                 return
-            try:
-                from . import worker_outcome as _wo
-            except ImportError:
-                import worker_outcome as _wo
             # All dedup (incl. the empty-turn_key guard), epoch, and decision logic lives in the pure
             # observe_capability_outcome (unit-tested) — this stays a thin, fail-open shell.
-            should_halt = _wo.observe_capability_outcome(
-                self._loop_breaker, str(payload.get("capability") or ""), payload, turn_key)
+            should_halt = _worker_outcome.observe_capability_outcome(
+                stall, str(payload.get("capability") or ""), payload, turn_key)
             if should_halt and not getattr(self, "_stop_requested", False):
                 self._stop_requested = True
                 self._stop_reason = STOP_REASON_TERMINAL_BLOCKER
@@ -13950,7 +14111,7 @@ class Model:
             pass
 
     def _objective_completion_report(self, *, require_autonomous: bool = True) -> str | None:
-        """Return a terminal objective-complete report when the observed state proves it."""
+        """Render the objective-complete report when the one shared predicate proves the objective."""
         state = self._current_engagement_state_snapshot(require_autonomous=require_autonomous)
         if state is None:
             return None
@@ -13958,69 +14119,7 @@ class Model:
             from . import engagement_state as _es
         except ImportError:
             import engagement_state as _es
-        try:
-            if not str(_es.engagement_phase(state)).startswith("COMPLETE-CANDIDATE"):
-                return None
-            objective = str(getattr(state, "objective", "") or "").strip()
-            credential_targets = _es._objective_credential_targets(objective)
-            if credential_targets and _es.objective_effects_complete(state):
-                achieved = set(state.achieved_effects())
-                evidence = []
-                for account, domain in sorted(credential_targets):
-                    for effect in sorted(achieved):
-                        if _es._credential_effect_satisfied(account, domain, {effect}):
-                            evidence.append(effect)
-                            break
-                lines = ["Objective complete: verified credential material is recorded."]
-                if objective:
-                    lines.append(f"Objective: {objective}")
-                if evidence:
-                    lines.append("Proof:")
-                    lines.extend(f"- `{effect}`" for effect in evidence)
-                lines.append(
-                    "Sage is stopping because the target objective is satisfied; "
-                    "no further capability will be executed."
-                )
-                return "\n".join(lines)
-            candidates = _es.objective_completion_candidates(state)
-            if not candidates:
-                return None
-            targets = {str(t).casefold() for t in _es._objective_target_domains(objective)}
-            if targets:
-                candidates = [
-                    c for c in candidates
-                    if str(c.get("domain", "")).strip().casefold() in targets
-                ]
-            if not candidates:
-                return None
-            candidate = candidates[0]
-            domain = str(candidate.get("domain") or "").strip()
-            lines = [
-                f"Objective complete: administrative-control proof is recorded for `{domain}`.",
-            ]
-            if objective:
-                lines.append(f"Objective: {objective}")
-            lines.append("Proof chain:")
-            proof_items = [
-                ("admin", candidate.get("admin_effect"), candidate.get("admin_task_id"), ""),
-                ("access", candidate.get("access_effect"), candidate.get("access_task_id"), candidate.get("callback_id")),
-                ("auth", candidate.get("auth_effect"), candidate.get("auth_task_id"), ""),
-                ("key", candidate.get("key_effect"), candidate.get("key_task_id"), ""),
-            ]
-            for label, effect, task_id, callback_id in proof_items:
-                effect_text = str(effect or "").strip()
-                if not effect_text:
-                    continue
-                detail = f"- {label}: `{effect_text}`"
-                if task_id:
-                    detail += f" task={task_id}"
-                if callback_id:
-                    detail += f" cb={callback_id}"
-                lines.append(detail)
-            lines.append("Sage is stopping because the target objective is satisfied; no further capability will be executed.")
-            return "\n".join(lines)
-        except Exception:
-            return None
+        return _render_objective_proof(_es.objective_proof(state))
 
     @staticmethod
     def _looks_like_explicit_objective_prompt(prompt: str) -> bool:
@@ -15711,21 +15810,8 @@ class Model:
                 )
 
         def objective_met(state):
-            try:
-                if _es.objective_effects_complete(state):
-                    return True
-                if not str(_es.engagement_phase(state)).startswith("COMPLETE-CANDIDATE"):
-                    return False
-                cands = _es.objective_completion_candidates(state)
-                targets = list(_es._objective_target_domains(getattr(state, "objective", "") or ""))
-                if targets:
-                    # domain-equivalence (lab == lab.example.local), matching real completion semantics — raw
-                    # casefold equality would drop a valid candidate and MISS completion -> over-reach.
-                    cands = [c for c in cands
-                             if any(_es._domains_equivalent(str(c.get("domain", "")), t) for t in targets)]
-                return bool(cands)
-            except Exception:
-                return False
+            # The one objective-complete predicate shared with every other lane.
+            return _es.objective_proved(state)
 
         start = asyncio.get_event_loop().time()
         started_epoch = time.time()
@@ -16000,6 +16086,7 @@ class Model:
             should_abort=lambda: bool(getattr(self, "_stop_requested", False)),  # operator kill switch between cycles
             config=cfg,
             logger=fire,
+            stall_detector=self._request_stall_detector(),
         )
         recovery_store = None
         if _recovery.enabled() and self.mode == "auto" and self.channel_id is not None:
@@ -18058,31 +18145,17 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                 "_message_seq": self._message_seq,
             }
 
-        # Resume the paused graph with the decision payload the installed middleware expects.
-        async for event in self.graph.astream(
-            Command(resume={"decisions": decisions}, update=resume_update),
-            self._graph_run_config(thread_id)
-        ):
-            if self._stop_requested:
-                logger.info("🛑 Stop requested — terminating graph execution (HITL resume)")
-                break
-            # A subsequent guarded tool call in the same supervised run interrupts again — surface
-            # the next approve/deny prompt and pause rather than silently halting.
-            if isinstance(event, dict) and "__interrupt__" in event:
-                # Minimal loop-breaker: if the just-approved action was refused at the effect boundary,
-                # this interrupt is the model re-proposing it. Surface the reason and terminalise instead
-                # of blindly re-carding the same denied action (the livelock).
-                if await self._handle_reproposal_after_denial():
-                    break
-                await self._surface_hitl_interrupt(event)
-                break
-            await self._process_stream_event(event)
-            if isinstance(event, dict) and any(
-                isinstance(update, dict) and update.get("recursion_handback")
-                for update in event.values()
-            ):
-                self.state["recursion_handback"] = True
-                break
+        # Resume the paused graph with the decision payload the installed middleware expects. The resumed
+        # worker finishes its step and the same request continues through the request-step driver.
+        try:
+            await self._run_graph_steps(
+                Command(resume={"decisions": decisions}, update=resume_update),
+                thread_id,
+                resume=True,
+                stop_notice=False,
+            )
+        except _GraphStepPaused:
+            pass
 
         # Terminalize the rejected tool events (see the snapshot note above).
         # `_close_open_tool_lifecycles` filters against the ledger's CURRENTLY-open lifecycles, so an
@@ -18667,6 +18740,162 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         self._global_step_count = 0
         self._global_step_limit_hit = False
 
+    async def _graph_pending_nodes(self, thread_id: str) -> tuple[str, ...]:
+        """The nodes the checkpoint has scheduled next; empty when the graph has ended (or cannot say)."""
+        getter = getattr(self.graph, "aget_state", None)
+        if not callable(getter):
+            return ()
+        snapshot = await getter(self._graph_run_config(thread_id))
+        return tuple(getattr(snapshot, "next", ()) or ())
+
+    async def _run_graph_phase(
+        self,
+        graph_input: Any,
+        thread_id: str,
+        *,
+        after_approval: bool = False,
+        stop_notice: bool = True,
+    ) -> str:
+        """Run the graph to its next boundary and say which: ``break`` (a static step break), ``card``, ``blocked``,
+        ``stop``, ``handback`` or ``done`` (the graph ended). Streams and records every event on the way.
+
+        The request's graph budget is counted across phases: a request may not run more graph steps than one
+        uninterrupted run could before step breaks existed.
+        """
+        limit = self._graph_recursion_limit()
+        async for event in self.graph.astream(graph_input, self._graph_run_config(thread_id)):
+            # Cooperative kill switch: an operator `exit`/stop set _stop_requested on this
+            # Model; halt before driving the next super-step so the session can't run away.
+            if self._stop_requested:
+                # No `or STOP_REASON_OPERATOR` fallback: an unset reason means an internal path we
+                # have not labelled, and guessing "operator" is precisely the bug being fixed.
+                reason = getattr(self, "_stop_reason", "")
+                logger.info(f"🛑 Stop requested (reason={reason or 'unlabelled'}) — terminating graph execution")
+                if stop_notice:
+                    await self._run_operator_stop_shielded(stop_notice_for(reason))
+                return "stop"
+
+            if isinstance(event, dict) and "__interrupt__" in event:
+                if not event["__interrupt__"]:
+                    # A static step break before or after a worker: control returns to the step driver.
+                    return "break"
+                # HITL: in supervised mode a guarded tool call interrupts here. The outer graph
+                # (which holds the checkpointer) emits a clean __interrupt__ event; surface the
+                # approve/deny prompt and pause — the graph state is checkpointed for resume.
+                if after_approval and await self._handle_reproposal_after_denial():
+                    # The just-approved action was refused at the effect boundary and this interrupt is the
+                    # model re-proposing it: report the reason and end instead of re-carding it (the livelock).
+                    return "blocked"
+                await self._surface_hitl_interrupt(event)
+                return "card"
+
+            if isinstance(event, dict) and any(update is None for update in event.values()):
+                # A node that returned no update streams as None; there is nothing in it to record or stream.
+                event = {node_name: update for node_name, update in event.items() if update is not None}
+            steps = int(getattr(self, "_graph_request_steps", 0) or 0)
+            if isinstance(event, dict):
+                steps += sum(1 for node_name in event if node_name not in ("__start__", "__end__"))
+            self._graph_request_steps = steps
+            if steps > limit:
+                raise GraphRecursionError(
+                    f"Recursion limit of {limit} reached without hitting a stop condition."
+                )
+
+            # A specialist's summarize_and_handback raises recursion_handback in its update: stop here so the
+            # Supervisor does not run another turn and ignore the handback.
+            if isinstance(event, dict) and any(
+                isinstance(update, dict) and update.get("recursion_handback") for update in event.values()
+            ):
+                logger.info("Handback detected in graph event — stopping to wait for the operator")
+                self.state["recursion_handback"] = True
+                await self._process_stream_event(event)
+                return "handback"
+
+            # Process each streaming event and stream messages to Mythic
+            await self._process_stream_event(event)
+
+            # Update self.state with new values from event
+            for node_name, state_update in event.items():
+                if node_name in ["__start__", "__end__"] or not isinstance(state_update, dict):
+                    continue
+                for ch in [
+                    "supervisor_messages",
+                    "generalist_messages",
+                    "mythic_operator_messages",
+                    "mythic_payload_messages",
+                    "mcp_manager_messages", "bloodhound_messages", "sandbox_messages",
+                    "autonomous_executor_messages",
+                    "_message_seq"
+                ]:
+                    if ch in state_update:
+                        if ch == "_message_seq":
+                            self._message_seq = state_update[ch]
+                            self.state[ch] = state_update[ch]
+                        else:
+                            # Append new messages to state (operator.add behavior). A worker re-executed on an
+                            # approval resume returns messages the mirror already holds; record each once.
+                            if ch not in self.state:
+                                self.state[ch] = []
+                            held = {_msg_id(msg) for msg in self.state[ch]}
+                            self.state[ch].extend(
+                                msg for msg in state_update[ch]
+                                if not _is_internal_human_message(msg) and _msg_id(msg) not in held
+                            )
+                for flag in _GRAPH_EVENT_FLAGS:  # state_update is a dict here (checked above)
+                    if flag in state_update:
+                        self.state[flag] = state_update[flag]
+        return "done"
+
+    async def _run_graph_steps(
+        self,
+        graph_input: Any,
+        thread_id: str,
+        *,
+        resume: bool = False,
+        stop_notice: bool = True,
+    ) -> Any:
+        """Drive a graph-lane request through the request-step driver, one assignment per step.
+
+        The same ``AutonomousController`` loop the frontier lanes use owns the steps: it checks the stop policy
+        and the shared objective proof before every selection, takes one admitted assignment (or the selector's
+        answer) from ``_GraphStepPolicy``, runs exactly that worker, and stops on the request's stall detector.
+        Raises ``_GraphStepPaused`` when a step pauses behind an approval card.
+        """
+        try:
+            from . import autonomous_controller as _ctrl
+        except ImportError:  # pragma: no cover
+            import autonomous_controller as _ctrl
+        policy = _GraphStepPolicy(
+            self,
+            thread_id,
+            graph_input,
+            resume_first=resume,
+            after_approval=resume,
+            stop_notice=stop_notice,
+        )
+        def observe() -> _DelegationObservation:
+            # Cached and I/O-free: only an objective-stop request has an engagement state to prove against.
+            return _DelegationObservation(self._current_engagement_state_snapshot(require_autonomous=True))
+
+        driver = _ctrl.AutonomousController(
+            observe=observe,
+            execute=lambda _action: {"ok": False, "reason": "graph steps execute through their step policy"},
+            objective_met=lambda observation: observation.objective_proved,
+            should_abort=lambda: bool(getattr(self, "_stop_requested", False)),
+            config=_ctrl.ControllerConfig(
+                max_cycles=None,
+                token_budget=None,
+                wall_clock_budget_s=None,
+                seam_timeout_s=None,
+            ),
+            step_policy=policy,
+            stall_detector=self._request_stall_detector(),
+        )
+        result = await driver.run()
+        if result.status == _ctrl.STATUS_COMPLETE:
+            await self._maybe_stream_objective_completion_stop()
+        return result
+
     async def invoke(self, prompt: str, is_interactive: bool = False) -> str:
         """Invoke the model with a prompt and return the response.
         :param prompt: The prompt to send to the model.
@@ -18710,21 +18939,13 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         # message in the history, but it does not replace the objective. Every other request pursues its prompt.
         effective_objective = self._request_objective_text(prompt, request_contract)
 
-        # The delegation no-progress instruments are IN-REQUEST detectors (fresh window per
-        # operator request). Cross-request repetition is handled by the failure-signature
-        # memory and the repeat-issuance flag, which live on the Mythic client instead.
-        self._nonprogress_delegations = 0
-        self._neutral_delegations = 0
-        self._pair_bounce_node = ""
-        self._pair_bounce_count = 0
-        self._pair_bounce_mixed = False
-        # Fresh control-state loop-breaker per solve (same Model-reuse hazard as the stall counters above) so a
-        # prior objective's blockers never carry into this solve (cross-solve leak).
-        try:
-            from . import worker_outcome as _wo_init
-        except ImportError:
-            import worker_outcome as _wo_init
-        self._loop_breaker = _wo_init.LoopBreakerState()
+        # One request-step stall detector per operator request: the delegation streaks, the blocker
+        # fingerprints and the capability no-effect count start fresh, so a prior objective's blockers never
+        # carry into this request. Cross-request repetition is handled by the failure-signature memory and the
+        # repeat-issuance flag, which live on the Mythic client instead.
+        self.__dict__["_step_stall"] = _worker_outcome.StepStallDetector()
+        # The objective-complete report streams once per request.
+        self._objective_completion_report_streamed = False
         # Self-describe the mission: for a controller-owned solve the prompt IS the objective, so seed it on the
         # client. _engagement_objective() adopts it as the engagement objective when none is set, so
         # completion-recognition has a parseable target instead of the opaque sage-engagement:<task> fallback
@@ -18896,93 +19117,13 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                     if _delta_messages:
                         _graph_input[key] = _delta_messages
 
-            # Stream graph execution and process events incrementally
+            # The request-step driver runs the graph one phase at a time (see _run_graph_steps).
             hitl_interrupted = False
-            async for event in self.graph.astream(
-                _graph_input,
-                self._graph_run_config(self._session_thread_id())
-            ):
-                # Cooperative kill switch: an operator `exit`/stop set _stop_requested on this
-                # Model; halt before driving the next super-step so the session can't run away.
-                if self._stop_requested:
-                    # No `or STOP_REASON_OPERATOR` fallback: an unset reason means an internal path we
-                    # have not labelled, and guessing "operator" is precisely the bug being fixed.
-                    reason = getattr(self, "_stop_reason", "")
-                    logger.info(
-                        f"🛑 Stop requested (reason={reason or 'unlabelled'}) — terminating graph execution "
-                        "(main loop)"
-                    )
-                    await self._run_operator_stop_shielded(stop_notice_for(reason))
-                    break
-
-                # HITL: in supervised mode a guarded tool call interrupts here. The outer graph
-                # (which holds the checkpointer) emits a clean __interrupt__ event; surface the
-                # approve/deny prompt and pause — the graph state is checkpointed for resume.
-                if isinstance(event, dict) and "__interrupt__" in event:
-                    await self._surface_hitl_interrupt(event)
-                    hitl_interrupted = True
-                    break
-
-                # DEBUG: Log what's IN the event
-                for node_name, state_update in event.items():
-                    if node_name not in ["__start__", "__end__"]:
-                        channel_keys = list(state_update.keys()) if isinstance(state_update, dict) else []
-                        logger.debug(f"DEBUG: Event from node '{node_name}' has channels: {channel_keys}")
-                        if "mythic_operator_messages" in channel_keys:
-                            logger.debug(f"  mythic_operator_messages has {len(state_update['mythic_operator_messages'])} messages")
-
-                # Check for recursion_handback flag in the event BEFORE processing further.
-                # When a specialist calls summarize_and_handback, the flag appears in the
-                # stream event. We must break immediately to prevent the Supervisor from
-                # running another turn and ignoring the handback.
-                handback_detected = False
-                for node_name, state_update in event.items():
-                    if isinstance(state_update, dict) and state_update.get("recursion_handback"):
-                        logger.info(f"Handback detected in event from node '{node_name}' — stopping astream to wait for user")
-                        self.state["recursion_handback"] = True
-                        handback_detected = True
-                if handback_detected:
-                    # Stream any messages from this event before breaking
-                    await self._process_stream_event(event)
-                    break
-
-                # Process each streaming event and stream messages to Mythic
-                await self._process_stream_event(event)
-
-                # Update self.state with new values from event
-                for node_name, state_update in event.items():
-                    if node_name in ["__start__", "__end__"]:
-                        continue
-                    for ch in [
-                        "supervisor_messages",
-                        "generalist_messages",
-                        "mythic_operator_messages",
-                        "mythic_payload_messages",
-                        "mcp_manager_messages", "bloodhound_messages", "sandbox_messages",
-                        "autonomous_executor_messages",
-                        "_message_seq"
-                    ]:
-                        if ch in state_update:
-                            if ch == "_message_seq":
-                                self._message_seq = state_update[ch]
-                                self.state[ch] = state_update[ch]
-                            else:
-                                # Append new messages to state (operator.add behavior)
-                                if ch not in self.state:
-                                    self.state[ch] = []
-
-                                # DEBUG: Log what we're extending
-                                old_len = len(self.state[ch])
-                                self.state[ch].extend(
-                                    msg for msg in state_update[ch]
-                                    if not _is_internal_human_message(msg)
-                                )
-                                new_len = len(self.state[ch])
-                                if new_len > old_len:
-                                    logger.debug(f"  Extended {ch}: {old_len} -> {new_len} messages")
-
-                if await self._maybe_stream_objective_completion_stop():
-                    break
+            self._graph_request_steps = 0
+            try:
+                await self._run_graph_steps(_graph_input, self._session_thread_id())
+            except _GraphStepPaused:
+                hitl_interrupted = True
 
             logger.debug(f"📥 After astream: self.state._message_seq={self.state.get('_message_seq')}")
 
@@ -19529,40 +19670,12 @@ Continue now.""")
             if self.graph:
                 try:
                     # Stream continuation with the configured graph recursion budget.
-                    async for event in self.graph.astream(
-                        self.state,
-                        self._graph_run_config(thread_id)
-                    ):
-                        if self._stop_requested:
-                            logger.info("🛑 Stop requested — terminating graph execution (continue branch)")
-                            break
-                        if isinstance(event, dict) and "__interrupt__" in event:
-                            await self._surface_hitl_interrupt(event)
-                            break
-                        await self._process_stream_event(event)
-
-                        # Update state with new values from event (extend for lists, assign for scalars)
-                        for node_name, state_update in event.items():
-                            if node_name in ["__start__", "__end__"]:
-                                continue
-                            for ch in ["supervisor_messages", "generalist_messages", "mythic_operator_messages",
-                                      "mythic_payload_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "_message_seq"]:
-                                if ch in state_update:
-                                    if ch == "_message_seq":
-                                        self._message_seq = state_update[ch]
-                                        self.state[ch] = state_update[ch]
-                                    else:
-                                        if ch not in self.state:
-                                            self.state[ch] = []
-                                        self.state[ch].extend(state_update[ch])
-                            # Check for recursion flags
-                            if "recursion_summary_requested" in state_update:
-                                self.state["recursion_summary_requested"] = state_update["recursion_summary_requested"]
-                            if "recursion_handback" in state_update:
-                                self.state["recursion_handback"] = state_update["recursion_handback"]
-
-                        if await self._maybe_stream_objective_completion_stop():
-                            break
+                    # The operator granted a fresh graph budget for this continuation.
+                    self._graph_request_steps = 0
+                    try:
+                        await self._run_graph_steps(self.state, thread_id, stop_notice=False)
+                    except _GraphStepPaused:
+                        pass
 
                     # Check if recursion summary was requested during streaming
                     if self.state.get("recursion_summary_requested", False):
@@ -19650,6 +19763,56 @@ Continue now.""")
             return await self.invoke(response, is_interactive=True)
 
         return ""  # All output already streamed to Mythic
+
+def _render_objective_proof(proof: Mapping[str, Any] | None) -> str | None:
+    """The operator-facing objective-complete report for a proof from ``engagement_state.objective_proof``."""
+    if not proof:
+        return None
+    try:
+        objective = str(proof.get("objective") or "").strip()
+        stopping = "Sage is stopping because the target objective is satisfied; no further capability will be executed."
+        kind = str(proof.get("kind") or "")
+        if kind in {"credential", "remote_execution"}:
+            lines = [
+                "Objective complete: verified credential material is recorded."
+                if kind == "credential"
+                else "Objective complete: verified remote execution is recorded."
+            ]
+            if objective:
+                lines.append(f"Objective: {objective}")
+            evidence = [str(effect) for effect in (proof.get("evidence") or []) if str(effect)]
+            if evidence:
+                lines.append("Proof:")
+                lines.extend(f"- `{effect}`" for effect in evidence)
+            lines.append(stopping)
+            return "\n".join(lines)
+        candidate = proof.get("candidate") if isinstance(proof.get("candidate"), Mapping) else {}
+        domain = str(candidate.get("domain") or "").strip()
+        lines = [f"Objective complete: administrative-control proof is recorded for `{domain}`."]
+        if objective:
+            lines.append(f"Objective: {objective}")
+        lines.append("Proof chain:")
+        proof_items = [
+            ("admin", candidate.get("admin_effect"), candidate.get("admin_task_id"), ""),
+            ("access", candidate.get("access_effect"), candidate.get("access_task_id"), candidate.get("callback_id")),
+            ("auth", candidate.get("auth_effect"), candidate.get("auth_task_id"), ""),
+            ("key", candidate.get("key_effect"), candidate.get("key_task_id"), ""),
+        ]
+        for label, effect, task_id, callback_id in proof_items:
+            effect_text = str(effect or "").strip()
+            if not effect_text:
+                continue
+            detail = f"- {label}: `{effect_text}`"
+            if task_id:
+                detail += f" task={task_id}"
+            if callback_id:
+                detail += f" cb={callback_id}"
+            lines.append(detail)
+        lines.append(stopping)
+        return "\n".join(lines)
+    except Exception:
+        return None
+
 
 def _create_summarize_handback_tool():
     """Create a tool that allows specialist agents to hand back control to the Supervisor

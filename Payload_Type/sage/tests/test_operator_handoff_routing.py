@@ -12,7 +12,7 @@ from langgraph.types import Command, interrupt
 from ai.langgraph import model as model_module
 from ai.langgraph.model import Model
 from ai.langgraph.request_contract import build_request_contract
-from tests.test_scripted_handoff import _Harness, _handoff_call
+from tests.test_scripted_handoff import _Harness, _handoff_call, drive_request
 from tests.test_supervised_objective_native import driver
 
 
@@ -28,6 +28,8 @@ def _model():
         model.mythic_client = MagicMock()
         model.mythic_client.get_payload_names = AsyncMock(return_value=[])
         model._payload_names = []
+        # Offline: the operator-facing transport is Mythic's RPC queue; nothing here may reach it.
+        model._stream_message_to_mythic = AsyncMock()
         return model
 
     return asyncio.run(build())
@@ -72,10 +74,10 @@ def test_payload_handoff_pauses_without_concurrent_supervisor_and_resumes_once()
 
     async def exercise():
         config = {"configurable": {"thread_id": "operator-payload-approval"}}
-        first = await graph.ainvoke(model.state, config)
-        assert "__interrupt__" in first
+        await drive_request(model, model.state, config)
+        assert (await graph.aget_state(config)).interrupts
         assert calls == ["operator", "payload"], calls
-        await graph.ainvoke(Command(resume=True), config)
+        await drive_request(model, Command(resume=True), config, resume=True)
 
     asyncio.run(exercise())
     assert calls == ["operator", "payload", "payload", "effect", "supervisor"], calls
@@ -102,7 +104,7 @@ def test_normal_operator_completion_routes_to_supervisor_once():
         FinishedAgent(), "mythic_operator_messages", "Mythic_Operator"
     )
     graph = _assemble(model, operator, payload, supervisor)
-    asyncio.run(graph.ainvoke(model.state, {"configurable": {"thread_id": "operator-normal"}}))
+    asyncio.run(drive_request(model, model.state, {"configurable": {"thread_id": "operator-normal"}}))
     assert calls == ["operator", "supervisor"], calls
 
 
@@ -131,8 +133,8 @@ def test_operator_self_caller_does_not_duplicate_its_result():
             "_handoff_request_id": "",
         },
     ))
-    result = asyncio.run(graph.ainvoke(
-        model.state, {"configurable": {"thread_id": "operator-self-caller"}}
+    result = asyncio.run(drive_request(
+        model, model.state, {"configurable": {"thread_id": "operator-self-caller"}}
     ))
     assert sum(message.content == "Inert result."
                for message in result["mythic_operator_messages"]) == 1
@@ -178,7 +180,7 @@ def test_explicit_operator_handback_routes_to_supervisor_once():
         return Command(goto="__end__")
 
     graph = _assemble(model, operator, payload, supervisor)
-    asyncio.run(graph.ainvoke(model.state, {"configurable": {"thread_id": "operator-handback"}}))
+    asyncio.run(drive_request(model, model.state, {"configurable": {"thread_id": "operator-handback"}}))
     assert calls == ["operator", "supervisor"], calls
 
 
@@ -199,7 +201,7 @@ def test_operator_terminal_return_skips_supervisor():
         return {}
 
     graph = _assemble(model, operator, payload, supervisor)
-    asyncio.run(graph.ainvoke(model.state, {"configurable": {"thread_id": "operator-terminal"}}))
+    asyncio.run(drive_request(model, model.state, {"configurable": {"thread_id": "operator-terminal"}}))
     assert calls == ["operator"], calls
 
 
@@ -220,8 +222,8 @@ def test_operator_failure_handler_routes_to_supervisor_once():
         return Command(goto="__end__")
 
     graph = _assemble(model, operator, payload, supervisor)
-    result = asyncio.run(graph.ainvoke(
-        model.state, {"configurable": {"thread_id": "operator-failure"}}
+    result = asyncio.run(drive_request(
+        model, model.state, {"configurable": {"thread_id": "operator-failure"}}
     ))
     assert calls == ["operator", "supervisor"], calls
     assert any("inert failure" in message.content
@@ -316,12 +318,12 @@ def test_real_agent_handoff_to_payload_waits_for_approval_before_supervisor(
         })
         model.state["messages"] = [operator_input]
         model.state["supervisor_messages"].append(operator_input)
-        first = await model.graph.ainvoke(model.state, config)
-        assert "__interrupt__" in first
+        await drive_request(model, model.state, config)
+        assert (await model.graph.aget_state(config)).interrupts
         assert calls == ["Supervisor:initial", "Mythic_Operator:initial",
                          "Mythic_Payload:propose"], calls
         assert effects == []
-        await model.graph.ainvoke(Command(resume={"decisions": [{"type": decision}]}), config)
+        await drive_request(model, Command(resume={"decisions": [{"type": decision}]}), config, resume=True)
 
     asyncio.run(exercise())
     assert effects == (["inert.bin"] if decision == "approve" else [])
@@ -401,7 +403,7 @@ def test_supervisor_direct_payload_result_does_not_copy_into_operator(monkeypatc
         model.state["supervisor_messages"].append(operator_input)
         config = model._graph_run_config("supervisor-direct-payload")
         config["recursion_limit"] = 25
-        return await model.graph.ainvoke(model.state, config)
+        return await drive_request(model, model.state, config)
 
     result = asyncio.run(exercise())
     assert calls == ["Supervisor:direct", "Mythic_Payload", "Supervisor:operator",

@@ -200,6 +200,103 @@ class LoopBreakerState:
     last_turn_key: str = ""
 
 
+DELEGATION_STREAK_CAP = 3       # consecutive attempted-or-empty delegations without progress
+DELEGATION_NEUTRAL_CAP = 6      # consecutive analysis-only delegations without progress
+DELEGATION_PAIR_BOUNCE_CAP = 3  # consecutive non-progressing returns from the same node
+
+
+@dataclass(frozen=True)
+class StallVerdict:
+    """What one observation did to the request's stall state; the caller renders and enforces it."""
+    kind: str = "none"
+    count: int = 0
+    attempted_effect: bool = False
+
+    @property
+    def stops(self) -> bool:
+        return self.kind in {"neutral_stop", "streak_stop", "bounce_stop"}
+
+
+@dataclass
+class StepStallDetector(LoopBreakerState):
+    """The one request-step stall detector, shared by the step driver's lanes and reset once per request.
+
+    Each lane keeps its own definition of progress, which is policy, not a second detector:
+      - delegation steps (Supervisor/worker graph): progress is a newly issued Mythic task that does not repeat a
+        known failure; an analysis-only return is neutral; an attempted guarded action or an empty return is a
+        no-progress step (``observe_delegation``/``observe_bounce``);
+      - capability steps (frontier policy): progress is the action's own expected effect, verified by
+        re-observation (``observe_effect_step``);
+      - both feed the same blocker fingerprints (``observe_capability``): the same blocker at the same progress
+        epoch stops the request.
+    The limits are today's: ``DELEGATION_*_CAP`` and the controller's configured ``max_no_effect_cycles``.
+    """
+    nonprogress_delegations: int = 0
+    neutral_delegations: int = 0
+    pair_bounce_node: str = ""
+    pair_bounce_count: int = 0
+    pair_bounce_mixed: bool = False
+    no_effect: int = 0
+
+    def observe_capability(self, capability: str, result: dict, turn_key: str,
+                           progressed: bool | None = None) -> bool:
+        """Blocker fingerprint step; True when the same blocker recurred without progress."""
+        return observe_capability_outcome(self, capability, result, turn_key, progressed=progressed)
+
+    def observe_effect_step(self, progressed: bool, limit: int) -> bool:
+        """Capability-step progress; True when ``limit`` consecutive steps verified no expected effect."""
+        if progressed:
+            self.no_effect = 0
+            return False
+        self.no_effect += 1
+        return self.no_effect >= limit
+
+    def observe_delegation(self, *, progressed: bool, attempted_effect: bool,
+                           returned_something: bool) -> StallVerdict:
+        """Delegation-step progress, counted across nodes for the whole request (a rotating loop is a loop)."""
+        if progressed:
+            self.nonprogress_delegations = 0
+            self.neutral_delegations = 0
+            self.pair_bounce_node = ""
+            self.pair_bounce_count = 0
+            self.pair_bounce_mixed = False
+            return StallVerdict("progress")
+        if not attempted_effect and returned_something:
+            self.neutral_delegations += 1
+            count = self.neutral_delegations
+            if count >= DELEGATION_NEUTRAL_CAP:
+                self.neutral_delegations = 0
+                self.pair_bounce_node = ""
+                self.pair_bounce_count = 0
+                return StallVerdict("neutral_stop", count)
+            return StallVerdict("neutral", count)
+        self.nonprogress_delegations += 1
+        self.neutral_delegations = 0
+        count = self.nonprogress_delegations
+        if count >= DELEGATION_STREAK_CAP:
+            self.nonprogress_delegations = 0
+            self.pair_bounce_node = ""
+            self.pair_bounce_count = 0
+            return StallVerdict("streak_stop", count, attempted_effect)
+        return StallVerdict("streak", count, attempted_effect)
+
+    def observe_bounce(self, node: str, *, attempted_effect: bool) -> StallVerdict:
+        """Same-node ping-pong on a non-progressing return; stops only with a blocked attempt in the window."""
+        if node == self.pair_bounce_node:
+            self.pair_bounce_count += 1
+        else:
+            self.pair_bounce_node = node
+            self.pair_bounce_count = 1
+        self.pair_bounce_mixed = self.pair_bounce_mixed or bool(attempted_effect)
+        count = self.pair_bounce_count
+        if count < DELEGATION_PAIR_BOUNCE_CAP:
+            return StallVerdict("none", count)
+        mixed = self.pair_bounce_mixed
+        self.pair_bounce_count = 0
+        self.pair_bounce_mixed = False
+        return StallVerdict("bounce_stop" if mixed else "bounce_notice", count, mixed)
+
+
 def worker_evidence_records(messages: list[Any]) -> tuple[str, ...]:
     """Return unique semantic tool observations without provider invocation identity."""
     records: set[str] = set()

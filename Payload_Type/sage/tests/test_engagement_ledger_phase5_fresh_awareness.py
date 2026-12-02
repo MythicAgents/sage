@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ai.langgraph import engagement_store  # noqa: E402
 from ai.langgraph import mythic_tools  # noqa: E402
 from ai.langgraph.model import Model  # noqa: E402
+from tests.test_scripted_handoff import drive_request  # noqa: E402
 from ai.langgraph.request_contract import build_request_contract  # noqa: E402
 from tests.esl_fixtures import seed_ledger, task_proof  # noqa: E402
 
@@ -141,11 +142,8 @@ def _run(model: Model, prompt: str, *, mode: str = "supervised", autonomous_solv
         config = model._graph_run_config(thread)
         config["recursion_limit"] = 30
         try:
-            if stream:
-                async for event in model.graph.astream(model.state, config):
-                    await model._process_stream_event(event)
-                return (await model.graph.aget_state(config)).values
-            return await model.graph.ainvoke(model.state, config)
+            # The request-step driver runs the request (and streams its events) as production does.
+            return await drive_request(model, model.state, config)
         except Exception:
             if not tolerate:
                 raise

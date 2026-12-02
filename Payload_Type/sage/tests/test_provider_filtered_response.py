@@ -16,6 +16,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tests.test_scripted_handoff import drive_request  # noqa: E402
 from ai.langgraph.model import (  # noqa: E402
     Model,
     MessageCaptureCallback,
@@ -76,7 +77,7 @@ def _drive(worker_response: AIMessage):
         config = model._graph_run_config("filtered-response-test")
         config["recursion_limit"] = 8
         try:
-            result = await model.graph.ainvoke(model.state, config)
+            result = await drive_request(model, model.state, config)
             return calls, mythic, result, None
         except Exception as exc:
             return calls, mythic, None, exc

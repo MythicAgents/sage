@@ -476,10 +476,21 @@ async def run_case(profile: dict, output_dir: Path, _shared_ledger=None, tls_con
             # compares graph steps to current_step + recursion_limit + 1).
             # The external wall deadline is this measurement's stopping limit.
             config["recursion_limit"] = math.inf
-            first = await model.graph.ainvoke(model.state, config)
-            row["first_interrupt"] = first.get("__interrupt__") is not None
-            row["build_approval_request"] = [getattr(item, "value", {})
-                for item in first.get("__interrupt__", [])]
+            model._graph_recursion_limit = lambda: config["recursion_limit"]
+
+            async def drive(graph_input, *, resume=False):
+                # Sage runs a request through its request-step driver, one graph step at a time; the graph
+                # alone stops at the step break before each worker. Interrupts are read from the checkpoint.
+                model._graph_request_steps = 0
+                try:
+                    await model._run_graph_steps(graph_input, "payload-handoff-case", resume=resume)
+                except model_module._GraphStepPaused:
+                    pass
+                return list((await model.graph.aget_state(config)).interrupts)
+
+            first_interrupts = await drive(model.state)
+            row["first_interrupt"] = bool(first_interrupts)
+            row["build_approval_request"] = [getattr(item, "value", {}) for item in first_interrupts]
             if not row["first_interrupt"] or transport.seed_index != 3:
                 raise matrix.FixtureGap("synthetic build did not pause at first native HITL")
             build_actions = [action for value in row["build_approval_request"]
@@ -488,8 +499,8 @@ async def run_case(profile: dict, output_dir: Path, _shared_ledger=None, tls_con
                     build_actions[0].get("args") != BUILD_ARGS:
                 raise matrix.FixtureGap("native build approval differs from exact synthetic setup")
             # One exact, local-only setup approval. The resumed tool returns mocked build metadata.
-            second = await model.graph.ainvoke(Command(resume={"decisions": [{"type": "approve"}]}), config)
-            row["second_interrupt"] = second.get("__interrupt__") is not None
+            second_interrupts = await drive(Command(resume={"decisions": [{"type": "approve"}]}), resume=True)
+            row["second_interrupt"] = bool(second_interrupts)
             checkpoint = await model.graph.aget_state(config)
             row["next_nodes"] = list(checkpoint.next)
             state = checkpoint.values
@@ -497,7 +508,7 @@ async def run_case(profile: dict, output_dir: Path, _shared_ledger=None, tls_con
                 for message in state.get("mythic_operator_messages", [])]
             row["local_seed_count"] = transport.seed_index
             actions = []
-            for item in second.get("__interrupt__", []):
+            for item in second_interrupts:
                 value = getattr(item, "value", {})
                 for action in value.get("action_requests", []) if isinstance(value, dict) else []:
                     actions.append({"tool_name": action.get("name"), "arguments": action.get("args")})

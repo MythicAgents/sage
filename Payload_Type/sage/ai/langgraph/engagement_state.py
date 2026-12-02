@@ -1042,6 +1042,58 @@ def objective_effects_complete(state: "EngagementState") -> bool:
     )
 
 
+def objective_proof(state: "EngagementState") -> dict[str, Any] | None:
+    """The one objective-complete predicate every lane stops on, with the evidence that proves it.
+
+    Returns None while the objective is unproved. An explicit credential or remote-execution objective is proved
+    by its recorded effects alone; any other objective needs the terminal COMPLETE-CANDIDATE phase and an
+    administrative-control candidate whose domain is equivalent (NetBIOS or FQDN) to a parsed target domain.
+    An intermediate domain with a further hop stays a milestone because the phase is not terminal for it.
+    Rendering the proof for the operator is the caller's job. Never raises.
+    """
+    try:
+        objective = str(getattr(state, "objective", "") or "").strip()
+        if objective_effects_complete(state):
+            achieved = set(state.achieved_effects())
+            credential_targets = sorted(_objective_credential_targets(objective))
+            remote_exec_targets = sorted(_objective_remote_exec_targets(objective))
+            evidence: list[str] = []
+            for account, domain in credential_targets:
+                evidence.extend(
+                    [effect for effect in sorted(achieved)
+                     if _credential_effect_satisfied(account, domain, {effect})][:1]
+                )
+            for host, domain in remote_exec_targets:
+                evidence.extend(
+                    [effect for effect in sorted(achieved)
+                     if _remote_exec_effect_satisfied(host, domain, {effect})][:1]
+                )
+            return {
+                "kind": "credential" if credential_targets else "remote_execution",
+                "objective": objective,
+                "evidence": evidence,
+            }
+        if not str(engagement_phase(state)).startswith("COMPLETE-CANDIDATE"):
+            return None
+        candidates = objective_completion_candidates(state)
+        targets = list(_objective_target_domains(objective))
+        if targets:
+            candidates = [
+                candidate for candidate in candidates
+                if any(_domains_equivalent(str(candidate.get("domain", "")), target) for target in targets)
+            ]
+        if not candidates:
+            return None
+        return {"kind": "administrative_control", "objective": objective, "candidate": dict(candidates[0])}
+    except Exception:
+        return None
+
+
+def objective_proved(state: "EngagementState") -> bool:
+    """Whether the recorded evidence proves the objective (see ``objective_proof``)."""
+    return objective_proof(state) is not None
+
+
 def _objective_required_effects(objective, domain) -> set[str]:
     """Effects the objective EXPLICITLY demands for `domain`, beyond admin control itself — parsed
     generically from the objective text, with no hardcoded scenario names. Today: an objective that calls for
