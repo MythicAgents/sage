@@ -619,6 +619,9 @@ class AutonomousController:
         # Per-solve reset (a Sage Model may reuse one controller across solves; never leak a prior objective's
         # blockers/counters across solves).
         self._loop = self._stall_source or wo.StepStallDetector()
+        if self._step_policy is None:
+            # The frontier lane's capability counts keep today's scope: one controller run.
+            self._loop.begin_capability_run()
         self._current_cycle = 0  # span attribute only; never read by control flow
         self._collections = 0
         self._collection_attempts = {}

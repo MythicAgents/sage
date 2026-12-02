@@ -207,8 +207,9 @@ def test_analysis_steps_are_neutral_and_do_not_halt_below_the_neutral_cap(driver
     assert not harness.model._stop_requested
 
 
-def test_one_request_detector_spans_the_controller_runs_of_an_approval_resume():
-    """Capability steps keep their effect rule and limit; the count belongs to the request, not to one run."""
+def test_the_frontier_lane_keeps_its_effect_rule_and_run_scope_in_the_shared_detector():
+    """Capability steps keep today's rule and limit, and today's scope: each controller run (an approval resume
+    starts one) counts from zero in the request's one detector."""
     detector = wo.StepStallDetector()
     state = _state_with_remote_exec()
 
@@ -218,20 +219,22 @@ def test_one_request_detector_spans_the_controller_runs_of_an_approval_resume():
         preconditions: list = []
         effects = ["adcs-ca-private-key:essos.local"]
 
-    def run_once():
+    def run_once(max_cycles: int):
         controller = ctrl.AutonomousController(
             observe=lambda: state,
             execute=lambda _action: {"ok": True},
             frontier_fn=lambda _state: [_NoEffect()],
-            config=ctrl.ControllerConfig(max_cycles=1, max_no_effect_cycles=2, token_budget=None,
+            config=ctrl.ControllerConfig(max_cycles=max_cycles, max_no_effect_cycles=2, token_budget=None,
                                          wall_clock_budget_s=None),
             stall_detector=detector,
         )
         return asyncio.run(controller.run())
 
-    assert run_once().status == ctrl.STATUS_MAX_CYCLES      # one verified no-effect step, below the limit
+    assert run_once(1).status == ctrl.STATUS_MAX_CYCLES     # one verified no-effect step, below the limit
     assert detector.no_effect == 1
-    assert run_once().status == ctrl.STATUS_NO_PROGRESS     # the same request's second no-effect step halts
+    assert run_once(1).status == ctrl.STATUS_MAX_CYCLES     # a new run (e.g. after Accept) counts from zero
+    assert run_once(5).status == ctrl.STATUS_NO_PROGRESS    # within one run the existing limit still halts
+    assert detector.no_effect == 2
 
 
 # --- one objective-complete check -------------------------------------------------------------------------------

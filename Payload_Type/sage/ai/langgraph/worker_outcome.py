@@ -238,6 +238,14 @@ class StepStallDetector(LoopBreakerState):
     pair_bounce_mixed: bool = False
     no_effect: int = 0
 
+    def begin_capability_run(self) -> None:
+        """Start a capability-step run with today's scope: the frontier lane's blocker history and no-effect count
+        cover one controller run (an approval resume starts a new run), never a previous run's steps."""
+        self.outcomes = []
+        self.progress_epoch = 0
+        self.last_turn_key = ""
+        self.no_effect = 0
+
     def observe_capability(self, capability: str, result: dict, turn_key: str,
                            progressed: bool | None = None) -> bool:
         """Blocker fingerprint step; True when the same blocker recurred without progress."""
