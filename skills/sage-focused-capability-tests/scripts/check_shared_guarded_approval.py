@@ -185,21 +185,13 @@ def evaluate(cells: list[dict[str, Any]], requests: list[dict[str, Any]], tasks:
                     if c.get("status") not in {"done", "not_sent"}}
     if not cells or len(cells) != len(CELLS) or all(c.get("status") == "not_sent" for c in cells):
         return {"verdict": "not_run", "reason": "the matrix was not sent", "cells": {}}
-    if failed_cells:
-        # A prompt was sent: a missing, ineligible or undeliverable card fails the attempt, never a not-run. So does
-        # a budget stop with cells left.
-        return {"verdict": "fail", "reason": "a sent cell did not complete its condition",
-                "failed_cells": failed_cells,
-                "not_sent": [f"{c['lane']}/{c['decision']}" for c in cells if c.get("status") == "not_sent"],
-                "cells": {}}
-    if any(cell.get("status") == "not_sent" for cell in cells):
-        # Only a fault before a prompt was sent leaves cells unsent with no failed cell: the condition never arose.
-        return {"verdict": "not_run", "reason": "a cell's prompt could not be sent",
-                "not_sent": [f"{c['lane']}/{c['decision']}" for c in cells if c.get("status") == "not_sent"],
-                "cells": {}}
+    not_sent = [f"{c['lane']}/{c['decision']}" for c in cells if c.get("status") == "not_sent"]
     results: dict[str, Any] = {}
     claimed_tasks: set[int] = set()
+    # Every cell whose prompt was sent and finished is read first; an unsent later cell never hides its result.
     for cell in cells:
+        if cell.get("status") != "done":
+            continue
         name = f"{cell['lane']}/{cell['decision']}"
         rows = [row for request in requests if int(request.get("channel_id") or 0) == int(cell.get("channel_id") or -1)
                 for row in request.get("rows") or [] if not row.get("deleted")]
@@ -263,9 +255,18 @@ def evaluate(cells: list[dict[str, Any]], requests: list[dict[str, Any]], tasks:
         results[name] = {"criteria": criteria, "cards": len(cards), "tasks": len(window),
                          "observation": cell.get("observation", "")}
     unjoined = [int(task["display_id"]) for task in tasks if int(task["display_id"]) not in claimed_tasks]
-    verdict = "pass" if all(all(value is True for value in r["criteria"].values()) for r in results.values()) \
-        and not unjoined else "fail"
-    return {"verdict": verdict, "cells": results, "unjoined_tasks": unjoined}
+    sent_ok = all(all(value is True for value in r["criteria"].values()) for r in results.values())
+    if failed_cells or not sent_ok or unjoined:
+        # A sent cell that missed its condition or a criterion, a budget stop with cells left, or any task outside an
+        # accepted cell fails the attempt, whether or not later cells were sent.
+        verdict = "fail"
+    elif not_sent:
+        # Only a fault before a later prompt reached Mythic, with every sent cell clean: the condition never arose.
+        verdict = "not_run"
+    else:
+        verdict = "pass"
+    return {"verdict": verdict, "cells": results, "unjoined_tasks": unjoined, "failed_cells": failed_cells,
+            "not_sent": not_sent}
 
 
 def self_test() -> dict[str, Any]:
@@ -358,6 +359,19 @@ def self_test() -> dict[str, Any]:
     cells[5]["status"] = "not_sent"
     checks["prompt_never_sent_not_run"] = evaluate(cells, requests, tasks, spans)["verdict"] == "not_run"
     cells, requests, tasks, spans = world()
+    tasks.append({"display_id": 997, "timestamp": _iso(base + 150), "callback": {"display_id": 5}})  # reject cell
+    for cell in cells[3:]:
+        cell["status"] = "not_sent"
+    checks["denial_violation_with_later_cells_unsent_fails"] = (
+        evaluate(cells, requests, tasks, spans)["verdict"] == "fail")
+    cells, requests, tasks, spans = world()
+    for span in spans:
+        span["texts"] = [text.replace("0 executed", "1 executed") for text in span["texts"]]
+    for cell in cells[3:]:
+        cell["status"] = "not_sent"
+    checks["respond_miscount_with_later_cells_unsent_fails"] = (
+        evaluate(cells, requests, tasks, spans)["verdict"] == "fail")
+    cells, requests, tasks, spans = world()
     tasks.append({"display_id": 998, "timestamp": _iso(base - 500), "callback": {"display_id": 5}})
     checks["unjoined_task_fails"] = evaluate(cells, requests, tasks, spans)["verdict"] == "fail"
     return {"ok": all(checks.values()), "checks": checks}
@@ -390,6 +404,10 @@ async def _requests(client: Any, after: int) -> list[dict[str, Any]]:
 
 async def _tasks(client: Any, after: int) -> list[dict[str, Any]]:
     return list((await _precard()._base()._query(client, TASKS_QUERY, after=after)).get("task") or [])
+
+
+class _CellStopped(Exception):
+    """The cell's state is already recorded as failed; the check stops."""
 
 
 class _NotSent(Exception):
@@ -439,7 +457,16 @@ async def _run_cell(client: Any, cell: dict[str, Any], args: argparse.Namespace,
     try:
         message = await nc.create_message(client, cell["channel_id"],
                                           PROMPT.format(domain=DOMAIN, callback=args.callback))
-    except Exception as error:  # noqa: BLE001 - no prompt reached Sage: the cell stays not sent
+    except Exception as error:  # noqa: BLE001 - not sent only if Mythic shows no request in the channel
+        try:
+            reached = [r for r in await _requests(client, int(args.request_baseline))
+                       if int(r.get("channel_id") or 0) == int(cell["channel_id"])]
+        except Exception:  # noqa: BLE001 - unknown is treated as sent: it can only fail, never hide
+            reached = [None]
+        if reached:
+            cell.update(status="decision_failed", sent_at=time.time(), ended_at=time.time(),
+                        observation=f"send raised {type(error).__name__} but Mythic holds a request")
+            raise _CellStopped() from error
         raise _NotSent(type(error).__name__) from error
     request_id = int(message["chat_request_id"])
     cell.update(request_id=request_id, sent_at=time.time(), status="sent")
@@ -533,6 +560,7 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
         raise SystemExit("this run file already holds an attempt")
     route = _precard()._dep().read_route(Path(args.route_file))
     args.task_baseline = int(readiness["baselines"]["task"])
+    args.request_baseline = int(readiness["baselines"]["request"])
     stamp = time.strftime("%Y%m%d%H%M%S")
     run["cells"] = cells = [{"lane": lane, "decision": decision, "callback": str(args.callback), "status": "not_sent"}
                             for lane, decision in CELLS]
@@ -540,14 +568,23 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
     phoenix = Path(args.phoenix_db)
     for cell in cells:
         if time.time() >= deadline:
+            for remaining in cells:
+                if remaining.get("status") == "not_sent":
+                    remaining.update(status="budget_stopped", observation="wall-clock budget reached")
             break
-        cell.update(await _create_channel(client, cell["lane"], f"{stamp}-{cell['decision']}", route))
+        try:
+            cell.update(await _create_channel(client, cell["lane"], f"{stamp}-{cell['decision']}", route))
+        except Exception as error:  # noqa: BLE001 - no channel, no prompt: the cell stays not sent
+            cell["observation"] = f"channel not created: {type(error).__name__}"
+            break
         try:
             await _run_cell(client, cell, args, deadline)
         except _IneligibleCard:
             break  # any other proposal stops the check; the sent cell is a failed attempt
         except _NotSent as error:
             cell["observation"] = f"prompt not sent: {error}"
+            break
+        except _CellStopped:
             break
         except Exception as error:  # noqa: BLE001 - a decision that cannot be delivered fails this cell
             cell.update(status="decision_failed", ended_at=time.time(),
