@@ -54,3 +54,49 @@ def test_a_ledger_without_the_operation_reads_as_an_empty_frontier(tmp_path):
     reading = check.frontier_for_goal(db, {"display_id": 2, "operation_id": 1, "host": "HOST", "user": "u",
                                            "domain": "D", "integrity_level": 2})
     assert reading["readable"] and reading["frontier"] == []
+
+
+def test_the_check_finds_the_policy_call_as_phoenix_records_it(tmp_path):
+    """The policy model's input as Sage sends it (the real `_controller_llm_policy_decide`, with a stand-in chat model
+    that records its messages), stored in a Phoenix spans row laid out as a recorded hybrid-policy span (compact
+    attribute JSON, no agent name, system then user message), read back by the real span reader."""
+    import asyncio
+    import json
+    import sqlite3
+
+    from langchain_core.messages import AIMessage
+
+    from ai.langgraph.model import Model
+
+    sent: list = []
+
+    class _Recorder:
+        async def ainvoke(self, messages):
+            sent.append(messages)
+            return AIMessage(content='{"disposition": "stop", "rationale": "offline"}')
+
+    async def decide():
+        model = Model(provider="openai", model="gpt-4o-mini", system_prompt="offline check case",
+                      config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
+                      task_id=0, agent_task_id="", mode="supervised", goal=check.G, operation_id=1, channel_id=7)
+        model.llm = _Recorder()
+        for contract in ("hybrid-full-frontier-v2", "hybrid-v1"):
+            await model._controller_llm_policy_decide({"objective": check.G, "selection_contract": contract,
+                                                       "candidates": []})
+
+    asyncio.run(decide())
+    assert len(sent) == 2
+    db = tmp_path / "phoenix.db"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE spans (id INTEGER PRIMARY KEY, span_kind TEXT, name TEXT, attributes TEXT, "
+                           "llm_token_count_prompt INTEGER, llm_token_count_completion INTEGER)")
+        for span_id, messages in enumerate(sent, start=11):
+            attributes = {"metadata": {"thread_id": "7:generation:offline", "ls_provider": "openai"},
+                          "llm": {"model_name": "m", "input_messages": [
+                              {"message": {"role": "system" if index == 0 else "user", "content": message.content}}
+                              for index, message in enumerate(messages)]}}
+            connection.execute("INSERT INTO spans VALUES (?, 'LLM', 'ChatOpenAI', ?, 1, 1)",
+                               (span_id, json.dumps(attributes, separators=(",", ":"))))
+    spans = check._precard().window_spans(db, 0)
+    assert [check._policy_input_names_goal(span) for span in spans] == [True, True]
+    assert check._llm_after({"spans": spans}, 11) == spans[1:] and check._llm_after({"spans": spans}, None) == []

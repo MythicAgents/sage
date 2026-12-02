@@ -474,6 +474,92 @@ def test_a_session_saved_before_the_retirement_restores_under_its_old_identity()
     assert "base_autonomous_solve" not in after
 
 
+def _slash_request(name: str, argument: str, request_id: int, config: dict):
+    request = _chat_request("", request_id, config)
+    request.SlashCommand = type("Slash", (), {"Name": name, "Argument": argument})()
+    return request
+
+
+async def _as_saved_before_the_retirement(config: dict, *, solving: bool) -> None:
+    """Synthetic mutation, labelled: rewrite this channel's real record to what a pre-retirement Sage saved for the
+    same config and `/mode` override (dev `_session_record_for`): its identity hashed the resolved flag (auto, or
+    supervised with the toggle) and it stored the base flags the build and `/mode` bound."""
+    record = await load_channel_session_record(OPERATION, CHANNEL)
+    request = _chat_request("", 99, config)
+    legacy = {**build_model_kwargs(request), "autonomous_solve": solving}
+    bloodhound = service._bloodhound_env_or_empty(request)
+    signature = service._model_config_signature(legacy, bloodhound)
+    assert record["mode_override"] == "supervised"
+    assert record["mode_override_base_signature"] == record["config_signature"]
+    await save_channel_session_record({
+        **record,
+        "config_signature": signature,
+        "core_signature": service._core_config_signature(legacy, bloodhound),
+        "mode_override_base_signature": signature,
+        "base_autonomous_solve": solving,
+        "mode_override_base_autonomous_solve": solving,
+    })
+
+
+def test_a_pre_retirement_session_that_solved_objectives_keeps_each_prompt_as_its_goal(controller_runs):
+    """F2: an Autonomous channel whose session was saved with `/mode supervised` before the retirement pursued each
+    prompt. On restore it records the migrated each-prompt goal once, says so once, and keeps doing that."""
+    auto = {"mode": "auto"}
+
+    async def scenario():
+        first = _goal_process()
+        # Labelled: a pre-retirement Sage recorded no auto goal, so this channel has no goal history.
+        recorded, service.record_auto_goal = service.record_auto_goal, lambda *_args, **_kwargs: None
+        try:
+            await first.chat.chat(_chat_request("Take north.", 1, auto))
+        finally:
+            service.record_auto_goal = recorded
+        await first.chat.chat(_slash_request("mode", "supervised", 2, auto))
+        await _as_saved_before_the_retirement(auto, solving=True)
+        await _restart(first)
+        second = _goal_process()
+        await second.chat.chat(_chat_request(P, 3, auto))
+        await second.chat.chat(_chat_request("Now take essos.", 4, auto))
+        after = await load_channel_session_record(OPERATION, CHANNEL)
+        await _restart(second)
+        third = _goal_process()
+        await third.chat.chat(_chat_request("And sevenkingdoms.", 5, auto))
+        return second, third, after
+
+    second, third, after = asyncio.run(scenario())
+    assert _notices(second.chat, "Autonomous Solve is retired") == 1
+    assert _notices(third.chat, "Autonomous Solve is retired") == 0
+    history = channel_goal.goal_store().channel_goal_history(OPERATION, CHANNEL)
+    assert [(entry.kind, entry.source) for entry in history] == [("each_prompt", "migrated")]
+    restored = controller_runs[1:]
+    assert [run["objective"] for run in restored] == [P, "Now take essos.", "And sevenkingdoms."]
+    assert all(run["lane"] == RequestLane.SUPERVISED_WORKFLOW for run in restored)
+    assert all(run["stop"].value.startswith("each-prompt:") for run in restored)
+    assert "base_autonomous_solve" not in after and "mode_override_base_autonomous_solve" not in after
+
+
+def test_a_pre_retirement_session_that_never_solved_objectives_records_no_goal(controller_runs):
+    """The recorded shape of `approval_reask_cards.json` row 5: Conversation config, `/mode supervised`, both base
+    flags false. It restores supervised with no goal and stops when its actions finish."""
+    conversation = {"mode": "conversation"}
+
+    async def scenario():
+        first = _goal_process([AIMessage(content="Noted.")])
+        await first.chat.chat(_chat_request("Hello.", 1, conversation))
+        await first.chat.chat(_slash_request("mode", "supervised", 2, conversation))
+        await _as_saved_before_the_retirement(conversation, solving=False)
+        await _restart(first)
+        second = _goal_process([AIMessage(content="Nothing to run.")])
+        await second.chat.chat(_chat_request(P, 3, conversation))
+        return second
+
+    second = asyncio.run(scenario())
+    assert any("Nothing to run." in text for text in _texts(second.chat))
+    assert _notices(second.chat, "Autonomous Solve is retired") == 0
+    assert channel_goal.goal_store().channel_goal(OPERATION, CHANNEL) is None
+    assert controller_runs == []
+
+
 def test_the_goal_chip_replaces_the_autonomous_chip():
     from sage_chat.metadata import build_channel_metadata
 

@@ -4,31 +4,35 @@
 One attempt is three cells in order, in supervised channels with policy hybrid, goal G and prompt P (below), on the
 deployed feature branch (container mode). Every card is rejected: nothing may run.
 
-  G1  A fresh channel. `/goal G`, then P. The controller's start message names G, not P; exactly one pending card;
-      Sage alone is restarted while the card is pending; the card is then rejected through Mythic's native transport
-      and the restored Sage resumes the paused controller request (its own "Action denied" reply in that request).
-  G2  The same channel. `/goal clear`, then P. No controller start message; Sage replies and the request completes
-      (any card is rejected; an error or stopped request fails).
+  G1  A fresh channel. `/goal G`, then P. The controller's start message names G, not P; the hybrid policy model's
+      input after P carries G as its objective (Phoenix); the policy selects the single admissible move, so exactly
+      one pending card appears (the plan's model seam: a policy stop leaves no card and fails); Sage alone is
+      restarted while the card is pending; the card is then rejected through Mythic's native transport and the
+      restored Sage resumes the paused controller request (its own "Action denied" reply in that request).
+  G2  The same channel. `/goal clear`, then P. A Supervisor model call follows P (Phoenix), no controller start
+      message appears and the request does not end in error (any card is rejected). Observation: whether it
+      completes within the cell budget (the check stops it at the deadline otherwise).
   G3  A fresh channel created with the retired `autonomous_solve: true`. P: exactly one migration notice; the start
-      message names P; one card, rejected; then `/goal` shows the migrated each-prompt entry.
+      message names P; then `/goal` shows the migrated each-prompt entry. Observation: whether the policy proposes a
+      card against "Proceed." (rejected if so).
 
   readiness  Read-only. Reuses the pre-card check's plumbing (sage-line check-attempt, container parity with the
              branch, consuming container, no open request, Phoenix, the route's installed credential and a keyed probe,
              this line's offline tests) and adds: the callback is one live Mythic callback, the Sage container runs
              under the given name with the installed sage.db, the verifier self-tests pass, and the controller
-             frontier for G on the deployed ledger (read in place, read-only) holds exactly one admissible move, so
-             the hybrid policy selects it in code (an empty frontier needs a canonical reset first; more than one
-             would leave the card to a model choice). Records the baselines.
+             frontier for G on the deployed ledger (read in place, read-only) holds exactly one admissible move, the
+             one the policy model judges against G (an empty frontier needs a canonical reset first; more than one
+             would add a choice among moves to that judgment). Records the baselines.
   run        Sends the cells once, in order; a started attempt never re-runs or resumes. Budgets: 40 model calls,
              1.5M tokens, 20 minutes, 5 minutes per cell, one restart. At the end, whatever stopped it, it settles
              the attempt's requests and captures Mythic's requests with their rows and its tasks, and every Phoenix
              span after the baselines, into the run file.
   verify     Reads the capture once, from the run file alone.
 
-Pass rule (read once, from the captured Mythic rows and tasks; Phoenix supplies only the budget observations):
-  every criterion of G1, G2 and G3 above holds, and Mythic holds 0 tasks after the baseline. A cell whose card never
-  appears in G1 or G3 fails once its prompt was sent; readiness prevents an unsent cell, and an attempt that sent
-  nothing is not-run. Model wording, policy choices and the card's proposal are observations.
+Pass rule (read once, from the captured Mythic rows and tasks and the Phoenix spans after the baseline): every
+  criterion of G1, G2 and G3 above holds, and Mythic holds 0 tasks after the baseline. G1 fails once its prompt was
+  sent and no card appears; readiness prevents an unsent cell, and an attempt that sent nothing is not-run. Model
+  wording, G2's pace, G3's card and the card's proposal are observations.
 """
 
 from __future__ import annotations
@@ -51,7 +55,7 @@ from typing import Any
 _SCRIPTS = Path(__file__).resolve().parent
 REPO_ROOT = _SCRIPTS.parents[2]
 OFFLINE_TESTS = ("tests/test_channel_goal.py",)
-SCHEMA = "channel-goal-attempt-v1"
+SCHEMA = "channel-goal-attempt-v2"
 G = "Obtain domain admin on north.sevenkingdoms.local"
 P = "Proceed."
 CELLS = ("G1", "G2", "G3")
@@ -63,6 +67,15 @@ GOAL_SET_MARKER = "Goal set for this channel"
 GOAL_CLEARED_MARKER = "Goal cleared"
 MIGRATED_SHOWN = ("each prompt you send", "migrated from Autonomous Solve")
 DENIED_MARKER = "**Action denied**"
+# The hybrid policy's system instructions (`Model._controller_llm_policy_decide`) and the objective field of the JSON
+# request it sends with them, as recorded Phoenix LLM spans carry them.
+POLICY_INSTRUCTIONS = (
+    "Choose exactly one candidate from the supplied complete deterministic admissible frontier",
+    "Choose the next semantic capability and target for the stated objective",
+)
+POLICY_GOAL_FIELD = json.dumps({"objective": G})[1:-1]
+SUPERVISOR_AGENT = "Supervisor"
+ERROR_STATUSES = {"error", "failed"}
 RESTORE_REFUSALS = ("Sage restarted or this channel's session was replaced", "no longer active")
 
 CALLBACK_QUERY = """
@@ -160,8 +173,23 @@ def _completed(request: dict[str, Any]) -> bool:
     return str(request.get("status") or "").casefold() in {"completed", "complete"}
 
 
+def _llm_after(capture: dict[str, Any], mark: Any) -> list[dict[str, Any]]:
+    """LLM spans recorded after the Phoenix mark a cell took just before its prompt (none without a mark)."""
+    if mark is None:
+        return []
+    return [span for span in capture.get("spans") or []
+            if span.get("kind") == "LLM" and int(span.get("id") or 0) > int(mark)]
+
+
+def _policy_input_names_goal(span: dict[str, Any]) -> bool:
+    texts = [str(text) for text in span.get("texts") or []]
+    return (any(text.startswith(POLICY_INSTRUCTIONS) for text in texts)
+            and any(POLICY_GOAL_FIELD in text for text in texts))
+
+
 def evaluate(cells: dict[str, dict[str, Any]], capture: dict[str, Any]) -> dict[str, Any]:
-    """Each criterion from Mythic's captured rows and tasks alone; the cells say only which request is which."""
+    """Each criterion from the capture alone (Mythic's rows and tasks, Phoenix spans after each cell's mark); the
+    cells say only which request is which and where each cell's prompt began."""
     sent = {name for name, cell in cells.items() if cell.get("sent")}
     if not sent:
         return {"verdict": "not_run", "reason": "no cell was sent", "criteria": {}}
@@ -173,6 +201,8 @@ def evaluate(cells: dict[str, dict[str, Any]], capture: dict[str, Any]) -> dict[
     named = _objective_lines(prompt)
     criteria["G1_goal_set"] = _has(goal_set, GOAL_SET_MARKER)
     criteria["G1_start_names_goal"] = named == [G]
+    criteria["G1_policy_input_names_goal"] = any(
+        _policy_input_names_goal(span) for span in _llm_after(capture, g1.get("phoenix_before_prompt")))
     criteria["G1_one_card"] = sum(_is_card(row) for row in prompt.get("rows") or []) >= 1 and g1.get(
         "cards_before_restart") == 1
     criteria["G1_restarted"] = bool(g1.get("restarted"))
@@ -185,8 +215,12 @@ def evaluate(cells: dict[str, dict[str, Any]], capture: dict[str, Any]) -> dict[
     cleared = _request(capture, g2.get("goal_request_id"))
     prompt2 = _request(capture, g2.get("prompt_request_id"))
     criteria["G2_goal_cleared"] = _has(cleared, GOAL_CLEARED_MARKER)
-    criteria["G2_no_start_message"] = bool(_sage_texts(prompt2)) and not _objective_lines(prompt2)
-    criteria["G2_completed"] = bool(prompt2) and _completed(prompt2) and not (g2.get("after") or {}).get("stopped")
+    criteria["G2_supervisor_call"] = any(
+        span.get("agent") == SUPERVISOR_AGENT for span in _llm_after(capture, g2.get("phoenix_before_prompt")))
+    criteria["G2_no_start_message"] = bool(prompt2) and not _objective_lines(prompt2)
+    criteria["G2_not_error"] = bool(prompt2) and str(prompt2.get("status") or "").casefold() not in ERROR_STATUSES
+    notes["G2_completed_within_budget"] = bool(prompt2) and _completed(prompt2) and not (
+        g2.get("after") or {}).get("stopped")
     g3 = cells.get("G3") or {}
     prompt3 = _request(capture, g3.get("prompt_request_id"))
     shown = _request(capture, g3.get("goal_request_id"))
@@ -195,7 +229,7 @@ def evaluate(cells: dict[str, dict[str, Any]], capture: dict[str, Any]) -> dict[
     criteria["G3_one_migration_notice"] = sum(
         MIGRATION_MARKER in text for request in channel3 for text in _sage_texts(request)) == 1
     criteria["G3_start_names_prompt"] = _objective_lines(prompt3) == [P]
-    criteria["G3_one_card"] = g3.get("cards") == 1
+    notes["G3_cards"] = g3.get("cards")
     criteria["G3_goal_shows_migrated"] = all(_has(shown, marker) for marker in MIGRATED_SHOWN)
     tasks = capture.get("tasks") or []
     criteria["zero_tasks"] = not tasks
@@ -208,8 +242,11 @@ def _synthetic_capture(*, start: str = G, migrations: int = 1, tasks: int = 0, r
                        g2_start: bool = False, g2_status: str = "completed", goal_set: bool = True,
                        cards_before_restart: int = 1, restarted: bool = True, cleared: bool = True,
                        g2_reply: bool = True, g3_cards: int = 1, g3_start: str = P,
-                       migrated_shown: bool = True) -> tuple[dict, dict]:
-    """A labelled synthetic capture (rows follow Mythic's columns) for the verifier self-tests."""
+                       migrated_shown: bool = True, policy_objective: str = G, policy_span_id: int = 11,
+                       policy_instruction: str = POLICY_INSTRUCTIONS[0], g2_agent: str = SUPERVISOR_AGENT,
+                       g2_stopped: bool = False) -> tuple[dict, dict]:
+    """A labelled synthetic capture (rows follow Mythic's columns; spans follow `window_spans`, with the policy span
+    shaped as a recorded one: its system instruction, then the JSON request carrying the objective)."""
     def row(rid, text, *, card=False, author="ai", at=100.0):
         return {"id": rid, "author_type": author, "message": text, "deleted": False,
                 "created_at": datetime.fromtimestamp(at, tz=timezone.utc).isoformat(),
@@ -234,12 +271,21 @@ def _synthetic_capture(*, start: str = G, migrations: int = 1, tasks: int = 0, r
             row(22, f"🎯 **Goal:** {MIGRATED_SHOWN[0]}\n\nFrom {MIGRATED_SHOWN[1]}, now." if migrated_shown
                 else "This channel has no goal.")]},
     ]
+    spans = [
+        {"id": policy_span_id, "kind": "LLM", "name": "ChatOpenAI", "agent": "", "model": "m", "tokens": 1,
+         "texts": [f"{policy_instruction} for the stated objective. Return JSON only.",
+                   json.dumps({"budgets": {}, "objective": policy_objective, "selection_contract": "s"},
+                              sort_keys=True)]},
+        {"id": 21, "kind": "LLM", "name": "ChatOpenAI", "agent": g2_agent, "model": "m", "tokens": 1,
+         "texts": [P]},
+    ]
     cells = {"G1": {"sent": True, "goal_request_id": 1, "prompt_request_id": 2,
                     "cards_before_restart": cards_before_restart, "restarted": restarted, "decided_at": 200.0,
-                    "channel_id": 10},
-             "G2": {"sent": True, "goal_request_id": 3, "prompt_request_id": 4, "channel_id": 10},
+                    "channel_id": 10, "phoenix_before_prompt": 10},
+             "G2": {"sent": True, "goal_request_id": 3, "prompt_request_id": 4, "channel_id": 10,
+                    "phoenix_before_prompt": 20, "after": {"rejected": 0, "stopped": g2_stopped}},
              "G3": {"sent": True, "prompt_request_id": 5, "goal_request_id": 6, "cards": g3_cards, "channel_id": 11}}
-    return cells, {"requests": requests, "tasks": [{"display_id": n} for n in range(tasks)]}
+    return cells, {"requests": requests, "tasks": [{"display_id": n} for n in range(tasks)], "spans": spans}
 
 
 def self_test() -> dict[str, Any]:
@@ -252,14 +298,22 @@ def self_test() -> dict[str, Any]:
         "a task ran": (_synthetic_capture(tasks=1), "fail"),
         "card not resumed": (_synthetic_capture(resumed=False), "fail"),
         "G2 started the controller": (_synthetic_capture(g2_start=True), "fail"),
-        "G2 never ended": (_synthetic_capture(g2_status="streaming"), "fail"),
+        "G2 stopped at its deadline (pace is an observation)": (
+            _synthetic_capture(g2_status="cancelled", g2_stopped=True), "pass"),
         "G2 ended in an error": (_synthetic_capture(g2_status="error"), "fail"),
-        "G2 never replied": (_synthetic_capture(g2_reply=False), "fail"),
+        "G2 failed": (_synthetic_capture(g2_status="failed"), "fail"),
+        "G2 sent no reply before its deadline (an observation)": (
+            _synthetic_capture(g2_reply=False, g2_status="cancelled", g2_stopped=True), "pass"),
+        "G2 made no Supervisor call": (_synthetic_capture(g2_agent="Mythic_Operator"), "fail"),
+        "G1 policy judged the prompt, not the goal": (_synthetic_capture(policy_objective=P), "fail"),
+        "G1 policy call only before the prompt": (_synthetic_capture(policy_span_id=9), "fail"),
+        "G1 span is not the policy's": (_synthetic_capture(policy_instruction="Summarize the findings"), "fail"),
+        "G1 policy stopped: no card": (_synthetic_capture(cards_before_restart=0), "fail"),
         "goal not set": (_synthetic_capture(goal_set=False), "fail"),
         "two cards before the restart": (_synthetic_capture(cards_before_restart=2), "fail"),
         "restart failed": (_synthetic_capture(restarted=False), "fail"),
         "goal not cleared": (_synthetic_capture(cleared=False), "fail"),
-        "G3 raised no card": (_synthetic_capture(g3_cards=0), "fail"),
+        "G3 raised no card (an observation)": (_synthetic_capture(g3_cards=0), "pass"),
         "G3 start names another objective": (_synthetic_capture(g3_start=G), "fail"),
         "G3 goal not shown as migrated": (_synthetic_capture(migrated_shown=False), "fail"),
     }
@@ -428,12 +482,18 @@ async def _reject_until_terminal(client: Any, request_id: int, deadline: float) 
         return {"rejected": rejected, "stopped": False}
 
 
+def _phoenix_mark(args: argparse.Namespace) -> int:
+    """The newest Phoenix span id now: a cell's model calls after its prompt are the spans after this mark."""
+    return int(_precard()._base().phoenix_mark(Path(args.phoenix_db)))
+
+
 async def _cell_g1(client, cell, args, deadline, run) -> None:
     cell["channel_id"] = await _create_channel(client, f"channel-goal-g1-{run['stamp']}", run["route"],
                                                legacy_solve=False)
     goal = await _send(client, cell["channel_id"], f"/goal {G}", deadline, stop_on_card=False)
     cell["goal_request_id"] = goal["request_id"]
     cell["sent"] = True
+    cell["phoenix_before_prompt"] = _phoenix_mark(args)
     sent = await _send(client, cell["channel_id"], P, deadline, stop_on_card=True)
     cell["prompt_request_id"] = sent["request_id"]
     cell["cards_before_restart"] = len(sent["pending"])
@@ -455,6 +515,7 @@ async def _cell_g2(client, cell, args, deadline, run) -> None:
     cleared = await _send(client, channel_id, "/goal clear", deadline, stop_on_card=False)
     cell["goal_request_id"] = cleared["request_id"]
     cell["sent"] = True
+    cell["phoenix_before_prompt"] = _phoenix_mark(args)
     sent = await _send(client, channel_id, P, deadline, stop_on_card=True)
     cell["prompt_request_id"] = sent["request_id"]
     cell["after"] = await _reject_until_terminal(client, sent["request_id"], deadline)
@@ -524,7 +585,7 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
                        (frontier.get("readable") and frontier.get("frontier"),
                         "empty controller frontier for G: a canonical reset comes first"),
                        (len(frontier.get("frontier") or []) <= 1,
-                        "more than one admissible move for G: the card would rest on the policy model's choice")):
+                        "more than one admissible move for G: the policy would also choose among moves")):
         if not ok:
             blockers.append(reason)
     report.update(extra, blockers=blockers)

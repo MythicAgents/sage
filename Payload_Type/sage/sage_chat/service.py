@@ -46,6 +46,7 @@ from .channel_goal import (
     MIGRATION_NOTICE,
     current_request_goal,
     migrate_legacy_autonomous_solve,
+    migrate_pre_retirement_session,
     record_auto_goal,
     request_goal_for_contract,
 )
@@ -1727,7 +1728,7 @@ class SageChat(Chat):
         """Reapply a saved `/mode` override exactly as `/mode` set it, only on unchanged config.
 
         Records saved before Autonomous Solve retired also carry its base flags; the channel goal now holds what
-        they meant, so they are read by nothing.
+        they meant (the restore records it once), so the override reads only the mode.
         """
         override = str(record.get("mode_override") or "")
         if (
@@ -1781,6 +1782,7 @@ class SageChat(Chat):
             return None, changed_refusal("Mythic identity"), []
         settings_changed = False
         previous_model = str(record.get("model") or kwargs.get("model") or "")
+        saved_record = record  # as loaded: a pre-retirement record's flags, before the re-sign drops them
         legacy_signature = _pre_goal_signature(kwargs, bloodhound_env, request)
         if record.get("config_signature") == legacy_signature != signature:
             # Saved before Autonomous Solve retired: the same configuration under its old identity. The channel
@@ -1840,6 +1842,10 @@ class SageChat(Chat):
                 f"its saved conversation is unreadable ({type(exc).__name__})"
             ), []
         await put_channel_session(request, model)
+        if migrate_pre_retirement_session(request, saved_record):
+            # Saved before Autonomous Solve retired by a session that pursued objectives (an Autonomous channel
+            # under `/mode supervised`, for example): it keeps pursuing each prompt, and says so once.
+            notices.append(MIGRATION_NOTICE)
         if REASONING_EFFORT_FIELD not in record:
             # Saved before the model or reasoning effort joined the continuable settings: record them and the
             # current core signature now, so later changes compare like with like.

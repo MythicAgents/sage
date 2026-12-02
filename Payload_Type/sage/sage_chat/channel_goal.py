@@ -6,11 +6,14 @@ still approved; without one it stops when its requested actions finish. Conversa
 prompt that starts the run is the channel's goal.
 
 The retired Autonomous Solve setting migrates once, on a channel's first request, to an "each prompt is the goal"
-entry, so the channel keeps its behaviour after Mythic's settings dialog drops the undeclared key.
+entry, so the channel keeps its behaviour after Mythic's settings dialog drops the undeclared key. A session saved
+before the retirement whose flags show it solved objectives (an Autonomous channel switched to `/mode supervised`,
+for example) migrates the same way when it is restored.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from mythic_container.ChatBase import ChatRequest
@@ -80,6 +83,30 @@ def request_goal_for_contract(contract: Any) -> RequestGoal | None:
 def migrate_legacy_autonomous_solve(request: ChatRequest) -> bool:
     """Record the one-time "each prompt is the goal" entry; True only on the request that migrated."""
     if not legacy_autonomous_solve_requested(request):
+        return False
+    entry = goal_store().record_channel_goal(
+        *_ids(request),
+        kind=GoalKind.EACH_PROMPT.value,
+        source="migrated",
+        actor="sage",
+        request_id=str(request.RequestID),
+        only_if_unset=True,
+    )
+    return entry is not None
+
+
+PRE_RETIREMENT_FLAGS = ("base_autonomous_solve", "mode_override_base_autonomous_solve")
+
+
+def migrate_pre_retirement_session(request: ChatRequest, record: Mapping[str, Any]) -> bool:
+    """A session saved before the retirement that pursued objectives keeps doing so: record the one-time "each prompt
+    is the goal" entry when its saved flags say it solved objectives; True only on the restore that recorded it.
+
+    The flags are the build's resolved Autonomous Solve (auto, or supervised with the toggle) and the base autonomy a
+    `/mode` override bound, as a pre-retirement Sage stored them (JSON booleans). This covers an Autonomous channel
+    switched to `/mode supervised`, which carried no toggle for the request-level migration to read.
+    """
+    if not any(record.get(flag) is True for flag in PRE_RETIREMENT_FLAGS):
         return False
     entry = goal_store().record_channel_goal(
         *_ids(request),
