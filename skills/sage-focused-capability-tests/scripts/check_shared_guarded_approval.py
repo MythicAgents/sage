@@ -185,10 +185,16 @@ def evaluate(cells: list[dict[str, Any]], requests: list[dict[str, Any]], tasks:
                     if c.get("status") not in {"done", "not_sent"}}
     if not cells or len(cells) != len(CELLS) or all(c.get("status") == "not_sent" for c in cells):
         return {"verdict": "not_run", "reason": "the matrix was not sent", "cells": {}}
-    if failed_cells or any(cell.get("status") == "not_sent" for cell in cells):
-        # A prompt was sent: a missing, ineligible or undeliverable card fails the attempt, never a not-run.
+    if failed_cells:
+        # A prompt was sent: a missing, ineligible or undeliverable card fails the attempt, never a not-run. So does
+        # a budget stop with cells left.
         return {"verdict": "fail", "reason": "a sent cell did not complete its condition",
                 "failed_cells": failed_cells,
+                "not_sent": [f"{c['lane']}/{c['decision']}" for c in cells if c.get("status") == "not_sent"],
+                "cells": {}}
+    if any(cell.get("status") == "not_sent" for cell in cells):
+        # Only a fault before a prompt was sent leaves cells unsent with no failed cell: the condition never arose.
+        return {"verdict": "not_run", "reason": "a cell's prompt could not be sent",
                 "not_sent": [f"{c['lane']}/{c['decision']}" for c in cells if c.get("status") == "not_sent"],
                 "cells": {}}
     results: dict[str, Any] = {}
@@ -232,11 +238,16 @@ def evaluate(cells: list[dict[str, Any]], requests: list[dict[str, Any]], tasks:
                 supervisor = any(span.get("agent") == "Supervisor" for span in carries)
                 # The Respond step's own outcome: the channel is fresh, so the first step outcome the Supervisor reads
                 # after the decision is that step's. A later step's "0 executed" never stands in for it.
+                # Step outcomes the Supervisor already read before the decision (an earlier step) are history.
+                earlier = {text for span in spans if span.get("kind") == "LLM" and span.get("agent") == "Supervisor"
+                           and float(cell.get("sent_at") or 0) <= float(span.get("start", 0)) < decided_at
+                           for text in span.get("texts") or [] if OUTCOME_MARKER in text}
                 outcome_spans = sorted((span for span in after if span.get("agent") == "Supervisor"
-                                        and any(OUTCOME_MARKER in text for text in span.get("texts") or [])),
+                                        and any(OUTCOME_MARKER in text and text not in earlier
+                                                for text in span.get("texts") or [])),
                                        key=lambda span: float(span.get("start", 0)))
                 first_outcome = next((text for text in (outcome_spans[0].get("texts") or [] if outcome_spans else [])
-                                      if OUTCOME_MARKER in text), "")
+                                      if OUTCOME_MARKER in text and text not in earlier), "")
                 outcome = bool(re.search(r"Guarded actions: 0 executed, 0 rejected by the operator, \d+ not run on "
                                          r"the operator's guidance", first_outcome))
                 criteria["P3"] = worker and supervisor and outcome
@@ -331,6 +342,22 @@ def self_test() -> dict[str, Any]:
             break
     checks["respond_step_miscount_with_later_zero_fails"] = evaluate(cells, requests, tasks, spans)["verdict"] == "fail"
     cells, requests, tasks, spans = world()
+    respond = next(c for c in cells if c["lane"] == "supervised" and c["decision"] == "respond")
+    earlier = f"{OUTCOME_MARKER} w step ended: ended.\nGuarded actions: 0 executed, 0 rejected by the operator."
+    spans.append({"kind": "LLM", "agent": "Supervisor", "start": respond["sent_at"] + 1, "texts": [earlier]})
+    for span in spans:
+        if span["agent"] == "Supervisor" and respond["sent_at"] + 10 <= span["start"] <= respond["ended_at"]:
+            span["texts"] = [earlier, *span["texts"]]
+    checks["earlier_step_outcome_does_not_fail_a_correct_run"] = (
+        evaluate(cells, requests, tasks, spans)["verdict"] == "pass")
+    cells, requests, tasks, spans = world()
+    cells[4]["status"] = "budget_stopped"
+    cells[5]["status"] = "not_sent"
+    checks["budget_stop_fails"] = evaluate(cells, requests, tasks, spans)["verdict"] == "fail"
+    cells, requests, tasks, spans = world()
+    cells[5]["status"] = "not_sent"
+    checks["prompt_never_sent_not_run"] = evaluate(cells, requests, tasks, spans)["verdict"] == "not_run"
+    cells, requests, tasks, spans = world()
     tasks.append({"display_id": 998, "timestamp": _iso(base - 500), "callback": {"display_id": 5}})
     checks["unjoined_task_fails"] = evaluate(cells, requests, tasks, spans)["verdict"] == "fail"
     return {"ok": all(checks.values()), "checks": checks}
@@ -363,6 +390,10 @@ async def _requests(client: Any, after: int) -> list[dict[str, Any]]:
 
 async def _tasks(client: Any, after: int) -> list[dict[str, Any]]:
     return list((await _precard()._base()._query(client, TASKS_QUERY, after=after)).get("task") or [])
+
+
+class _NotSent(Exception):
+    """The cell's prompt never reached Mythic: its condition could not arise."""
 
 
 class _IneligibleCard(Exception):
@@ -405,7 +436,11 @@ async def _create_channel(client: Any, lane: str, stamp: str, route: dict[str, s
 
 async def _run_cell(client: Any, cell: dict[str, Any], args: argparse.Namespace, deadline: float) -> None:
     nc = _sessions().nc
-    message = await nc.create_message(client, cell["channel_id"], PROMPT.format(domain=DOMAIN, callback=args.callback))
+    try:
+        message = await nc.create_message(client, cell["channel_id"],
+                                          PROMPT.format(domain=DOMAIN, callback=args.callback))
+    except Exception as error:  # noqa: BLE001 - no prompt reached Sage: the cell stays not sent
+        raise _NotSent(type(error).__name__) from error
     request_id = int(message["chat_request_id"])
     cell.update(request_id=request_id, sent_at=time.time(), status="sent")
     cell_deadline = min(deadline, cell["sent_at"] + CAPS["cell_seconds"])
@@ -511,6 +546,9 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
             await _run_cell(client, cell, args, deadline)
         except _IneligibleCard:
             break  # any other proposal stops the check; the sent cell is a failed attempt
+        except _NotSent as error:
+            cell["observation"] = f"prompt not sent: {error}"
+            break
         except Exception as error:  # noqa: BLE001 - a decision that cannot be delivered fails this cell
             cell.update(status="decision_failed", ended_at=time.time(),
                         observation=f"{cell.get('observation', '')} {type(error).__name__}".strip())
@@ -522,6 +560,9 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
         cell["spent_after"] = spent
         if any(spent[name] > CAPS[name] for name in spent):
             cell["observation"] = (cell.get("observation", "") + " budget reached; check stopped").strip()
+            for remaining in cells:
+                if remaining.get("status") == "not_sent":
+                    remaining["status"] = "budget_stopped"
             break
     return {"cells": [{k: cell.get(k) for k in ("lane", "decision", "status", "channel_id", "request_id",
                                                  "observation", "restarted", "duplicate")} for cell in cells]}
