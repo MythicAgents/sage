@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 from uuid import uuid4
 
@@ -644,33 +645,86 @@ def approved_action_ids_for_request(
     return (selected_id,) if selected_id in action_ids else ()
 
 
-def resume_decision_for_request(request: ChatRequest) -> str:
-    """Decision from the operator's input response: `accept` → approve; everything else → deny.
+# One meaning per decision, for every executor that approves guarded actions:
+#   accept   - only the exact selected action may run, once;
+#   reject   - nothing runs; the displayed actions and their equivalents are denied for the request;
+#   respond  - nothing runs; the operator's text is guidance; only the exact displayed actions are denied,
+#              so any later proposal needs a fresh card.
+# On a pick-one card a selected action is an accept for it alone; the others are not selected, neither run
+# nor denied.
+ACCEPTED = "accepted"
+REJECTED = "rejected"
+REDIRECTED = "redirected"
+NOT_SELECTED = "not_selected"
 
-    `handle_hitl_resume` classifies this string with `_hitl_is_approved` (default-deny), so mapping only
-    an explicit `accept` to "approve" is exactly the safe behavior. `respond`/`select` also map to deny
-    HERE (the guarded action is never blind-run) — their steering text is delivered separately via
-    `resume_steer_message_for_request`.
+
+@dataclass(frozen=True)
+class ApprovalDecision:
+    """The operator's decision on one exact card, resolved once from Mythic's authenticated echo."""
+
+    kind: str  # "accept", "reject" or "respond"
+    approval_id: str
+    action_digest: str
+    selection_mode: str
+    action_ids: tuple[str, ...]
+    approved_action_ids: tuple[str, ...] = ()
+    guidance: str = ""
+
+    @property
+    def approved(self) -> bool:
+        return self.kind == "accept" and bool(self.approved_action_ids)
+
+    def outcome_for(self, action_id: str) -> str:
+        """How one displayed action was decided: accepted, rejected, redirected or not selected."""
+        if self.approved:
+            return ACCEPTED if action_id in self.approved_action_ids else NOT_SELECTED
+        return REDIRECTED if self.kind == "respond" else REJECTED
+
+    @property
+    def denied_action_ids(self) -> tuple[str, ...]:
+        """Displayed actions denied for the rest of the request (exactly; Reject also binds equivalents)."""
+        return () if self.approved else self.action_ids
+
+    @property
+    def binds_equivalents(self) -> bool:
+        return self.kind == "reject"
+
+
+def resolve_approval_decision(
+    request: ChatRequest,
+    expected_context: dict[str, Any] | None,
+) -> ApprovalDecision:
+    """The one classifier for a native approval response; anything malformed is a Reject of every action.
+
+    Accept on a single card approves its action; Select of a listed choice on a pick-one card approves that
+    action alone. Respond with text is guidance; Respond without text carries no guidance and is a Reject.
     """
-    ir = getattr(request, "InputResponse", None)
-    action = str(getattr(ir, "Action", "") or "").strip().lower() if ir is not None else ""
-    return "approve" if action == "accept" else "deny"
-
-
-def resume_steer_message_for_request(request: ChatRequest) -> str:
-    """The operator's free-text steering message from a `respond`/`select` input response.
-
-    On `respond`/`select`, `InputResponse.Response` carries what the operator typed or chose. We hand it
-    to the agent as the guarded action's REJECTION message, so the agent replans WITH the guidance — the
-    guarded action itself is never executed (steering is "deny this, but here's what to do instead", not a
-    blind run). Returns "" for `accept`/`reject` and when there is no response text, so those paths keep
-    the plain default-deny message.
-    """
-    ir = getattr(request, "InputResponse", None)
-    action = str(getattr(ir, "Action", "") or "").strip().lower() if ir is not None else ""
-    if action in ("respond", "select"):
-        return str(getattr(ir, "Response", "") or "").strip()
-    return ""
+    context = expected_context if isinstance(expected_context, dict) else {}
+    actions = context.get("actions")
+    try:
+        action_ids = tuple(approval_action_fingerprint(action) for action in actions)  # type: ignore[union-attr]
+    except (TypeError, ValueError):
+        action_ids = ()
+    base = {
+        "approval_id": str(context.get("approval_id") or ""),
+        "action_digest": str(context.get("action_digest") or ""),
+        "selection_mode": str(context.get("selection_mode") or ""),
+        "action_ids": action_ids,
+    }
+    approved = approved_action_ids_for_request(request, expected_context)
+    if approved:
+        return ApprovalDecision(kind="accept", approved_action_ids=approved, **base)
+    response = getattr(request, "InputResponse", None)
+    action = getattr(response, "Action", "") if response is not None else ""
+    guidance = str(getattr(response, "Response", "") or "").strip() if response is not None else ""
+    if (
+        action == "respond"
+        and guidance
+        and action_ids
+        and approval_response_matches(request, expected_context)
+    ):
+        return ApprovalDecision(kind="respond", guidance=guidance, **base)
+    return ApprovalDecision(kind="reject", **base)
 
 
 # ----------------------------------------------------------------------------------------------

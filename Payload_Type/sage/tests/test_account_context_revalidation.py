@@ -27,7 +27,7 @@ from sage_chat.hitl import (  # noqa: E402
 )
 from tests.test_autonomous_controller_wiring import (  # noqa: E402
     _bare_model,
-    _install_exact_card_claim,
+    _decide, _install_exact_card_claim,
     _install_supervised_contract,
 )
 
@@ -336,10 +336,7 @@ def test_assembled_controller_separates_revalidation_and_read_cards(decision, mo
         assert first["action"]["intent"]["force_revalidate"] is True
         assert first["inputs"]["force_revalidate"] is True
         digest = _install_exact_card_claim(assembled, cards[0], "account-context")
-        await assembled.handle_controller_hitl_resume(
-            decision,
-            expected_action_digest=digest,
-        )
+        await _decide(assembled, "accept" if decision == "approve" else "reject")
 
     asyncio.run(episode())
     if decision == "deny":

@@ -3247,9 +3247,14 @@ from sage_chat.hitl import (
     approval_response_matches,
     build_approval_request,
     make_card_emitter,
-    resume_decision_for_request,
+    resolve_approval_decision,
     should_confirm,
 )
+
+
+def _decision_word(decision):
+    """What a stub records: the shared decision's outcome ("approve"/"deny"), as the old string protocol did."""
+    return "approve" if getattr(decision, "approved", False) else "deny"
 from mythic_container.ChatBase import ChatInputResponse
 
 
@@ -3274,7 +3279,8 @@ class _HitlModel:
     def install_approval_claim(self, context):
         self.approval_claims.append(dict(context))
 
-    def apply_request_action_selection(self, context, approved_action_ids):
+    def apply_guarded_decision(self, context, decision):
+        approved_action_ids = tuple(decision.approved_action_ids) if decision.approved else ()
         rebound = dict(context)
         rebound["approved_action_ids"] = list(approved_action_ids)
         rebound["approved_actions"] = [
@@ -3322,11 +3328,11 @@ class _HitlModel:
         approved_action_ids=None,
         selection_mode="",
     ):
-        del expected_action_digest, approved_action_ids, selection_mode
-        self.resumed_with = decision
-        self.steered_with = operator_message
+        del expected_action_digest, approved_action_ids, selection_mode, operator_message
+        self.resumed_with = _decision_word(decision)
+        self.steered_with = decision.guidance
         self._pending = False
-        await self._response_emitter(f"🤖> resume:{decision}")
+        await self._response_emitter(f"🤖> resume:{self.resumed_with}")
         return ""
 
     def request_stop(self, reason: str = "operator"):
@@ -3349,14 +3355,11 @@ class _ControllerHitlModel(_HitlModel):
         super().__init__()
         self._controller_hitl_pending = {"tool": "execute_capability", "args": {"target": "DC01"}}
 
-    async def handle_controller_hitl_resume(
-        self, decision, expected_action_digest="", operator_message="",
-    ):
-        del expected_action_digest
-        self.resumed_with = decision
-        self.resumed_operator_message = operator_message
+    async def handle_controller_hitl_resume(self, decision):
+        self.resumed_with = _decision_word(decision)
+        self.resumed_operator_message = decision.guidance
         self._controller_hitl_pending = None
-        await self._response_emitter(f"🤖> controller-resume:{decision}")
+        await self._response_emitter(f"🤖> controller-resume:{self.resumed_with}")
         return ""
 
 
@@ -3393,9 +3396,9 @@ class _MultiHitlModel(_HitlModel):
         approved_action_ids=None,
         selection_mode="",
     ):
-        del thread_id, operator_message, expected_action_digest, selection_mode
-        self.resumed_with = decision
-        self.selected_action_ids = tuple(approved_action_ids or ())
+        del thread_id, operator_message, expected_action_digest, selection_mode, approved_action_ids
+        self.resumed_with = _decision_word(decision)
+        self.selected_action_ids = tuple(decision.approved_action_ids) if decision.approved else ()
         self._pending = False
         return ""
 
@@ -3694,7 +3697,7 @@ class _ResumeFinalReportModel(_HitlModel):
         await super().invoke(prompt, is_interactive)
 
     async def handle_hitl_resume(self, decision, thread_id, **kwargs):
-        self.resumed_with = decision
+        self.resumed_with = _decision_word(decision)
         self._pending = False
         await self._response_emitter("📊 **Final Report**\nCollection verified.")
         await self._response_emitter.emit_tool_use(
@@ -3813,7 +3816,7 @@ def test_replayed_approval_response_resumes_checkpoint_only_once():
             del expected_action_digest, approved_action_ids, selection_mode
             self.resume_calls += 1
             await asyncio.sleep(0.02)
-            self.resumed_with = decision
+            self.resumed_with = _decision_word(decision)
             self._pending = False
             return ""
 
@@ -5647,35 +5650,31 @@ def test_state_objective_writes_the_bound_operation_setting_and_clears_pending_r
 # --------------------------------------------------------------------------------------
 
 def test_hitl_respond_select_steer_deny_and_carry_text():
-    """Respond/Select must NEVER approve the guarded action (safety) — they map to deny AND surface the
-    operator's free-text as the steering message. Accept → approve; Reject → deny with no steer text."""
-    from sage_chat.hitl import resume_decision_for_request, resume_steer_message_for_request
+    """Respond NEVER approves the guarded action — it is a decline whose text is guidance. Accept approves only
+    an exactly echoed card; Reject, a malformed echo and Respond without text are a bare Reject. (Was two string
+    classifiers; now the one typed resolver both executors receive.)"""
+    from types import SimpleNamespace
 
-    class _IR:
-        def __init__(self, action, response=""):
-            self.Action, self.Response = action, response
+    from sage_chat.hitl import approval_card
 
-    class _Req:
-        def __init__(self, ir):
-            self.InputResponse = ir
+    actions = [{"name": "execute_capability", "args": {"target": "DC01"}}]
+    _card, context = approval_card(actions, {
+        "thread_id": "thread-1", "turn_id": "turn-1", "request_id": "request-1",
+        "request_contract_digest": "a" * 64, "operation_id": "1", "apitoken_id": "2",
+    })
 
-    for act in ("respond", "select"):
-        req = _Req(_IR(act, "use aes256, not rc4"))
-        assert resume_decision_for_request(req) == "deny"                       # never blind-run
-        assert resume_steer_message_for_request(req) == "use aes256, not rc4"   # guidance carried
+    def response(action, text=""):
+        return SimpleNamespace(InputResponse=_input_response_for_context(action, context, response=text))
 
-    accept = _Req(_IR("accept", "ignored"))
-    assert resume_decision_for_request(accept) == "approve"
-    assert resume_steer_message_for_request(accept) == ""
-
-    reject = _Req(_IR("reject"))
-    assert resume_decision_for_request(reject) == "deny"
-    assert resume_steer_message_for_request(reject) == ""
-
-    class _Bare:
-        InputResponse = None
-    assert resume_decision_for_request(_Bare()) == "deny"                        # default-deny, safe
-    assert resume_steer_message_for_request(_Bare()) == ""
+    steer = resolve_approval_decision(response("respond", "use aes256, not rc4"), context)
+    assert (steer.kind, steer.approved, steer.guidance) == ("respond", False, "use aes256, not rc4")
+    assert steer.denied_action_ids == steer.action_ids and not steer.binds_equivalents
+    accept = resolve_approval_decision(response("accept"), context)
+    assert (accept.kind, accept.approved, accept.guidance) == ("accept", True, "")
+    reject = resolve_approval_decision(response("reject"), context)
+    assert (reject.kind, reject.approved, reject.binds_equivalents) == ("reject", False, True)
+    assert resolve_approval_decision(response("respond"), context).kind == "reject"   # no text, no guidance
+    assert resolve_approval_decision(SimpleNamespace(InputResponse=None), context).kind == "reject"  # safe
 
 
 # --------------------------------------------------------------------------------------

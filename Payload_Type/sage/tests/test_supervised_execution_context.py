@@ -71,6 +71,26 @@ def _actions(text):
     return json.loads('{"native_decisions":' + payload)["native_decisions"]
 
 
+
+def _decision_for(context, approved_ids=(), text=""):
+    """The resolved native decision on `context`'s card (the shared owner's input since the approval lifecycle
+    became one): accept the given ids, else Respond with `text`, else Reject."""
+    from sage_chat.hitl import ApprovalDecision, approval_action_fingerprint
+
+    action_ids = []
+    for action in context.get("actions") or []:
+        try:
+            action_ids.append(approval_action_fingerprint(action))
+        except (TypeError, ValueError):
+            action_ids.append("")
+    approved = tuple(approved_ids)
+    return ApprovalDecision(
+        kind="accept" if approved else ("respond" if text else "reject"),
+        approval_id=str(context.get("approval_id") or ""), action_digest=str(context.get("action_digest") or ""),
+        selection_mode=str(context.get("selection_mode") or ""), action_ids=tuple(action_ids),
+        approved_action_ids=approved, guidance=text,
+    )
+
 def test_pending_native_card_mechanics_are_trusted_but_text_is_not_approval():
     model = _model()
     text = _injected(model)
@@ -269,14 +289,14 @@ def test_correlated_native_rejection_projects_nonexecution_without_tool_prose():
     unbound._install_turn_authority = lambda authority: setattr(unbound, "_turn_authority", authority)
     unbound_claim = _claim(unbound)
     unbound_claim["approval_id"] = ""
-    unbound.apply_request_action_selection(unbound_claim, ())
+    unbound.apply_guarded_decision(unbound_claim, _decision_for(unbound_claim, ()))
     assert _actions(_injected(unbound)) == []
 
     model = _model()
     model._ensure_request_event_ledger = lambda _request_id: SimpleNamespace(
         record_once=lambda **_kwargs: None)
     model._install_turn_authority = lambda authority: setattr(model, "_turn_authority", authority)
-    rejected = model.apply_request_action_selection(_claim(model), ())
+    rejected = model.apply_guarded_decision(_claim(model), _decision_for(_claim(model), ()))
     assert rejected["approved_actions"] == []
     observation = _actions(_injected(model, "Supervisor"))
     assert len(observation) == 1
@@ -338,7 +358,7 @@ def test_multi_option_card_projects_only_exact_selected_action():
              "action_digest": digest,
              "proposal_digest": approval_proposal_digest(contract.digest, digest),
              "selection_digest": approval_selection_digest(contract.digest, digest, selected)}
-    selected_claim = model.apply_request_action_selection(claim, tuple(selected))
+    selected_claim = model.apply_guarded_decision(claim, _decision_for(claim, tuple(selected)))
     assert _actions(_injected(model)) == []
     model.install_approval_claim(selected_claim)
     assert _actions(_injected(model))[0]["command"] == "hostname"
@@ -360,7 +380,8 @@ def test_new_request_can_repeat_same_action_without_inheriting_old_observation()
         requested_actions=(action_spec_from_tool_call(ACTION),),
     )
     model._request_execution_digest = model._request_contract.digest
-    model._denied_action_keys = {"issue_task_and_waitfor_task_output:whoami:7"}
+    # The previous request's per-call decisions (denials themselves live in that request's own contract).
+    model._guarded_call_decisions = {"native-call-1": "rejected"}
     model._ensure_request_event_ledger = lambda _request_id: SimpleNamespace(
         record_once=lambda **_kwargs: None)
     model._install_turn_authority = lambda authority: setattr(model, "_turn_authority", authority)
@@ -370,7 +391,8 @@ def test_new_request_can_repeat_same_action_without_inheriting_old_observation()
                                                     "_operator_input_revision": 0}))
     model.install_request_contract(next_contract)
     assert _actions(_injected(model)) == []
-    assert model._denied_action_keys == set()
+    assert model._guarded_call_decisions == {}
+    assert model._request_contract.prohibited_actions == ()
     model.install_approval_claim(_claim(model, approval_id="approval-2"))
     next_event = _event(model, event_id="task-43", approval_id="approval-2", task_id=43)
     model._observe_supervised_execution_event(next_event)

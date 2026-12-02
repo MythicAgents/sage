@@ -62,10 +62,16 @@ async def _native_objective_case(monkeypatch, tmp_path, first_decision):
     ])
 
     def select(messages):
+        # Scripted policy (wiring only): follows steering that names a check, else the first candidate. Changed with
+        # the shared approval lifecycle (decision A): Respond denies only the exact move shown, so choosing the
+        # second check after "Skip the first check" is the policy's reconsideration, behind a fresh card.
         request = json.loads(messages[-1].content)
         policy_inputs.append(request)
+        steering = str(request.get("operator_steering") or "")
+        chosen = next((c for c in request["candidates"] if f"the {c.get('target')} check" in steering
+                       and not steering.startswith(f"Skip the {c.get('target')}")), request["candidates"][0])
         return AIMessage(content=json.dumps({
-            "disposition": "select", "candidate_id": request["candidates"][0]["candidate_id"],
+            "disposition": "select", "candidate_id": chosen["candidate_id"],
             "rationale": "scripted offline selection",
         }))
 

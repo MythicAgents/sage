@@ -25,7 +25,7 @@ from ai.langgraph import model  # noqa: E402
 from ai.langgraph import policy  # noqa: E402
 from tests.test_autonomous_controller_wiring import (  # noqa: E402
     _bare_model,
-    _install_exact_card_claim,
+    _decide, _install_exact_card_claim,
     _install_supervised_contract,
 )
 from tests.test_bloodhound_ingest_contract import FakeIngestTool, install_bloodhound  # noqa: E402
@@ -205,7 +205,7 @@ def test_recorded_successor_collection_singleton_after_denial_has_no_kernel_fall
     assert asyncio.run(m._run_autonomous_controller(SPAWN_OBJECTIVE)) == ""
     assert _card_names(cards) == ["gpo-controlled-system-exec"]
 
-    report = asyncio.run(m.handle_controller_hitl_resume("deny"))
+    report = asyncio.run(_decide(m, "reject"))
 
     assert executed == []
     assert _card_names(cards) == ["gpo-controlled-system-exec"]
@@ -248,7 +248,7 @@ def test_supported_objective_singletons_are_model_selected_and_approvals_replay_
     assert len(policy_model.requests) == 1
 
     digest = _install_exact_card_claim(m, cards[0], "approval-gpo")
-    assert asyncio.run(m.handle_controller_hitl_resume("approve", expected_action_digest=digest)) == ""
+    assert asyncio.run(_decide(m, "accept")) == ""
 
     # The approved action ran once from its revalidated replay; only the successor singleton reached the model.
     assert [name for name, _ in executed] == ["gpo-controlled-system-exec"]
@@ -259,7 +259,7 @@ def test_supported_objective_singletons_are_model_selected_and_approvals_replay_
     assert _card_names(cards) == ["gpo-controlled-system-exec", "grant-directory-rights"]
 
     digest = _install_exact_card_claim(m, cards[1], "approval-rights")
-    report = asyncio.run(m.handle_controller_hitl_resume("approve", expected_action_digest=digest))
+    report = asyncio.run(_decide(m, "accept"))
 
     assert [name for name, _ in executed] == ["gpo-controlled-system-exec", "grant-directory-rights"]
     assert len(policy_model.requests) == 3  # the declined third singleton; neither approval was reselected
@@ -292,7 +292,7 @@ def test_supervised_denial_of_a_model_selected_singleton_executes_nothing():
     m, cards = _supervised(state, policy_model, executed, request_id="request-north-denied")
 
     assert asyncio.run(m._run_autonomous_controller(NORTH_OBJECTIVE)) == ""
-    asyncio.run(m.handle_controller_hitl_resume("deny"))
+    asyncio.run(_decide(m, "reject"))
 
     assert executed == []
     assert _card_names(cards) == ["gpo-controlled-system-exec"]
@@ -367,8 +367,8 @@ def test_auto_lane_keeps_kernel_owned_singleton_selection():
     m._autonomous_solve = False
     m._request_contract = None
     m._controller_hitl_pending = None
-    m._controller_hitl_approved_key = ""
-    m._controller_hitl_approved_pending = None
+    m._controller_continuation = None
+    m._controller_claim_used = ""
     m._controller_hitl_objective = ""
     m.state = {"messages": [], "supervisor_messages": []}
     m.install_request_contract(build_request_contract(

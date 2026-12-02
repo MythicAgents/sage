@@ -669,14 +669,15 @@ def test_spent_steps_and_denials_survive_a_restored_resume():
         record = await load_channel_session_record(OPERATION, CHANNEL)
         lifecycle = record["pending"]["lifecycle"]
         lifecycle["spent"]["steps"] = 7
-        lifecycle["authority"]["denied_action_keys"] = ["issue_task_and_waitfor_task_output:whoami:5"]
+        # Denials live in the saved contract itself; the lifecycle carries each earlier call's recorded decision.
+        lifecycle["authority"]["guarded_call_decisions"] = {"native-earlier-call": "rejected"}
         await chat_session.save_channel_session_record(record)
         second = _Process(_after_card_script())
         seen = {}
         original = Model.handle_hitl_resume
 
         async def observe(self, *args, **kwargs):
-            seen.update(steps=self._global_step_count, keys=set(self._denied_action_keys))
+            seen.update(steps=self._global_step_count, keys=dict(self._guarded_decisions()))
             return await original(self, *args, **kwargs)
 
         Model.handle_hitl_resume = observe
@@ -688,7 +689,7 @@ def test_spent_steps_and_denials_survive_a_restored_resume():
 
     seen, second = asyncio.run(scenario())
     assert seen["steps"] == 7
-    assert "issue_task_and_waitfor_task_output:whoami:5" in seen["keys"]
+    assert seen["keys"].get("native-earlier-call") == "rejected"
     assert len(second.effects) == 1
 
 

@@ -32,8 +32,9 @@ def _bare_model(mode: str) -> Model:
     m._autonomous_solve = False
     m.verbose = False
     m._controller_hitl_pending = None
-    m._controller_hitl_approved_key = ""
-    m._controller_hitl_approved_pending = None
+    m._controller_continuation = None
+    m._controller_claim_used = ""
+    m._active_approval_claim = None
     m._controller_hitl_objective = ""
     m.llm = None
     m._get_base_chat_model = lambda: None
@@ -355,6 +356,22 @@ def _controller_hitl_model():
     return m
 
 
+def _card_action(pending):
+    return {"name": pending["tool"], "args": pending["args"]}
+
+
+def _typed_decision(pending, kind, *, text="", action_digest=None):
+    """The native service's resolved decision for `pending`'s card (the adapter receives only this)."""
+    from sage_chat.hitl import ApprovalDecision
+
+    action_id = approval_action_fingerprint(_card_action(pending))
+    return ApprovalDecision(
+        kind=kind, approval_id="approval-unit", selection_mode="single", action_ids=(action_id,),
+        action_digest=action_digest or approval_action_digest([_card_action(pending)]),
+        approved_action_ids=(action_id,) if kind == "accept" else (), guidance=text if kind == "respond" else "",
+    )
+
+
 def _capability_pending(m, *, name="gpo-controlled-system-exec", target="lab.local", callback_id="3"):
     return m._controller_hitl_capability_request(
         {
@@ -382,7 +399,7 @@ def test_controller_hitl_capability_pauses_before_execution_and_surfaces_context
     with pytest.raises(_ControllerHitlPause):
         _run(m._require_controller_hitl_approval(pending))
 
-    assert m._controller_hitl_pending["key"] == pending["key"]
+    assert m._controller_hitl_pending == pending
     assert len(sent) == 1
     assert "Approval required" in sent[0]
     assert "gpo-controlled-system-exec" in sent[0]
@@ -413,7 +430,7 @@ def test_controller_hitl_collection_pauses_with_scope_and_reason():
     with pytest.raises(_ControllerHitlPause):
         _run(m._require_controller_hitl_approval(pending))
 
-    assert m._controller_hitl_pending["key"] == pending["key"]
+    assert m._controller_hitl_pending == pending
     assert "collect_graph" in sent[0]
     assert "child.lab.local" in sent[0]
     assert "objective-scope-expansion" in sent[0]
@@ -446,7 +463,8 @@ def test_controller_hitl_collection_policy_decision_changes_exact_approval_key()
         decision,
     )
 
-    assert with_decision["key"] != without_decision["key"]
+    assert approval_action_fingerprint(_card_action(with_decision)) != approval_action_fingerprint(
+        _card_action(without_decision))
     assert with_decision["args"]["policy_decision"] == decision
     assert m._controller_pending_policy_decision(with_decision) == decision
 
@@ -489,38 +507,31 @@ def test_controller_hitl_approve_resumes_exact_pending_move():
 
     async def _run_controller(objective):
         seen["objective"] = objective
-        seen["approved_key"] = m._controller_hitl_approved_key
+        seen["continuation"] = m._controller_continuation
         return "resumed"
 
     m._run_autonomous_controller = _run_controller
 
-    assert _run(m.handle_controller_hitl_resume("approve")) == "resumed"
+    assert _run(m.handle_controller_hitl_resume(_typed_decision(pending, "accept"))) == "resumed"
     assert seen["seeded"] == "obtain administrative control of lab.local"
     assert seen["objective"] == "obtain administrative control of lab.local"
-    assert seen["approved_key"] == pending["key"]
+    # The controller continues at the accepted move; only the installed claim may run it.
+    assert seen["continuation"] == pending
     assert m._controller_hitl_pending is None
 
 
-def test_invoke_routes_controller_approval_before_seeding_new_objective():
+def test_controller_adapter_takes_no_text_decision():
+    """The controller has no reply classifier of its own (removed with its unreachable text-reply route): only the
+    native service's resolved decision can resume it, and anything else fails closed without resuming."""
     m = _controller_hitl_model()
-    m.graph = object()
-    m.agent_task_id = "agent-task"
-    m.task_id = 42
     m._controller_hitl_pending = _capability_pending(m)
-    seen = {}
+    m._run_autonomous_controller = lambda _objective: (_ for _ in ()).throw(AssertionError("resumed"))
 
-    async def _resume(response):
-        seen["response"] = response
-        return "resumed"
-
-    m.handle_controller_hitl_resume = _resume
-    m._seed_autonomous_objective = lambda objective: seen.setdefault("seeded", objective)
-
-    assert _run(m.invoke("approve", is_interactive=True)) == "resumed"
-    assert seen == {"response": "approve"}
+    with pytest.raises(RuntimeError):
+        _run(m.handle_controller_hitl_resume("approve"))
 
 
-@pytest.mark.parametrize("response", ["maybe", "deny"])
+@pytest.mark.parametrize("response", ["reject", "respond"])
 def test_controller_hitl_default_deny_never_approves_and_replans(response):
     m = _controller_hitl_model()
     pending = _capability_pending(m)
@@ -535,18 +546,18 @@ def test_controller_hitl_default_deny_never_approves_and_replans(response):
     async def _run_controller(objective):
         ran["controller"] = True
         assert objective == pending["objective"]
-        assert m._controller_hitl_approved_key == ""
-        assert m._controller_hitl_approved_pending is None
-        assert m._controller_hitl_denies(pending)
+        assert m._controller_continuation is None
+        assert m._controller_hitl_operator_steer == ("use another host" if response == "respond" else "")
         return "replanned_without_effects"
 
     m._stream_message_to_mythic = _stream
     m._run_autonomous_controller = _run_controller
 
-    assert _run(m.handle_controller_hitl_resume(response)) == "replanned_without_effects"
+    decision = _typed_decision(pending, response, text="use another host")
+    assert _run(m.handle_controller_hitl_resume(decision)) == "replanned_without_effects"
     assert ran["controller"] is True
     assert m._controller_hitl_pending is None
-    assert m._controller_hitl_approved_key == ""
+    assert m._controller_continuation is None
     assert "Operator denied `gpo-controlled-system-exec`" in sent[0]
 
 
@@ -554,14 +565,20 @@ def test_controller_hitl_stale_approval_never_authorizes_different_action():
     m = _controller_hitl_model()
     first = _capability_pending(m, name="collect-graph", target="lab.local", callback_id="3")
     second = _capability_pending(m, name="dcsync-krbtgt", target="lab.local", callback_id="3")
-    m._controller_hitl_approved_key = first["key"]
+    # The operator's installed claim covers exactly `first` (as `install_approval_claim` leaves it).
+    m._active_approval_claim = {"approval_id": "approval-first", "approved_actions": [_card_action(first)]}
+    m._controller_continuation = first
     m._stream_message_to_mythic = lambda _msg: asyncio.sleep(0)
 
     with pytest.raises(_ControllerHitlPause):
         _run(m._require_controller_hitl_approval(second))
 
-    assert m._controller_hitl_pending["key"] == second["key"]
-    assert m._controller_hitl_approved_key == ""
+    assert m._controller_hitl_pending == second
+    assert m._controller_continuation is None
+    # The claim authorizes its own exact move once, and never twice.
+    _run(m._require_controller_hitl_approval(first))
+    with pytest.raises(_ControllerHitlPause):
+        _run(m._require_controller_hitl_approval(first))
 
 
 @pytest.mark.parametrize(
@@ -613,7 +630,7 @@ def test_controller_hitl_mutated_authority_bytes_deny_before_resume(field, value
     )
 
     with pytest.raises(RuntimeError, match="changed after its approval card was created"):
-        _run(m.handle_controller_hitl_resume("approve", expected_action_digest=digest))
+        _run(m.handle_controller_hitl_resume(_typed_decision(pending, "accept", action_digest=digest)))
 
     assert m._controller_observed_transactions == []
 
@@ -649,9 +666,12 @@ def test_controller_hitl_key_binds_policy_provenance_and_action():
         "obtain credentials for alice@lab.local",
     )
 
-    assert first["key"] == replay["key"]
-    assert first["key"] != second["key"]
-    assert first["key"] != changed["key"]
+    def exact(pending):
+        return approval_action_fingerprint(_card_action(pending))
+
+    assert exact(first) == exact(replay)
+    assert exact(first) != exact(second)
+    assert exact(first) != exact(changed)
 
 
 # --- Minimal loop-breaker (denial-routing spec, staged) -----------------------------------------

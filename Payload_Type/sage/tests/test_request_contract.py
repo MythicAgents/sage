@@ -67,6 +67,26 @@ def _approval(contract, proposal, *action_ids, decision="approved"):
     )
 
 
+
+def _decision_for(context, approved_ids=(), text=""):
+    """The resolved native decision on `context`'s card (the shared owner's input since the approval lifecycle
+    became one): accept the given ids, else Respond with `text`, else Reject."""
+    from sage_chat.hitl import ApprovalDecision, approval_action_fingerprint
+
+    action_ids = []
+    for action in context.get("actions") or []:
+        try:
+            action_ids.append(approval_action_fingerprint(action))
+        except (TypeError, ValueError):
+            action_ids.append("")
+    approved = tuple(approved_ids)
+    return ApprovalDecision(
+        kind="accept" if approved else ("respond" if text else "reject"),
+        approval_id=str(context.get("approval_id") or ""), action_digest=str(context.get("action_digest") or ""),
+        selection_mode=str(context.get("selection_mode") or ""), action_ids=tuple(action_ids),
+        approved_action_ids=approved, guidance=text,
+    )
+
 def test_contract_is_immutable_canonical_and_digest_identified():
     contract = _contract()
     assert len(contract.digest) == 64
@@ -931,7 +951,7 @@ def test_model_proposal_and_rejection_update_one_typed_contract():
     model.bind_supervised_request_proposal([action_a])
     assert model._request_contract is proposed
 
-    model.reject_request_actions(_approval_claim_for(proposed, [action_a]))
+    model.apply_guarded_decision(_approval_claim_for(proposed, [action_a]), _decision_for(_approval_claim_for(proposed, [action_a])))
     rejected = model._request_contract
     assert rejected.permitted_actions == ()
     assert "prohibited" in model._request_contract_block_reason(
@@ -1001,7 +1021,7 @@ def test_multi_action_native_selection_creates_typed_subtraction_revision():
     context = _approval_claim_for(proposed, [action_a, action_b])
     selected_id = approval_action_fingerprint(action_a)
 
-    rebound = model.apply_request_action_selection(context, (selected_id,))
+    rebound = model.apply_guarded_decision(context, _decision_for(context, (selected_id,)))
     narrowed = model._request_contract
 
     # Pick-one (exact_one) cards do NOT add unselected actions to prohibited_actions.
@@ -1056,12 +1076,12 @@ def test_native_selection_rejects_mismatched_mode_and_duplicate_action_identity(
     wrong_mode = _approval_claim_for(proposed, [action_a, action_b])
     wrong_mode["selection_mode"] = "single"
     with pytest.raises(ValueError, match="not an exact proposal subset"):
-        model.apply_request_action_selection(wrong_mode, (selected_id,))
+        model.apply_guarded_decision(wrong_mode, _decision_for(wrong_mode, (selected_id,)))
 
     duplicated = _approval_claim_for(proposed, [action_a, action_b])
     duplicated["actions"] = [action_a, action_a]
     with pytest.raises(ValueError, match="duplicate guarded action identities"):
-        model.apply_request_action_selection(duplicated, (selected_id,))
+        model.apply_guarded_decision(duplicated, _decision_for(duplicated, (selected_id,)))
 
 
 def test_native_selection_preserves_action_id_bytes_exactly():
@@ -1085,7 +1105,7 @@ def test_native_selection_preserves_action_id_bytes_exactly():
     action_id = approval_action_fingerprint(action)
 
     with pytest.raises(ValueError, match="exact proposal subset"):
-        model.apply_request_action_selection(context, (f" {action_id}",))
+        model.apply_guarded_decision(context, _decision_for(context, (f" {action_id}",)))
     with pytest.raises(ValueError, match="lowercase SHA-256"):
         approval_selection_digest(
             proposed.digest,

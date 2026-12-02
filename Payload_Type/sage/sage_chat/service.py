@@ -51,13 +51,12 @@ from .config import (
 from .findings_watcher import FindingsWatcherManager, render_watcher_status
 from .hitl import (
     STOP_CHOICE,
-    approved_action_ids_for_request,
     approval_response_matches,
     continuation_binding_of,
     continuation_card,
     continuation_choice,
     make_card_emitter,
-    resume_steer_message_for_request,
+    resolve_approval_decision,
 )
 from .metadata import build_channel_metadata
 from .models import SAGE_MODELS
@@ -809,10 +808,20 @@ class SageChat(Chat):
             return await self._close_card_request(
                 target, thread_id, "it was saved without its request state"
             )
-        try:
-            action_requests = await paused_action_requests(channel_session_db_path(), thread_id)
-        except Exception:
-            action_requests = []
+        controller = pending["lifecycle"].get("controller")
+        proposal = controller.get("proposal") if isinstance(controller, dict) else None
+        if controller is not None:
+            # A paused controller move's card actions are saved with its continuation, not in a checkpoint.
+            action_requests = (
+                [{"name": proposal.get("tool"), "args": proposal.get("args"),
+                  "display_name": proposal.get("display_name") or ""}]
+                if isinstance(proposal, dict) else []
+            )
+        else:
+            try:
+                action_requests = await paused_action_requests(channel_session_db_path(), thread_id)
+            except Exception:
+                action_requests = []
         restored, _contract, reason = restored_pending_context(pending, action_requests, thread_id)
         if restored is None:
             return await self._close_card_request(target, thread_id, reason)
@@ -1836,7 +1845,10 @@ class SageChat(Chat):
                 )
             except Exception:
                 logger.warning("Channel record was not upgraded; it is checked again next restart", exc_info=True)
-        if values is not None:
+        pending = record.get("pending") if isinstance(record.get("pending"), dict) else {}
+        controller_card = isinstance(pending.get("lifecycle"), dict) and pending["lifecycle"].get("controller")
+        if values is not None or controller_card:
+            # A controller-only generation may have no graph checkpoint; its card is saved with the record.
             notices.extend(await self._restore_pending_work(request, model, record, thread_id))
         return model, "", notices
 
@@ -1941,9 +1953,17 @@ class SageChat(Chat):
             from ai.langgraph.model import _collect_hitl_action_requests
         except ImportError:  # pragma: no cover
             from ..ai.langgraph.model import _collect_hitl_action_requests  # type: ignore
+        claim = record.get("claim") if isinstance(record.get("claim"), dict) else None
+        pending = record.get("pending") if isinstance(record.get("pending"), dict) else None
+        saved_lifecycle = (pending or {}).get("lifecycle")
+        if claim and claim.get("status") == "claimed" and claim.get("executor") == "controller":
+            # A controller move has no checkpoint to show whether it finished: a claimed decision is never
+            # resumed again, and an approved one is reported from its exact task receipts.
+            return await self._retire_claimed_decision(request, model, claim)
+        if isinstance(saved_lifecycle, dict) and saved_lifecycle.get("controller") is not None:
+            return await self._restore_controller_pending(request, model, pending, thread_id)
         snapshot = await model.graph.aget_state(model._graph_run_config(thread_id))
         action_requests = _collect_hitl_action_requests(snapshot)
-        claim = record.get("claim") if isinstance(record.get("claim"), dict) else None
         if claim and claim.get("status") == "claimed":
             if not action_requests:
                 # The approved resume finished and was checkpointed; its result is in history.
@@ -1951,22 +1971,7 @@ class SageChat(Chat):
                     request, model, required=True, claim={**claim, "status": "consumed"},
                 )
                 return []
-            if claim.get("decision") == "deny":
-                await self._retire_into_new_generation(request, model, REJECTED_CLAIM_CLOSURE)
-                return [
-                    "Sage restarted while applying your rejection of an action. The action was not "
-                    "executed and will not be resent."
-                ]
-            detail = await describe_receipts(
-                getattr(model, "mythic_client", None), list(claim.get("receipts") or [])
-            )
-            await self._retire_into_new_generation(
-                request, model, UNKNOWN_OUTCOME_CLOSURE.format(detail=detail)
-            )
-            return [
-                "An approved action was interrupted by the restart before its result was saved. "
-                f"Sage will not resend it. {detail}"
-            ]
+            return await self._retire_claimed_decision(request, model, claim)
         if not action_requests:
             if record.get("pending"):
                 await self._update_session_record(request, model, required=True, pending=None)
@@ -2024,6 +2029,74 @@ class SageChat(Chat):
         else:
             model.install_request_contract(contract)
         self._restore_subgoal_state(model, contract, checkpoint_subgoal)
+        model._pending_approval_context = context
+        return []
+
+    async def _retire_claimed_decision(
+        self, request: ChatRequest, model: Any, claim: dict[str, Any]
+    ) -> list[str]:
+        """A decision claimed before the restart whose resume did not finish: never resumed again."""
+        if claim.get("decision") == "deny":
+            await self._retire_into_new_generation(request, model, REJECTED_CLAIM_CLOSURE)
+            return [
+                "Sage restarted while applying your rejection of an action. The action was not "
+                "executed and will not be resent."
+            ]
+        detail = await describe_receipts(
+            getattr(model, "mythic_client", None), list(claim.get("receipts") or [])
+        )
+        await self._retire_into_new_generation(
+            request, model, UNKNOWN_OUTCOME_CLOSURE.format(detail=detail)
+        )
+        return [
+            "An approved action was interrupted by the restart before its result was saved. "
+            f"Sage will not resend it. {detail}"
+        ]
+
+    async def _restore_controller_pending(
+        self,
+        request: ChatRequest,
+        model: Any,
+        pending: dict[str, Any],
+        thread_id: str,
+    ) -> list[str]:
+        """Reattach a paused controller move's card from its saved continuation, or retire it.
+
+        The controller pauses outside the graph, so its card's actions come from the continuation saved with the
+        card, and must reproduce the digest the card carried under the same saved contract and lifecycle."""
+        lifecycle = pending.get("lifecycle")
+        controller = lifecycle.get("controller") if isinstance(lifecycle, dict) else None
+        proposal = controller.get("proposal") if isinstance(controller, dict) else None
+        action_requests = (
+            [{"name": proposal.get("tool"), "args": proposal.get("args"),
+              "display_name": proposal.get("display_name") or ""}]
+            if isinstance(proposal, dict) else []
+        )
+        context, contract, reason = restored_pending_context(pending, action_requests, thread_id)
+        if context is None:
+            await self._retire_into_new_generation(request, model, RETIRED_CARD_CLOSURE)
+            return [
+                f"The action waiting for approval before the restart was not restored ({reason}). "
+                "It was not executed and will not be resent."
+            ]
+        resuming = (
+            getattr(request, "InputResponse", None) is not None
+            and lifecycle.get("native_request_id") == int(request.RequestID)
+        )
+        try:
+            if resuming:
+                # The decision arrives in the card's own request: continue that request's lifecycle.
+                model._restored_emitter_rows = model.restore_pending_request(contract, lifecycle)
+            else:
+                model.install_request_contract(contract)
+                model._restore_controller_continuation(controller)
+        except (TypeError, ValueError) as exc:
+            await self._retire_into_new_generation(request, model, RETIRED_CARD_CLOSURE)
+            return [
+                "The action waiting for approval before the restart was not restored (its saved "
+                f"request state is unreadable: {type(exc).__name__}). It was not executed and "
+                "will not be resent."
+            ]
         model._pending_approval_context = context
         return []
 
@@ -2806,6 +2879,7 @@ class SageChat(Chat):
                 # during resume may safely install its own context without being erased afterward.
                 approval_claimed = False
                 approval_claim_context: dict[str, Any] = {}
+                operator_decision = None
                 if (
                     has_input_response
                     and not hitl_probe_failed
@@ -2819,6 +2893,8 @@ class SageChat(Chat):
                 ):
                     approval_claim_context = dict(model._pending_approval_context or {})
                     model._pending_approval_context = None
+                    # The one classification of this response, for whichever executor paused on the card.
+                    operator_decision = resolve_approval_decision(request, approval_claim_context)
                     # Durable claim before any resume await. After a crash an unconsumed claim is
                     # never resumed again; its outcome is reconciled from exact task receipts.
                     await self._update_session_record(
@@ -2830,11 +2906,8 @@ class SageChat(Chat):
                             "approval_id": str(approval_claim_context.get("approval_id") or ""),
                             "request_id": str(approval_claim_context.get("request_id") or ""),
                             "action_digest": str(approval_claim_context.get("action_digest") or ""),
-                            "decision": (
-                                "approve"
-                                if approved_action_ids_for_request(request, approval_claim_context)
-                                else "deny"
-                            ),
+                            "decision": "approve" if operator_decision.approved else "deny",
+                            "executor": "controller" if controller_pending else "graph",
                             "status": "claimed",
                             "receipts": [],
                         },
@@ -2854,11 +2927,8 @@ class SageChat(Chat):
                     and not restored_refusal
                 )
                 approved_action_ids = (
-                    approved_action_ids_for_request(
-                        request,
-                        approval_claim_context,
-                    )
-                    if approval_claimed
+                    tuple(operator_decision.approved_action_ids)
+                    if approval_claimed and operator_decision is not None and operator_decision.approved
                     else ()
                 )
                 approval_decision = "approve" if approved_action_ids else "deny"
@@ -2873,15 +2943,15 @@ class SageChat(Chat):
                         claimed_open_tool_ids = tuple(open_tool_ids())
                 approval_installed = False
                 if approval_claimed:
-                    apply_selection = getattr(
+                    apply_decision = getattr(
                         model,
-                        "apply_request_action_selection",
+                        "apply_guarded_decision",
                         None,
                     )
-                    if callable(apply_selection):
-                        approval_claim_context = apply_selection(
+                    if callable(apply_decision):
+                        approval_claim_context = apply_decision(
                             approval_claim_context,
-                            approved_action_ids,
+                            operator_decision,
                         )
                     elif getattr(model, "mythic_client", None) is not None:
                         raise RuntimeError(
@@ -2948,36 +3018,16 @@ class SageChat(Chat):
                             "submit the instruction again if it is still needed."
                         )
                     elif has_input_response and controller_pending:
-                        # Controller-native HITL is not a LangGraph checkpoint interrupt, so it has its own pending
-                        # marker and resume seam. Native input cards still map accept -> approve, everything else
-                        # -> deny, preserving the same default-deny policy.
+                        # The controller's pause is not a LangGraph interrupt, so it has its own continuation
+                        # adapter; the decision and its meaning are the same shared ones as the graph's.
                         native_response_text = _nonempty_native_response_text(
-                            await model.handle_controller_hitl_resume(
-                                approval_decision,
-                                expected_action_digest=str(
-                                    approval_claim_context.get("action_digest") or ""
-                                ),
-                                operator_message=resume_steer_message_for_request(request),
-                            )
+                            await model.handle_controller_hitl_resume(operator_decision)
                         )
                     elif has_input_response and hitl_pending:
-                        # A prior turn raised a confirmation card and finished; this request is the operator's
-                        # answer. Resume the paused graph in place: Confirm → approve; Reject →
-                        # default-deny; Respond/Select → deny the guarded action but steer the replan with the
-                        # operator's free-text.
+                        # A prior turn raised a card and finished; this request is the operator's answer. Resume
+                        # the paused graph in place with the shared decision already applied to the request.
                         native_response_text = _nonempty_native_response_text(
-                            await model.handle_hitl_resume(
-                                approval_decision,
-                                thread_id,
-                                operator_message=resume_steer_message_for_request(request),
-                                expected_action_digest=str(
-                                    approval_claim_context.get("action_digest") or ""
-                                ),
-                                approved_action_ids=approved_action_ids,
-                                selection_mode=str(
-                                    approval_claim_context.get("selection_mode") or ""
-                                ),
-                            )
+                            await model.handle_hitl_resume(operator_decision, thread_id)
                         )
                     else:
                         if recovery_state is None:

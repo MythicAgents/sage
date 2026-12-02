@@ -94,6 +94,7 @@ async def _close_paused_request(cancel: ChatBase.ChatCancelRequest) -> None:
         model._pending_approval_context = None
         model._hitl_card_pending = False
         model._controller_hitl_pending = None
+        model._controller_continuation = None
         await chat._stop_and_close_request_lifecycles(
             model, status="cancelled", reason="operator",
         )

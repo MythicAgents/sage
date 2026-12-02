@@ -13,6 +13,7 @@ import copy
 from dataclasses import replace
 import itertools
 import json
+from uuid import uuid4
 import re
 import sys
 import time
@@ -111,8 +112,8 @@ def _install_supervised_contract(
     m.command_name = "chat"
     m._autonomous_solve = True
     m._controller_hitl_pending = None
-    m._controller_hitl_approved_key = ""
-    m._controller_hitl_approved_pending = None
+    m._controller_continuation = None
+    m._controller_claim_used = ""
     m._controller_hitl_objective = ""
     m._request_contract = None
     m._request_execution_digest = ""
@@ -192,6 +193,78 @@ def _install_exact_card_claim(m, actions, approval_id="approval-collection"):
     claim = _exact_card_claim(m._request_contract, actions, approval_id)
     m.install_approval_claim(claim)
     return claim["action_digest"]
+
+
+def _ensure_supervised_contract(m, pending):
+    """The native service always runs a supervised turn under a request contract; older cases built none."""
+    if getattr(m, "_request_contract", None) is not None:
+        return
+    from ai.langgraph.request_contract import build_request_contract
+
+    for name, value in (("_request_execution_digest", ""), ("_request_admitted_action_digests", set()),
+                        ("_request_dynamic_proposals", False), ("_active_approval_claim", None),
+                        ("_subgoal_authority_lock", None), ("_subgoal_authority", None),
+                        ("_subgoal_evidence_records", set()), ("_request_event_ledger", None)):
+        if not hasattr(m, name):
+            setattr(m, name, value)
+    if not isinstance(getattr(m, "state", None), dict):
+        m.state = {"messages": [], "supervisor_messages": []}
+    args = pending.get("args") or {}
+    callback = str((args.get("inputs") or {}).get("callback_id") or args.get("callback_id") or "3")
+    m.install_request_contract(build_request_contract(
+        request_id="request-supervised", channel_id="channel-1", operation_id="operation-1",
+        mode="supervised", autonomous_solve=True, callback_ids=(callback,),
+    ))
+
+
+def _accept_pending_move(m, pending, approval_id="approval-replay"):
+    """The operator accepted `pending`'s exact card: the shared claim, and the controller's continuation there."""
+    _ensure_supervised_contract(m, pending)
+    _install_exact_card_claim(m, [{"name": pending["tool"], "args": pending["args"]}], approval_id)
+    m._controller_continuation = pending
+
+
+def _card_context(m, approval_id="approval-card"):
+    """The approval context the native service saved for the controller's pending card."""
+    from sage_chat.hitl import approval_action_digest, approval_claim_actions, approval_proposal_digest
+
+    pending = m._controller_hitl_pending
+    action = {"name": pending["tool"], "args": pending["args"]}
+    digest = approval_action_digest([action])
+    return {
+        "approval_id": approval_id,
+        "request_id": m._request_contract.request_id,
+        "request_contract_digest": m._request_contract.digest,
+        "tool_name": pending["tool"],
+        "selection_mode": "single",
+        "actions": approval_claim_actions([action]),
+        "action_digest": digest,
+        "proposal_digest": approval_proposal_digest(m._request_contract.digest, digest),
+    }
+
+
+async def _decide(m, kind, text="", approval_id=""):
+    """Answer the controller's pending card the way the native service does: one resolved decision, applied to the
+    request by the shared owner (and, on Accept, installed as the claim), then the controller's adapter."""
+    from sage_chat.hitl import ApprovalDecision, approval_action_fingerprint
+
+    _ensure_supervised_contract(m, m._controller_hitl_pending)
+    approval_id = approval_id or f"approval-{uuid4().hex}"  # every native card has its own id
+    context = _card_context(m, approval_id)
+    action_id = approval_action_fingerprint(context["actions"][0])
+    decision = ApprovalDecision(
+        kind=kind, approval_id=approval_id, action_digest=context["action_digest"], selection_mode="single",
+        action_ids=(action_id,), approved_action_ids=(action_id,) if kind == "accept" else (),
+        guidance=text if kind == "respond" else "",
+    )
+    context = m.apply_guarded_decision(context, decision)
+    if decision.approved:
+        m.install_approval_claim(context)
+    try:
+        return await m.handle_controller_hitl_resume(decision)
+    finally:
+        if decision.approved:
+            m.clear_approval_claim()
 
 
 def test_string_capability_failure_flows_to_blocked_not_silent_success():
@@ -406,8 +479,7 @@ def test_controller_resume_executes_exact_approved_action_without_second_model_d
     inputs["policy_decision"] = policy_decision
     inputs["transaction_id"] = "transaction-approved"
     pending = m._controller_hitl_capability_request(payload, inputs, state.objective)
-    m._controller_hitl_approved_pending = pending
-    m._controller_hitl_approved_key = pending["key"]
+    _accept_pending_move(m, pending)
 
     report = asyncio.run(m._run_autonomous_controller(state.objective))
 
@@ -486,7 +558,7 @@ def test_hybrid_approved_singleton_reaches_model_for_successor_branch(monkeypatc
     assert [card[0]["args"]["action"]["target"] for card in cards] == ["first"]
     assert len(requests) == 1  # supervised Hybrid gives the first singleton to the model too
     digest = _install_exact_card_claim(m, cards[0], "approval-first")
-    assert asyncio.run(m.handle_controller_hitl_resume("approve", expected_action_digest=digest)) == ""
+    assert asyncio.run(_decide(m, "accept")) == ""
 
     assert effects == ["first"]
     assert len(requests) == 2  # the successor branch; the approved replay made no model call
@@ -534,8 +606,7 @@ def test_hybrid_active_approval_missing_from_changed_frontier_stops_before_model
     pending = m._controller_hitl_capability_request(
         model._capability_action_payload(old), model._autonomous_capability_inputs(old, state), objective,
     )
-    m._controller_hitl_approved_pending = pending
-    m._controller_hitl_approved_key = pending["key"]
+    _accept_pending_move(m, pending)
 
     report = asyncio.run(m._run_autonomous_controller(objective))
     assert "halted_no_action" in report
@@ -587,11 +658,13 @@ def test_hybrid_changed_approval_key_requires_fresh_card_before_effect(monkeypat
         model._capability_action_payload(actions[0]),
         model._autonomous_capability_inputs(actions[0], state), objective,
     )
-    m._controller_hitl_approved_pending = pending
-    m._controller_hitl_approved_key = "changed-key"
+    # A continuation without a covering claim (the old "changed key"): it can only locate, never authorize.
+    m._controller_continuation = pending
 
     assert asyncio.run(m._run_autonomous_controller(objective)) == ""
-    assert len(requests) == 1
+    # The continuation resumes at its move without a new model decision, but with no claim covering those exact
+    # bytes the move only gets a fresh card (was: a fresh model call first, under the controller's own key).
+    assert len(requests) == 0
     assert len(cards) == 1
     assert cards[0][0]["args"]["action"]["target"] == "first"
     assert effects == []
@@ -607,8 +680,8 @@ def test_supervised_denied_pending_selection_keeps_backend_provenance_telemetry(
     m.provider = "configured-provider"
     m.model = "configured-model"
     m._controller_hitl_pending = None
-    m._controller_hitl_approved_key = ""
-    m._controller_hitl_approved_pending = None
+    m._controller_continuation = None
+    m._controller_claim_used = ""
     m._controller_hitl_objective = ""
 
     class FakeLLM:
@@ -662,7 +735,7 @@ def test_supervised_denied_pending_selection_keeps_backend_provenance_telemetry(
     assert telemetry["token_usage_complete"] is True
     assert telemetry["total_tokens"] == 22
 
-    report = asyncio.run(m.handle_controller_hitl_resume("deny"))
+    report = asyncio.run(_decide(m, "reject"))
     assert "not currently admissible" in report
     telemetry = m.controller_runtime_telemetry()
     assert telemetry["controller_status"] == "halted_no_action"
@@ -910,7 +983,7 @@ def test_supervised_controller_deny_is_sage_owned_not_controller_prefixed():
 
     m._stream_message_to_mythic = _stream
 
-    assert asyncio.run(m.handle_controller_hitl_resume("deny")) == ""
+    assert asyncio.run(_decide(m, "reject")) == ""
     assert calls == []
     assert streamed[0].startswith("**Action denied**\nOperator denied `execute_capability`.")
     assert any("Approval required" in item for item in streamed[1:])
@@ -931,14 +1004,14 @@ def test_supervised_controller_denial_replans_collection_with_fresh_card():
     m._autonomous_solve = True
     m.policy_mode = "symbolic"
     m._controller_hitl_pending = None
-    m._controller_hitl_approved_key = ""
-    m._controller_hitl_approved_pending = None
+    m._controller_continuation = None
+    m._controller_claim_used = ""
     m._controller_hitl_objective = ""
 
     assert asyncio.run(m._run_autonomous_controller(state.objective)) == ""
     first = dict(m._controller_hitl_pending)
     assert first["kind"] == "collection"
-    assert asyncio.run(m.handle_controller_hitl_resume("deny")) == ""
+    assert asyncio.run(_decide(m, "reject")) == ""
     second = m._controller_hitl_pending
     assert second["kind"] == "collection"
     assert first["args"]["callback_id"] != second["args"]["callback_id"]
@@ -957,8 +1030,8 @@ def test_supervised_controller_capability_denial_offers_alternative_card(monkeyp
     m.provider = "test"
     m.model = "selector"
     m._controller_hitl_pending = None
-    m._controller_hitl_approved_key = ""
-    m._controller_hitl_approved_pending = None
+    m._controller_continuation = None
+    m._controller_claim_used = ""
     m._controller_hitl_objective = ""
     original_candidates = model._autonomous_policy_candidates
 
@@ -970,10 +1043,17 @@ def test_supervised_controller_capability_denial_offers_alternative_card(monkeyp
     requests = []
 
     class ChooseFirst:
+        """Scripted policy (wiring only): follows operator steering that names a candidate, else the first.
+
+        Changed with the shared approval lifecycle (decision A): Respond denies only the exact move shown, so the
+        reconsideration is the policy's own, behind a fresh card; it is no longer forced by removing the move."""
+
         async def ainvoke(self, messages):
             request = json.loads(messages[-1].content)
             requests.append(request)
-            candidate = request["candidates"][0]
+            steer = str(request.get("operator_steering") or "")
+            candidate = next((c for c in request["candidates"] if c.get("target") and c["target"] in steer),
+                             request["candidates"][0])
             return type("Response", (), {"content": json.dumps({
                 "disposition": "select",
                 "candidate_id": candidate["candidate_id"],
@@ -983,9 +1063,7 @@ def test_supervised_controller_capability_denial_offers_alternative_card(monkeyp
     assert asyncio.run(m._run_autonomous_controller(state.objective)) == ""
     first = m._controller_hitl_pending
     assert first["kind"] == "capability"
-    assert asyncio.run(m.handle_controller_hitl_resume(
-        "deny", operator_message="Use alternate-host for the next action",
-    )) == ""
+    assert asyncio.run(_decide(m, "respond", "Use alternate-host for the next action")) == ""
     second = m._controller_hitl_pending
     assert second["kind"] == "capability"
     assert second["args"]["action"]["target"] == "alternate-host"
@@ -1054,9 +1132,7 @@ def test_objective_led_supervised_collection_requires_next_card_not_false_comple
     assert collection_calls == []
     assert [[c["name"] for c in request["candidates"]] for request in policy_requests] == [["collect-graph"]]
     digest = _install_exact_card_claim(m, cards[0])
-    assert asyncio.run(m.handle_controller_hitl_resume(
-        "approve", expected_action_digest=digest,
-    )) == ""
+    assert asyncio.run(_decide(m, "accept")) == ""
     assert len(collection_calls) == 1
     assert len(policy_requests) == 2  # the successor capability only; the approved collection replayed
     assert len(cards) == 2
@@ -1066,9 +1142,7 @@ def test_objective_led_supervised_collection_requires_next_card_not_false_comple
     assert capability_calls == []
     m.clear_approval_claim()
     next_digest = _install_exact_card_claim(m, cards[1], "approval-after-collection")
-    asyncio.run(m.handle_controller_hitl_resume(
-        "approve", expected_action_digest=next_digest,
-    ))
+    asyncio.run(_decide(m, "accept"))
     assert len(collection_calls) == 1
     assert len(capability_calls) == 1
 
@@ -1130,9 +1204,7 @@ def test_supervised_two_capability_approvals_have_distinct_sink_transactions(mon
     assert asyncio.run(m._run_autonomous_controller(objective)) == ""
     assert cards[0][0]["args"]["action"]["target"] == "first"
     first_digest = _install_exact_card_claim(m, cards[0], "approval-first")
-    assert asyncio.run(m.handle_controller_hitl_resume(
-        "approve", expected_action_digest=first_digest,
-    )) == ""
+    assert asyncio.run(_decide(m, "accept")) == ""
     assert effects == ["first"]
     assert len(cards) == 2
     assert cards[1][0]["args"]["action"]["target"] == "second"
@@ -1142,17 +1214,23 @@ def test_supervised_two_capability_approvals_have_distinct_sink_transactions(mon
     assert cards[1][0]["args"]["inputs"]["policy_decision"]["selected_target"] == "second"
     m.clear_approval_claim()
     second_digest = _install_exact_card_claim(m, cards[1], "approval-second")
-    asyncio.run(m.handle_controller_hitl_resume(
-        "approve", expected_action_digest=second_digest,
-    ))
+    asyncio.run(_decide(m, "accept"))
     assert effects == ["first", "second"]
     assert [item[1]["transaction_id"] for item in accepted] == [first_tx, second_tx]
 
 
 def test_controller_denial_identity_ignores_incidental_metadata_only():
-    m = object.__new__(model.Model)
+    """A Reject binds the action and its target through the shared `semantic_action_key`, never a decision's
+    metadata. Changed from the controller's private key (decision B of the shared-approval trace): a different
+    execution route for the same capability, target and callback is the same declined effect, as the capability
+    rejection message already tells the model."""
+    from ai.langgraph.request_contract import semantic_action_key
+
+    def key(pending):
+        return semantic_action_key(pending["tool"], pending["args"])
+
     capability = {
-        "kind": "capability",
+        "kind": "capability", "tool": "execute_capability",
         "args": {
             "action": {"name": "example", "target": "host", "intent": {
                 "route": "one", "policy_decision": {"decision_id": "one"},
@@ -1161,33 +1239,38 @@ def test_controller_denial_identity_ignores_incidental_metadata_only():
             "inputs": {"callback_id": "3", "transaction_id": "transaction-one"},
         },
     }
-    m._controller_hitl_denied_keys = {m._controller_hitl_semantic_key(capability)}
+    denied = key(capability)
     retry = copy.deepcopy(capability)
     retry["args"]["action"]["intent"]["policy_decision"]["decision_id"] = "two"
     retry["args"]["action"]["intent"]["transaction_id"] = "transaction-two"
     retry["args"]["inputs"]["transaction_id"] = "transaction-two"
-    assert m._controller_hitl_denies(retry)
     retry["args"]["action"]["intent"]["route"] = "two"
-    assert not m._controller_hitl_denies(retry)
-    retry["args"]["action"]["intent"]["route"] = "one"
+    assert key(retry) == denied
     retry["args"]["inputs"]["callback_id"] = "4"
-    assert not m._controller_hitl_denies(retry)
+    assert key(retry) != denied
+    retry["args"]["inputs"]["callback_id"] = "3"
+    retry["args"]["action"]["target"] = "other-host"
+    assert key(retry) != denied
 
     collection = {
-        "kind": "collection", "args": {
+        "kind": "collection", "tool": "collect_graph", "args": {
             "collection_key": "collection:3", "scope_domain": "essos.local",
             "callback_id": "3", "host": "first", "agent": "apollo", "identity": "user",
             "reason": "baseline", "support": "first wording",
             "policy_decision": {"decision_id": "one"},
         },
     }
-    m._controller_hitl_denied_keys = {m._controller_hitl_semantic_key(collection)}
+    denied = key(collection)
     retry = copy.deepcopy(collection)
     retry["args"].update(reason="refresh", support="different wording")
     retry["args"]["policy_decision"]["decision_id"] = "two"
-    assert m._controller_hitl_denies(retry)
+    assert key(retry) == denied
     retry["args"]["scope_domain"] = "westeros.local"
-    assert not m._controller_hitl_denies(retry)
+    assert key(retry) != denied
+    # The same collection proposed as the `collect-graph` capability is the same action.
+    as_capability = {"action": {"name": "collect-graph", "intent": {"callback_id": "3"}},
+                     "inputs": {"callback_id": "3", "scope_domain": "ESSOS.local"}}
+    assert semantic_action_key("execute_capability", as_capability) == denied
 
 
 def test_controller_redirect_hands_back_when_symbolic_selection_skips_guidance():
@@ -1202,8 +1285,8 @@ def test_controller_redirect_hands_back_when_symbolic_selection_skips_guidance()
     m._autonomous_solve = True
     m.policy_mode = "symbolic"
     m._controller_hitl_pending = None
-    m._controller_hitl_approved_key = ""
-    m._controller_hitl_approved_pending = None
+    m._controller_continuation = None
+    m._controller_claim_used = ""
     m._controller_hitl_objective = ""
     messages = []
 
@@ -1213,9 +1296,7 @@ def test_controller_redirect_hands_back_when_symbolic_selection_skips_guidance()
 
     m._stream_message_to_mythic = stream
     assert asyncio.run(m._run_autonomous_controller(state.objective)) == ""
-    assert asyncio.run(m.handle_controller_hitl_resume(
-        "deny", operator_message="Use callback 4 instead",
-    )) == ""
+    assert asyncio.run(_decide(m, "respond", "Use callback 4 instead")) == ""
     assert m._controller_hitl_pending is None
     assert "did not process your new instruction" in messages[-1]
     assert m.controller_runtime_telemetry()["controller_status"] == "halted_no_action"
@@ -1240,9 +1321,7 @@ def test_controller_respond_stop_does_not_replan_or_execute():
     }
     m._controller_hitl_objective = state.objective
     m._controller_runtime_telemetry = {"controller_status": "running"}
-    assert asyncio.run(m.handle_controller_hitl_resume(
-        "deny", operator_message="stop",
-    )) == ""
+    assert asyncio.run(_decide(m, "respond", "stop")) == ""
     assert m._stop_requested is True
     assert m._controller_hitl_pending is None
     assert calls == []
@@ -1300,8 +1379,8 @@ def test_controller_exact_approval_reaches_real_final_sink_with_card_bytes_uncha
     m.provider = "test"
     m.model = "selector"
     m._controller_hitl_pending = None
-    m._controller_hitl_approved_key = ""
-    m._controller_hitl_approved_pending = None
+    m._controller_continuation = None
+    m._controller_claim_used = ""
     m._controller_hitl_objective = state.objective
     m._request_contract = None
     m._request_execution_digest = ""
@@ -1396,10 +1475,7 @@ def test_controller_exact_approval_reaches_real_final_sink_with_card_bytes_uncha
 
     m.mythic_client.execute_capability = _observe_sink
     assert asyncio.run(
-        m.handle_controller_hitl_resume(
-            "approve",
-            expected_action_digest=action_digest,
-        )
+        _decide(m, "accept")
     ) == ""
 
     assert sink_calls == [(

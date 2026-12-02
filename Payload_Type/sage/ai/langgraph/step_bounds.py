@@ -30,7 +30,9 @@ from . import task_evidence
 # 4: a step rejected by scope also carries Sage's display-safe record of the refused proposal.
 # 5: it also carries each terminal executor result of the step (`executor_results`).
 # 6: an executor result also carries the approval fingerprint of the call that produced it (`action_digest`).
-STEP_OUTCOME_VERSION = 6
+# 7: guarded calls are counted from the operator's recorded decision; a Respond or an unselected pick-one call is
+#    `guarded_redirected`, neither executed nor rejected.
+STEP_OUTCOME_VERSION = 7
 QUEUED_PREFIX = "[Queued]"
 
 # Sage's reserved step-report forms: distinctive, bracketed strings that only Sage's own code emits when a step runs
@@ -213,6 +215,9 @@ class StepActivity:
     tool_calls: int = 0
     guarded: tuple[tuple[str, bool], ...] = ()  # (tool name, rejected by the operator) in order
     error_streak: int = 0
+    # Guarded calls the operator answered with guidance (Respond) or left unselected on a pick-one card: not run,
+    # not rejected, and not the step's one guarded action.
+    redirected: tuple[str, ...] = ()
 
     @property
     def executed(self) -> int:
@@ -253,9 +258,19 @@ def is_work_call(name: str) -> bool:
     return not (name.startswith("transfer_to_") or name in CONTROL_TOOLS)
 
 
-def step_activity(messages: Iterable[Any], guarded: frozenset[str]) -> StepActivity:
-    """Tool results of one step: how many ran, which guarded actions ran or were denied, the trailing error run."""
-    tool_calls, streak, results = 0, 0, []
+# The operator's decision on one guarded call, as the shared approval lifecycle records it (`sage_chat.hitl`).
+DECISION_ACCEPTED, DECISION_REJECTED = "accepted", "rejected"
+DECISION_REDIRECTED, DECISION_NOT_SELECTED = "redirected", "not_selected"
+
+
+def step_activity(messages: Iterable[Any], guarded: frozenset[str],
+                  decisions: Mapping[str, str] | None = None) -> StepActivity:
+    """Tool results of one step: how many ran, which guarded actions ran or were denied, the trailing error run.
+
+    A guarded call's outcome comes from `decisions`, the operator's recorded decision by tool call id. A call with
+    no recorded decision never reached a card decision (it ran unapproved in a lane without cards, or predates the
+    record); only then is a denial read from Sage's own rejection message."""
+    tool_calls, streak, results, redirected = 0, 0, [], []
     for message in messages:
         if getattr(message, "type", "") != "tool":
             continue
@@ -265,9 +280,18 @@ def step_activity(messages: Iterable[Any], guarded: frozenset[str]) -> StepActiv
             continue  # a deferred proposal or a routing result, not work this step did
         tool_calls += 1
         if name in guarded:
-            results.append((name, is_operator_denial(message)))
+            decision = (decisions or {}).get(str(getattr(message, "tool_call_id", "") or ""))
+            if decision in {DECISION_REDIRECTED, DECISION_NOT_SELECTED}:
+                redirected.append(name)
+            elif decision == DECISION_REJECTED:
+                results.append((name, True))
+            elif decision == DECISION_ACCEPTED:
+                results.append((name, False))
+            else:
+                results.append((name, is_operator_denial(message)))
         streak = streak + 1 if getattr(message, "status", "") == "error" else 0
-    return StepActivity(tool_calls=tool_calls, guarded=tuple(results), error_streak=streak)
+    return StepActivity(tool_calls=tool_calls, guarded=tuple(results), error_streak=streak,
+                        redirected=tuple(redirected))
 
 
 def bound_reached(activity: StepActivity, record: StepRecord, bounds: StepBounds) -> tuple[str, str] | None:
@@ -545,7 +569,7 @@ def step_completed(outcome: Mapping[str, Any]) -> bool:
     normally completed; a failure, a refusal, a Reject, a bound and a pending or unknown submission did not."""
     if outcome.get("status") not in {StepStatus.ENDED.value, StepStatus.ACTION_EXECUTED.value}:
         return False
-    if outcome.get("guarded_rejected") or outcome.get("refused_proposal"):
+    if outcome.get("guarded_rejected") or outcome.get("guarded_redirected") or outcome.get("refused_proposal"):
         return False
     tasks = {str(task.get("task_id")): task for task in (outcome.get("references") or {}).get("tasks") or []}
     return (all(task_succeeded(tasks.get(str(task_id)) or {}) for task_id in outcome.get("tasks_issued") or [])
@@ -617,6 +641,7 @@ def step_outcome(record: StepRecord, activity: StepActivity, *, now: float, task
         "tool_calls": activity.tool_calls,
         "guarded_executed": activity.executed,
         "guarded_rejected": activity.rejected,
+        "guarded_redirected": len(activity.redirected),
         "tasks_issued": sorted(tasks, key=lambda item: (len(item), item)),
         "credentials_added": sorted(creds),
         # Filled from Mythic by the caller before the outcome is rendered (step_references.collect).
@@ -652,7 +677,8 @@ ANSWERED = frozenset({StepStatus.ENDED, StepStatus.ACTION_EXECUTED, StepStatus.P
 def answered_without_effect(outcome: Mapping[str, Any]) -> bool:
     """Whether a step returned its answer without issuing a task, adding a credential or meeting a denial."""
     return (StepStatus(outcome["status"]) in ANSWERED and not outcome.get("tasks_issued")
-            and not outcome.get("credentials_added") and not outcome.get("guarded_rejected"))
+            and not outcome.get("credentials_added") and not outcome.get("guarded_rejected")
+            and not outcome.get("guarded_redirected"))
 
 
 def render_outcome(outcome: Mapping[str, Any]) -> str:
@@ -662,7 +688,9 @@ def render_outcome(outcome: Mapping[str, Any]) -> str:
     lines = [
         f"{STEP_OUTCOME_MARKER} {outcome['worker']} step ended: {reason}.",
         f"Guarded actions: {outcome['guarded_executed']} executed, {outcome['guarded_rejected']} rejected by the "
-        f"operator. Mythic tasks issued: {tasks}. Tool calls: {outcome['tool_calls']}.",
+        f"operator" + (f", {outcome['guarded_redirected']} not run on the operator's guidance"
+                       if outcome.get("guarded_redirected") else "")
+        + f". Mythic tasks issued: {tasks}. Tool calls: {outcome['tool_calls']}.",
         f"Time: {outcome['active_seconds']:.0f}s active, {outcome['action_seconds']:.0f}s inside the guarded "
         f"action, {outcome['waiting_seconds']:.0f}s waiting (approval and other).",
     ]

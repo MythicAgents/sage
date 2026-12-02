@@ -363,6 +363,55 @@ def action_binding_values(arguments: Any) -> ActionBindings:
     )
 
 
+COLLECTION_SEMANTIC_PREFIX = "collect-graph"
+
+
+def semantic_action_key(tool_name: Any, arguments: Any) -> str:
+    """Identity of a guarded action for binding an operator's Reject to equivalent re-proposals.
+
+    Exact consent uses ``action_fingerprint`` (every argument byte). A denial is about the action and its
+    target, so it must survive a reworded re-proposal: raw tasking is keyed on (tool, command, callback); a
+    capability on (capability, target, callback, domain), ignoring per-decision metadata such as a policy decision or
+    transaction id; graph collection on (callback, scope) whether it is proposed as ``collect_graph`` or as the
+    ``collect-graph`` capability. Typed fields only, never prose. Returns "" when nothing identifies the action.
+    """
+    name = str(tool_name or "").strip()
+    args = arguments if isinstance(arguments, Mapping) else {}
+    if name == "execute_capability" and "action" in args:
+        try:
+            parsed = parse_capability_request(args.get("action"), args.get("inputs"))
+        except (TypeError, ValueError):
+            parsed = None
+        if parsed is not None:
+            capability = str(parsed.bindings.capability or "").strip().casefold()
+            domain = ""
+            for source, keys in (
+                (parsed.action_data, ("domain", "target_domain", "scope_domain")),
+                (parsed.input_values, ("domain", "scope_domain", "target_domain")),
+                (parsed.intent, ("domain", "scope_domain", "target_domain")),
+            ):
+                for key in keys:
+                    value = source.get(key) if isinstance(source, Mapping) else None
+                    if not domain and isinstance(value, str) and value.strip():
+                        domain = value.strip().casefold()
+            callback = str(parsed.bindings.callback_id or "")
+            target = parsed.action_data.get("target") if isinstance(parsed.action_data, Mapping) else None
+            target = target.strip().casefold() if isinstance(target, str) else ""
+            if capability == COLLECTION_SEMANTIC_PREFIX:
+                return "::".join((COLLECTION_SEMANTIC_PREFIX, callback, domain))
+            if capability:
+                return "::".join((name, capability, target, callback, domain))
+    if name == "collect_graph":
+        return "::".join((
+            COLLECTION_SEMANTIC_PREFIX,
+            str(args.get("callback_id") or args.get("callback_display_id") or ""),
+            str(args.get("scope_domain") or "").strip().casefold(),
+        ))
+    if not name:
+        return ""
+    return "::".join((name, str(args.get("command") or ""), str(args.get("callback_display_id") or "")))
+
+
 def action_spec_from_tool_call(action: Mapping[str, Any]) -> "ActionSpec":
     """Build the typed request action from a LangChain-style ``name``/``args`` call."""
     if not isinstance(action, Mapping):
@@ -381,6 +430,7 @@ def action_spec_from_tool_call(action: Mapping[str, Any]) -> "ActionSpec":
         target="" if target_value in (None, "") else str(target_value),
         callback_id=callback_value,
         arguments_digest=_digest({"arguments": canonical_arguments}),
+        semantic_key=semantic_action_key(name, canonical_arguments),
     )
 
 
@@ -392,6 +442,8 @@ class ActionSpec:
     target: str = ""
     callback_id: str = ""
     arguments_digest: str = ""
+    # Equivalence identity for denials (``semantic_action_key``); exact consent stays ``action_id``.
+    semantic_key: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "action_id", _required_text(self.action_id, "action_id"))
@@ -408,9 +460,10 @@ class ActionSpec:
             "arguments_digest",
             _optional_text(self.arguments_digest, "arguments_digest"),
         )
+        object.__setattr__(self, "semantic_key", _optional_text(self.semantic_key, "semantic_key"))
 
     def to_payload(self) -> dict[str, str]:
-        return {
+        payload = {
             "action_id": self.action_id,
             "kind": self.kind,
             "name": self.name,
@@ -418,6 +471,10 @@ class ActionSpec:
             "callback_id": self.callback_id,
             "arguments_digest": self.arguments_digest,
         }
+        # Omitted when empty, so a contract saved before this field existed keeps its digest.
+        if self.semantic_key:
+            payload["semantic_key"] = self.semantic_key
+        return payload
 
 
 @dataclass(frozen=True)
@@ -427,9 +484,10 @@ class ActionSelector:
     name: str = ""
     target: str = ""
     callback_id: str = ""
+    semantic_key: str = ""
 
     def __post_init__(self) -> None:
-        for field_name in ("action_id", "kind", "name", "target", "callback_id"):
+        for field_name in ("action_id", "kind", "name", "target", "callback_id", "semantic_key"):
             object.__setattr__(
                 self,
                 field_name,
@@ -437,7 +495,7 @@ class ActionSelector:
             )
         if not any(
             getattr(self, field_name)
-            for field_name in ("action_id", "kind", "name", "target", "callback_id")
+            for field_name in ("action_id", "kind", "name", "target", "callback_id", "semantic_key")
         ):
             raise ValueError("an action selector must constrain at least one field")
 
@@ -448,13 +506,17 @@ class ActionSelector:
         )
 
     def to_payload(self) -> dict[str, str]:
-        return {
+        payload = {
             "action_id": self.action_id,
             "kind": self.kind,
             "name": self.name,
             "target": self.target,
             "callback_id": self.callback_id,
         }
+        # Omitted when empty, so a contract saved before this field existed keeps its digest.
+        if self.semantic_key:
+            payload["semantic_key"] = self.semantic_key
+        return payload
 
 
 @dataclass(frozen=True)

@@ -7,7 +7,7 @@ import pytest
 
 from ai.langgraph import capabilities as cap, engagement_state as es, mythic_tools as mt
 from tests.test_autonomous_controller_wiring import (
-    _bare_model, _foothold, _install_exact_card_claim, _install_supervised_contract,
+    _bare_model, _foothold, _decide, _install_exact_card_claim, _install_supervised_contract,
 )
 
 
@@ -73,10 +73,7 @@ def test_controller_effect_denial_stops_without_suppressing_valid_successor(monk
         digest = _install_exact_card_claim(model, cards[0], "approved-first")
         if outcome == "stale-receipt":
             model.mythic_client._last_effect_denial = {"reason": "old request denial"}
-        await model.handle_controller_hitl_resume(
-            "deny" if outcome == "operator-reject" else "approve",
-            expected_action_digest=digest,
-        )
+        await _decide(model, "reject" if outcome == "operator-reject" else "accept")
 
     asyncio.run(episode())
     terminals = model._ensure_request_event_ledger().actual_events(

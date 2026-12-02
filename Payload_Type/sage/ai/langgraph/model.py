@@ -1632,6 +1632,18 @@ def _hitl_is_approved(text: str) -> bool:
     return text.strip().lower() in _HITL_APPROVE_WORDS
 
 
+def approval_action_digest_safe(action_requests: list) -> str:
+    """The card digest of a paused batch, or "" when it cannot be computed."""
+    try:
+        try:
+            from sage_chat.hitl import approval_action_digest
+        except ImportError:  # pragma: no cover
+            from ...sage_chat.hitl import approval_action_digest  # type: ignore
+        return approval_action_digest(list(action_requests))
+    except Exception:
+        return ""
+
+
 def _collect_hitl_action_requests(snapshot) -> list:
     """Return the pending HumanInTheLoop action_requests for a graph snapshot, counted ONCE.
 
@@ -2123,8 +2135,7 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
                 # THE MODEL: a denial has to read as a decision to plan around, not a failed attempt
                 # worth retrying.
                 self._model._guarded_attempt_pending = True
-                _denied_keys = getattr(self._model, "_denied_action_keys", None) or ()
-                if _guarded_action_key(tool_call) in _denied_keys:
+                if self._model._operator_rejected_equivalent(tool_call):
                     denied = True
                     denied_reason = (
                         f"the operator REJECTED {name} against this target earlier in this request. "
@@ -3454,7 +3465,8 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
             return
         state_messages = _agent_state_messages(getattr(request, "state", None))
         name = str(guarded[0].get("name") or "")
-        prior = _step_bounds.step_activity(_current_delegation_messages(state_messages), self._guarded).guarded
+        prior = _step_bounds.step_activity(_current_delegation_messages(state_messages), self._guarded,
+                                             self._model._guarded_decisions()).guarded
         if prior:
             denied = prior[-1][1]
             status = _step_bounds.StepStatus.REJECTED if denied else _step_bounds.StepStatus.ACTION_EXECUTED
@@ -4913,28 +4925,6 @@ def _zero_return_id_forensics(updated_channel: list, agent_input: list) -> str:
         return f"ids: forensics-unavailable ({type(exc).__name__})"
 
 
-def _guarded_action_key(action: Any) -> str:
-    """Coarse identity of a guarded action: the ACTION and its TARGET, not its exact arguments.
-
-    `approval_action_fingerprint` hashes the full canonical argument dict, which is right for binding
-    one approval to one exact proposal but wrong for recognising a re-proposal. The identical-re-proposal guard
-    already had to learn this: the observed loop went `luid: ""` then `luid: "0"` then `luid: "0x5b16c"`, so every
-    cycle produced a different fingerprint and any full-argument key stayed silent.
-
-    "The same command against the same target" is what an operator means when they reject an action,
-    so that is what a denial has to remember. Typed fields only — no prose.
-    """
-    if not isinstance(action, dict):
-        return ""
-    args = action.get("args")
-    args = args if isinstance(args, dict) else {}
-    return "::".join((
-        str(action.get("name") or ""),
-        str(args.get("command") or ""),
-        str(args.get("callback_display_id") or ""),
-    ))
-
-
 def _is_internal_human_message(msg: AnyMessage) -> bool:
     """True for provider/control nudges that must not be treated as operator input."""
     return isinstance(msg, HumanMessage) and bool(msg.additional_kwargs.get("_hide_from_stream"))
@@ -5982,7 +5972,9 @@ def _earlier_steps_context(supervisor_messages: list[AnyMessage], request_id: st
         tasks = ", ".join(str(task) for task in outcome.get("tasks_issued") or []) or "none"
         lines.append(f"- {outcome.get('worker')}: {outcome.get('status')}{detail}; Mythic tasks {tasks}; guarded "
                      f"actions {outcome.get('guarded_executed', 0)} executed, {outcome.get('guarded_rejected', 0)} "
-                     "rejected by the operator")
+                     "rejected by the operator"
+                     + (f", {outcome['guarded_redirected']} not run on the operator's guidance"
+                        if outcome.get("guarded_redirected") else ""))
     if not lines:
         return None
     return _carried_context_message(
@@ -6914,8 +6906,8 @@ class Model:
         self._global_step_limit_hit = False
         self._objective_completion_report_streamed = False
         self._controller_hitl_pending = None
-        self._controller_hitl_approved_key = ""
-        self._controller_hitl_approved_pending = None
+        self._controller_continuation = None
+        self._controller_claim_used = ""
         self._controller_hitl_objective = ""
         # Control-state loop-breaker: see _note_capability_outcome. The per-solve state object is (re)created
         # in invoke() so a prior objective's blockers never leak into the next solve (a Sage session reuses one
@@ -7277,7 +7269,9 @@ class Model:
         self._thread_id_override = new_thread_id
         return closed
 
-    PENDING_LIFECYCLE_VERSION = 1
+    # 2: denials live in the request contract (exact and equivalent selectors); the snapshot carries each guarded
+    #    call's recorded decision and a paused controller move's continuation. A version-1 card is retired on restore.
+    PENDING_LIFECYCLE_VERSION = 2
 
     def pending_lifecycle_snapshot(self, native_request_id: int) -> dict[str, Any]:
         """The paused request's lifecycle and spent authority that a restart must continue.
@@ -7353,7 +7347,7 @@ class Model:
                 "provider_retry": retry.snapshot() if retry is not None else None,
             },
             "authority": {
-                "denied_action_keys": sorted(getattr(self, "_denied_action_keys", set()) or ()),
+                "guarded_call_decisions": dict(sorted(self._guarded_decisions().items())),
                 "execution_digest": str(getattr(self, "_request_execution_digest", "") or ""),
                 "admitted_action_digests": sorted(
                     getattr(self, "_request_admitted_action_digests", set()) or ()),
@@ -7361,6 +7355,7 @@ class Model:
                     getattr(self, "_request_settled_action_digests", set()) or ()),
             },
             "execution_snapshots": snapshots,
+            "controller": self._controller_continuation_snapshot(),
         }
 
     def _restored_delegation_instruction(self, agent_name: str, source_seq: Any, digest: str) -> str:
@@ -7424,8 +7419,17 @@ class Model:
             raise ValueError("saved request step spend is invalid")
         string_lists = {
             name: authority.get(name)
-            for name in ("denied_action_keys", "admitted_action_digests", "settled_action_digests")
+            for name in ("admitted_action_digests", "settled_action_digests")
         }
+        call_decisions = authority.get("guarded_call_decisions")
+        if not isinstance(call_decisions, dict) or any(
+            not isinstance(key, str) or value not in {"accepted", "rejected", "redirected", "not_selected"}
+            for key, value in call_decisions.items()
+        ):
+            raise ValueError("saved guarded-call decisions are invalid")
+        controller = lifecycle.get("controller")
+        if controller is not None and not isinstance(controller, dict):
+            raise ValueError("saved controller continuation is invalid")
         if any(not isinstance(values, list) or any(not isinstance(v, str) for v in values)
                for values in string_lists.values()) or (
                    # Written by releases before the back-to-back refusal was retired; still accepted, then ignored.
@@ -7436,6 +7440,10 @@ class Model:
             if not isinstance(entry, dict) or not isinstance(entry.get("task_events"), list):
                 raise ValueError("saved execution snapshot is invalid")
             action = self._restored_action_by_fingerprint(str(entry.get("action_fingerprint") or ""))
+            if action is None and controller is not None:
+                # A controller move is not a checkpoint tool call; its Supervisor-facing snapshot is not needed
+                # to continue the controller and cannot be rebuilt, so it is dropped rather than retiring the card.
+                continue
             if action is None:
                 raise ValueError("saved execution snapshot names an action missing from the checkpoint")
             restored = {k: copy.deepcopy(v) for k, v in entry.items() if k != "action_fingerprint"}
@@ -7484,7 +7492,8 @@ class Model:
         self._delegation_seq = lifecycle["delegation_seq"]
         self._execution_activity_seq = lifecycle["execution_activity_seq"]
         self._active_delegations = restored_delegations
-        self._denied_action_keys = set(string_lists["denied_action_keys"])
+        self._guarded_call_decisions = dict(call_decisions)
+        self._restore_controller_continuation(controller)
         if authority.get("execution_digest") == contract.digest:
             self._request_admitted_action_digests = set(string_lists["admitted_action_digests"])
             self._request_settled_action_digests = set(string_lists["settled_action_digests"])
@@ -7859,7 +7868,7 @@ class Model:
             return ""
         guarded = getattr(self, "_step_guarded_tools", {}).get(worker, frozenset(GUARDED_TOOLS))
         return _step_bounds.budget_line(
-            _step_bounds.step_activity(_current_delegation_messages(messages), guarded), record)
+            _step_bounds.step_activity(_current_delegation_messages(messages), guarded, self._guarded_decisions()), record)
 
     def _supervised_step_should_end(self, worker: str, state: Any) -> bool:
         """Whether a worker's supervised step has ended, checked before its next model call. A step that has just
@@ -7871,7 +7880,8 @@ class Model:
         if record.status is None:
             guarded = getattr(self, "_step_guarded_tools", {}).get(worker, frozenset(GUARDED_TOOLS))
             reached = _step_bounds.bound_reached(
-                _step_bounds.step_activity(_current_delegation_messages(messages), guarded), record, record.bounds,
+                _step_bounds.step_activity(_current_delegation_messages(messages), guarded, self._guarded_decisions()),
+                record, record.bounds,
             )
             if reached is not None:
                 record.end(_step_bounds.StepStatus.BUDGET_EXHAUSTED, *reached)
@@ -7897,7 +7907,7 @@ class Model:
         delegation = _current_delegation_messages(messages)
         outcome = _step_bounds.step_outcome(
             record,
-            _step_bounds.step_activity(delegation, guarded),
+            _step_bounds.step_activity(delegation, guarded, self._guarded_decisions()),
             now=self._step_clock(),
             tasks_issued=self._issued_task_ids() - record.tasks_before,
             credentials_added=self._added_credential_ids() - record.credentials_before,
@@ -9004,8 +9014,7 @@ class Model:
                 self._subgoal_authority = subgoal
                 self._subgoal_evidence_records = set()
                 # Request-scoped, like the subgoal itself: a new operator message is a new plan.
-                self._denied_action_keys = set()
-                self._controller_hitl_denied_keys = set()
+                self._guarded_call_decisions = {}
                 self._controller_hitl_operator_steer = ""
                 self._controller_hitl_steer_consulted = False
             state = getattr(self, "state", None)
@@ -9087,14 +9096,73 @@ class Model:
                 contract.amend(requested_actions=tuple(by_id.values()))
             )
 
-    def apply_request_action_selection(
-        self,
-        context: Any,
-        approved_action_ids: tuple[str, ...],
-    ) -> dict[str, Any]:
-        """Narrow a supervised proposal to the exact typed operator selection."""
-        from .request_contract import ActionSelector, RequestContract
+    def _guarded_decisions(self) -> dict[str, str]:
+        """The operator's recorded decision on each guarded call of this request, by tool call id."""
+        decisions = getattr(self, "_guarded_call_decisions", None)
+        return decisions if isinstance(decisions, dict) else {}
+
+    def _operator_rejected_equivalent(self, tool_call: Any) -> bool:
+        """Whether the operator's Reject earlier in this request binds this proposal or an equivalent one."""
+        from .request_contract import RequestContract, action_spec_from_tool_call
+
+        contract = getattr(self, "_request_contract", None)
+        if not isinstance(contract, RequestContract) or not isinstance(tool_call, dict):
+            return False
+        try:
+            spec = action_spec_from_tool_call(tool_call)
+        except (TypeError, ValueError):
+            return False
+        return any(
+            selector.semantic_key and selector.matches(spec)
+            for selector in contract.prohibited_actions
+        )
+
+    def _deny_guarded_actions(self, actions: list[dict[str, Any]], *, binds_equivalents: bool) -> None:
+        """Record a decision's denials in the request contract, the one denial owner for every executor.
+
+        The exact displayed action is always denied; a Reject also denies its equivalents (``semantic_key``),
+        so a reworded re-proposal of the same action against the same target is refused before any card.
+        Without an installed contract (a non-native caller) the exact digests go to turn authority instead.
+        """
+        from .request_contract import ActionSelector, RequestContract, action_spec_from_tool_call
+        from sage_chat.hitl import approval_action_fingerprint
+
+        if not actions:
+            return
+        contract = getattr(self, "_request_contract", None)
+        if not isinstance(contract, RequestContract):
+            authority = getattr(self, "_turn_authority", TurnAuthority(mode="observe"))
+            self._install_turn_authority(authority.record_denied_action_digests([
+                approval_action_fingerprint(action) for action in actions
+            ]))
+            return
+        selectors = list(contract.prohibited_actions)
+        existing = {tuple(sorted(selector.to_payload().items())) for selector in selectors}
+        for action in actions:
+            spec = action_spec_from_tool_call(action)
+            additions = [ActionSelector(action_id=spec.action_id)]
+            if binds_equivalents and spec.semantic_key:
+                additions.append(ActionSelector(semantic_key=spec.semantic_key))
+            for selector in additions:
+                marker = tuple(sorted(selector.to_payload().items()))
+                if marker not in existing:
+                    existing.add(marker)
+                    selectors.append(selector)
+        if len(selectors) != len(contract.prohibited_actions):
+            self.install_request_contract(contract.amend(prohibited_actions=tuple(selectors)))
+
+    def apply_guarded_decision(self, context: Any, decision: Any) -> dict[str, Any]:
+        """Apply one resolved operator decision to the request: the one meaning of Accept, Reject and Respond.
+
+        Called by the native service after it claims the exact card, before either executor resumes. Accept
+        narrows the proposal to the exact selected action (installed as the claim by the caller); Reject denies
+        the displayed actions and their equivalents; Respond denies only the exact displayed actions; the
+        unselected actions of a pick-one card are neither run nor denied. Each displayed action's outcome is kept
+        for execution accounting.
+        """
+        from .request_contract import RequestContract
         from sage_chat.hitl import (
+            ApprovalDecision,
             approval_action_digest,
             approval_action_fingerprint,
             approval_proposal_digest,
@@ -9104,6 +9172,8 @@ class Model:
         contract = getattr(self, "_request_contract", None)
         if not isinstance(contract, RequestContract) or not isinstance(context, dict):
             raise ValueError("action selection requires an active request contract")
+        if not isinstance(decision, ApprovalDecision):
+            raise ValueError("a guarded decision must be resolved from the native response")
         actions = context.get("actions")
         if not isinstance(actions, list) or not actions:
             raise ValueError("action selection contains no canonical actions")
@@ -9112,44 +9182,31 @@ class Model:
             str(context.get("request_id") or "") != contract.request_id
             or str(context.get("request_contract_digest") or "") != contract.digest
             or str(context.get("action_digest") or "") != action_digest
+            or decision.action_digest != action_digest
+            or str(context.get("approval_id") or "") != decision.approval_id
             or str(context.get("proposal_digest") or "")
             != approval_proposal_digest(contract.digest, action_digest)
         ):
             raise ValueError("action selection binding is stale or mismatched")
         action_ids = tuple(approval_action_fingerprint(action) for action in actions)
-        selected = tuple(approved_action_ids)
+        selected = tuple(decision.approved_action_ids) if decision.approved else ()
         expected_selection_mode = "exact_one" if len(actions) > 1 else "single"
         if (
             len(action_ids) != len(set(action_ids))
+            or action_ids != tuple(decision.action_ids)
             or str(context.get("selection_mode") or "") != expected_selection_mode
-            or any(not isinstance(value, str) for value in selected)
-            or (
-                all(isinstance(value, str) for value in selected)
-                and len(selected) != len(set(selected))
-            )
+            or len(selected) != len(set(selected))
             or any(value not in action_ids for value in selected)
-            or (len(actions) == 1 and len(selected) not in {0, 1})
-            or (len(actions) > 1 and len(selected) not in {0, 1})
+            or len(selected) not in {0, 1}
         ):
             raise ValueError("action selection is not an exact proposal subset")
-        rejected_ids = set(action_ids) - set(selected)
-        # Pick-one (exact_one) cards: the operator selected one from a menu, not explicitly
-        # rejected the others. Do NOT add unselected actions to prohibited_actions — the operator
-        # chose an order, not a prohibition. Adding them here permanently blocks them for the rest
-        # of the request, which prevents the model from ever running them. The model already gets
-        # reject decisions via handle_hitl_resume for THIS cycle; it can re-propose them next time.
-        selection_mode = str(context.get("selection_mode") or "")
-        if selection_mode != "exact_one":
-            selectors = list(contract.prohibited_actions)
-            existing = {selector.action_id for selector in selectors if selector.action_id}
-            selectors.extend(
-                ActionSelector(action_id=action_id)
-                for action_id in sorted(rejected_ids - existing)
-            )
-            if len(selectors) != len(contract.prohibited_actions):
-                self.install_request_contract(
-                    contract.amend(prohibited_actions=tuple(selectors))
-                )
+        self._last_guarded_decision = {
+            action_id: decision.outcome_for(action_id) for action_id in action_ids
+        }
+        self._deny_guarded_actions(
+            [action for action, action_id in zip(actions, action_ids) if action_id in decision.denied_action_ids],
+            binds_equivalents=decision.binds_equivalents,
+        )
         narrowed = self._request_contract
         rebound = dict(context)
         if narrowed.digest != contract.digest:
@@ -9177,9 +9234,8 @@ class Model:
         revision = self._supervised_operator_revision()
         if (not selected and str(context.get("approval_id") or "").strip()
                 and revision is not None):
-            # The native service calls this only after claiming a matching approval
-            # response. A denied proposal did not execute; keep that decision visible
-            # to the Supervisor without deriving it from worker prose or tool text.
+            # A denied proposal did not execute; keep that decision visible to the Supervisor without
+            # deriving it from worker prose or tool text.
             prior = list(getattr(self, "_supervised_execution_snapshots", []))[-3:]
             self._supervised_execution_snapshots = [
                 *prior,
@@ -9195,10 +9251,6 @@ class Model:
                 ),
             ][-4:]
         return rebound
-
-    def reject_request_actions(self, context: Any) -> None:
-        """Persist all actions in the exact rejected proposal as typed prohibitions."""
-        self.apply_request_action_selection(context, ())
 
     def install_approval_claim(self, context: Any) -> None:
         """Install an exact, already-correlated native approval for the resumed action."""
@@ -14274,43 +14326,113 @@ class Model:
             and getattr(self, "command_name", "") == "chat"
         )
 
-    def _controller_hitl_key(self, kind: str, args: dict[str, Any]) -> str:
-        """Stable fingerprint for the exact controller move shown to the operator."""
-        return json.dumps(
-            {"kind": str(kind or ""), "args": _jsonable_value(args or {})},
-            sort_keys=True,
-            separators=(",", ":"),
-            default=str,
-        )
+    @staticmethod
+    def _controller_card_action(pending: dict[str, Any]) -> dict[str, Any]:
+        """The exact guarded action a controller move shows on its card (name and arguments)."""
+        return {
+            "name": str(pending.get("tool") or "guarded_controller_action"),
+            "args": pending.get("args") if isinstance(pending.get("args"), dict) else {},
+        }
 
-    def _controller_hitl_semantic_key(self, pending: dict[str, Any]) -> str:
-        """Identify a denied move without one-off decision and transaction metadata."""
-        kind = str(pending.get("kind") or "")
-        args = copy.deepcopy(pending.get("args") or {})
-        if not isinstance(args, dict):
+    def _controller_action_prohibited(self, pending: dict[str, Any]) -> bool:
+        """Whether the request contract denies this move: its exact action after any decline, or an equivalent
+        after a Reject. The same contract owns the graph lane's denials and the final sink's check."""
+        from .request_contract import RequestContract, action_spec_from_tool_call
+
+        contract = getattr(self, "_request_contract", None)
+        if not isinstance(contract, RequestContract):
+            return False
+        try:
+            spec = action_spec_from_tool_call(self._controller_card_action(pending))
+        except (TypeError, ValueError):
+            return True
+        return any(selector.matches(spec) for selector in contract.prohibited_actions)
+
+    def _controller_claim_covers(self, pending: dict[str, Any]) -> str:
+        """The approval id of the installed claim when it approves exactly this move and is still unused, else "".
+
+        The claim is the only permission a controller move has: the native service installs it after the operator
+        accepts the exact card, and the final sink checks every task against it. It authorizes one execution."""
+        from sage_chat.hitl import approval_action_fingerprint
+
+        claim = getattr(self, "_active_approval_claim", None)
+        approved = claim.get("approved_actions") if isinstance(claim, dict) else None
+        approval_id = str((claim or {}).get("approval_id") or "") if isinstance(claim, dict) else ""
+        if (
+            not approval_id
+            or not isinstance(approved, list)
+            or len(approved) != 1
+            or approval_id == str(getattr(self, "_controller_claim_used", "") or "")
+        ):
             return ""
+        try:
+            matches = approval_action_fingerprint(approved[0]) == approval_action_fingerprint(
+                self._controller_card_action(pending)
+            )
+        except (TypeError, ValueError):
+            return ""
+        return approval_id if matches else ""
+
+    @staticmethod
+    def _controller_move_location(kind: str, args: dict[str, Any]) -> tuple[str, ...]:
+        """Where a move sits in the controller's frontier, without its per-decision metadata or display text.
+
+        Used only to find the accepted move again when the controller continues after Accept (its continuation
+        location); it never authorizes anything."""
+        args = args if isinstance(args, dict) else {}
         if kind == "capability":
-            action = args.get("action")
-            inputs = args.get("inputs")
-            if not isinstance(action, dict) or not isinstance(inputs, dict):
-                return ""
-            intent = action.get("intent")
-            if isinstance(intent, dict):
-                intent.pop("policy_decision", None)
-                intent.pop("transaction_id", None)
-            inputs.pop("policy_decision", None)
-            inputs.pop("transaction_id", None)
-        elif kind == "collection":
-            args.pop("policy_decision", None)
-            args.pop("reason", None)
-            args.pop("support", None)
-        else:
-            return ""
-        return self._controller_hitl_key(kind, args)
+            action = args.get("action") if isinstance(args.get("action"), dict) else {}
+            inputs = args.get("inputs") if isinstance(args.get("inputs"), dict) else {}
+            return (
+                kind,
+                str(action.get("name") or ""),
+                str(action.get("target") or ""),
+                json.dumps(list(action.get("preconditions") or []), sort_keys=True, default=str),
+                json.dumps(list(action.get("effects") or []), sort_keys=True, default=str),
+                str(inputs.get("callback_id") or ""),
+            )
+        if kind == "collection":
+            return (kind, *(str(args.get(key) or "") for key in (
+                "collection_key", "scope_domain", "callback_id", "host", "agent", "identity",
+            )))
+        return ()
 
-    def _controller_hitl_denies(self, pending: dict[str, Any]) -> bool:
-        key = self._controller_hitl_semantic_key(pending)
-        return bool(key and key in (getattr(self, "_controller_hitl_denied_keys", None) or ()))
+    def _controller_continuation_snapshot(self) -> dict[str, Any] | None:
+        """A paused controller move's continuation, saved beside its card so a restart can resume it."""
+        pending = getattr(self, "_controller_hitl_pending", None)
+        if not isinstance(pending, dict):
+            return None
+        return {
+            "proposal": {
+                key: copy.deepcopy(pending.get(key))
+                for key in ("kind", "tool", "display_name", "args", "objective")
+                if key in pending
+            },
+            "objective": str(pending.get("objective") or getattr(self, "_controller_hitl_objective", "") or ""),
+            "episode_id": str(getattr(self, "_policy_episode_id", "") or ""),
+            "policy_model_calls": int(getattr(self, "_policy_model_calls", 0) or 0),
+        }
+
+    def _restore_controller_continuation(self, saved: Any) -> None:
+        """Reinstall a saved controller continuation; malformed data raises ``ValueError`` (the card is retired)."""
+        if saved is None:
+            return
+        proposal = saved.get("proposal") if isinstance(saved, dict) else None
+        if (
+            not isinstance(proposal, dict)
+            or proposal.get("kind") not in {"capability", "collection"}
+            or not isinstance(proposal.get("tool"), str)
+            or not isinstance(proposal.get("args"), dict)
+            or not isinstance(saved.get("objective"), str)
+            or not isinstance(saved.get("episode_id"), str)
+            or type(saved.get("policy_model_calls")) is not int
+        ):
+            raise ValueError("saved controller continuation is invalid")
+        self._controller_hitl_pending = copy.deepcopy(proposal)
+        self._controller_hitl_objective = saved["objective"]
+        if saved["episode_id"]:
+            self._policy_episode_id = saved["episode_id"]
+            self._policy_model_calls = saved["policy_model_calls"]
 
     def _controller_hitl_capability_request(
         self,
@@ -14324,7 +14446,6 @@ class Model:
         }
         return {
             "kind": "capability",
-            "key": self._controller_hitl_key("capability", args),
             "tool": "execute_capability",
             "display_name": str(payload.get("name") or "execute_capability"),
             "args": args,
@@ -14352,7 +14473,6 @@ class Model:
             args["policy_decision"] = _jsonable_value(decision)
         return {
             "kind": "collection",
-            "key": self._controller_hitl_key("collection", args),
             "tool": "collect_graph",
             "args": args,
             "objective": str(objective or ""),
@@ -14415,11 +14535,16 @@ class Model:
         logger.info(f"HITL controller interrupt surfaced to operator ({kind or 'unknown'}); awaiting approve/deny")
 
     async def _require_controller_hitl_approval(self, pending: dict[str, Any]) -> None:
-        """Consume one matching approval token or pause before the controller move executes."""
+        """Run only a move the installed claim approves exactly; otherwise pause behind its card.
+
+        The controller keeps no permission of its own: Accept, Reject and Respond were already applied to the
+        request by the shared approval owner (``apply_guarded_decision``), so a denied move is read from the
+        request contract and an accepted one from the installed claim, which authorizes one execution."""
         if not self._controller_hitl_enabled():
             return
-        if self._controller_hitl_denies(pending):
+        if self._controller_action_prohibited(pending):
             self._controller_hitl_pending = None
+            self._controller_continuation = None
             self._controller_hitl_objective = ""
             self._controller_refresh_runtime_policy_telemetry(
                 status="halted_no_action",
@@ -14431,10 +14556,10 @@ class Model:
                 "No action was issued; submit a new instruction to continue."
             )
             raise _ControllerHitlPause()
-        key = str(pending.get("key") or "")
-        if key and getattr(self, "_controller_hitl_approved_key", "") == key:
-            self._controller_hitl_approved_key = ""
-            self._controller_hitl_approved_pending = None
+        approval_id = self._controller_claim_covers(pending)
+        if approval_id:
+            self._controller_claim_used = approval_id
+            self._controller_continuation = None
             self._controller_hitl_pending = None
             logger.info(f"HITL controller approval consumed for {pending.get('tool', 'unknown')}")
             return
@@ -14458,47 +14583,48 @@ class Model:
             )
             raise _ControllerHitlPause()
 
-        # A stale approval must never authorize a different freshly-selected action.
-        self._controller_hitl_approved_key = ""
-        self._controller_hitl_approved_pending = None
+        # A continuation only locates the accepted move; a different move always gets its own card.
+        self._controller_continuation = None
         self._controller_hitl_pending = pending
         await self._flush_controller_verbose_events()
         await self._surface_controller_hitl_request(pending)
         self._controller_hitl_operator_steer = ""
         raise _ControllerHitlPause()
 
-    async def handle_controller_hitl_resume(
-        self,
-        response: str,
-        expected_action_digest: str = "",
-        operator_message: str = "",
-    ) -> str:
-        """Resume or deny a controller-owned pending move with the existing default-deny semantics."""
+    async def handle_controller_hitl_resume(self, decision: Any) -> str:
+        """Continue a paused controller move after the operator's decision: the controller adapter of the one
+        approval lifecycle.
+
+        ``decision`` is the ``ApprovalDecision`` the native service resolved and already applied
+        (``apply_guarded_decision``; on Accept it also installed the claim). Accept resumes the saved move: the
+        controller continues at that move and runs it only if the claim covers its exact bytes. Reject and
+        Respond run nothing; the controller replans with the denials the request now holds, and a Respond's text
+        reaches the policy as operator steering."""
+        try:
+            from sage_chat.hitl import ApprovalDecision
+        except ImportError:  # pragma: no cover
+            from ...sage_chat.hitl import ApprovalDecision  # type: ignore
         pending = getattr(self, "_controller_hitl_pending", None)
         if not isinstance(pending, dict):
             return ""
-
-        approved = _hitl_is_approved(response)
+        if not isinstance(decision, ApprovalDecision):
+            raise RuntimeError(_HITL_GUARDED_REQUEST_UNAVAILABLE)
         tool = str(pending.get("tool") or "unknown")
         display_name = str(pending.get("display_name") or tool)
-        args = pending.get("args") if isinstance(pending.get("args"), dict) else {}
         self._verify_hitl_action_digest([{
-            "name": str(pending.get("tool") or "guarded_controller_action"),
+            **self._controller_card_action(pending),
             "display_name": str(pending.get("display_name") or ""),
-            "args": args,
-        }], expected_action_digest)
+        }], decision.action_digest)
 
         objective = str(pending.get("objective") or getattr(self, "_controller_hitl_objective", "") or "")
-        key = str(pending.get("key") or "")
         self._controller_hitl_pending = None
 
-        if not approved:
-            self._controller_hitl_approved_key = ""
-            self._controller_hitl_approved_pending = None
+        if not decision.approved:
+            self._controller_continuation = None
             self._controller_hitl_objective = objective
             if getattr(self, "_stop_requested", False):
                 return ""
-            steer = str(operator_message or "").strip()
+            steer = decision.guidance if decision.kind == "respond" else ""
             if steer.casefold() in {"stop", "/stop"}:
                 self.request_stop(reason=STOP_REASON_OPERATOR)
                 self._controller_hitl_objective = ""
@@ -14509,19 +14635,6 @@ class Model:
                 )
                 await self._stream_message_to_mythic(stop_notice_for(STOP_REASON_OPERATOR))
                 return ""
-            denied = getattr(self, "_controller_hitl_denied_keys", None)
-            if denied is None:
-                denied = set()
-                self._controller_hitl_denied_keys = denied
-            semantic_key = self._controller_hitl_semantic_key(pending)
-            if not semantic_key:
-                self._controller_hitl_objective = ""
-                await self._stream_message_to_mythic(
-                    "**Execution stopped**\nThe pending guarded action lacked an auditable identity. "
-                    "No action was issued."
-                )
-                return ""
-            denied.add(semantic_key)
             self._controller_hitl_operator_steer = steer
             self._controller_hitl_steer_consulted = False
             msg = (
@@ -14532,18 +14645,17 @@ class Model:
                 await self._stream_message_to_mythic(msg)
             except Exception as e:
                 logger.warning(f"HITL: failed to stream controller deny result ({e})")
-            logger.info(f"HITL controller resume: deny for {tool}")
+            logger.info(f"HITL controller resume: {decision.kind} for {tool}")
             self._controller_hitl_replanning = True
             try:
                 return await self._run_autonomous_controller(objective)
             finally:
                 self._controller_hitl_replanning = False
 
-        self._controller_hitl_approved_key = key
-        self._controller_hitl_approved_pending = pending
+        self._controller_continuation = pending
         self._controller_hitl_objective = objective
         self._seed_autonomous_objective(objective)
-        logger.info(f"HITL controller resume: approve for {tool}")
+        logger.info(f"HITL controller resume: accept for {tool}")
         return await self._run_autonomous_controller(objective)
 
     @staticmethod
@@ -15280,12 +15392,14 @@ class Model:
         if self._controller_hitl_enabled():
             self._controller_hitl_objective = str(prompt or "")
         self._controller_verbose_stream_tail = None
-        resumed_after_approval = bool(getattr(self, "_controller_hitl_approved_key", ""))
-        approved_pending = (
-            dict(getattr(self, "_controller_hitl_approved_pending", {}) or {})
-            if resumed_after_approval
-            else {}
+        # After Accept the controller continues at the accepted move (its continuation). The continuation only
+        # locates that move; the installed claim alone permits running it, once.
+        resumed_after_approval = isinstance(getattr(self, "_controller_continuation", None), dict)
+        approved_pending = dict(self._controller_continuation) if resumed_after_approval else {}
+        approved_pending_args = (
+            approved_pending.get("args") if isinstance(approved_pending.get("args"), dict) else {}
         )
+        replay_state = {"open": resumed_after_approval}
 
         def fire(msg: str, *, operator_message: str | None = None) -> None:
             logger.info(f"[autonomous-controller] {msg}")
@@ -15334,67 +15448,42 @@ class Model:
             payload = _capability_action_payload(action)
             inputs = _autonomous_capability_inputs(action, snap["state"])
             replay_matches = bool(
-                getattr(self, "_controller_hitl_approved_key", "")
+                replay_state["open"]
                 and approved_pending.get("kind") == "capability"
-                and self._controller_hitl_semantic_key(approved_pending)
-                == self._controller_hitl_semantic_key({
-                    "kind": "capability",
-                    "args": {"action": payload, "inputs": inputs},
-                })
+                and isinstance(approved_pending_args.get("action"), dict)
+                and isinstance(approved_pending_args.get("inputs"), dict)
+                and self._controller_move_location("capability", approved_pending_args)
+                == self._controller_move_location("capability", {"action": payload, "inputs": inputs})
             )
             decision_context = (
                 decision.to_dict() if hasattr(decision, "to_dict")
                 else dict(decision) if isinstance(decision, dict)
                 else {}
             )
-            if replay_matches and decision_context.get("model_response_observed") is False:
-                approved_decision = self._controller_pending_policy_decision(approved_pending)
-                if approved_decision:
-                    decision_context = approved_decision
-            self._controller_record_policy_decision(decision_context)
-            if decision_context:
-                payload["intent"] = dict(payload.get("intent") or {})
-                payload["intent"]["policy_decision"] = decision_context
-                inputs["policy_decision"] = decision_context
-            # The replay token belongs only to the still-pending exact approved move.
-            # Once that move executes, this same controller run may select a successor;
-            # carrying the first transaction ID into its new card makes the second
-            # approval fail at the final sink as a duplicate transaction.
-            approved_args = (
-                approved_pending.get("args")
-                if replay_matches and isinstance(approved_pending.get("args"), dict)
-                else {}
-            )
-            approved_action = (
-                approved_args.get("action")
-                if isinstance(approved_args.get("action"), dict)
-                else {}
-            )
-            approved_intent = (
-                approved_action.get("intent")
-                if isinstance(approved_action.get("intent"), dict)
-                else {}
-            )
-            approved_inputs = (
-                approved_args.get("inputs")
-                if isinstance(approved_args.get("inputs"), dict)
-                else {}
-            )
-            action_transaction_id = str(approved_intent.get("transaction_id") or "")
-            input_transaction_id = str(approved_inputs.get("transaction_id") or "")
-            transaction_id = (
-                action_transaction_id
-                if action_transaction_id and action_transaction_id == input_transaction_id
-                else f"transaction-{uuid4().hex}"
-            )
+            if replay_matches:
+                # Accept resumes the saved exact proposal: the bytes the operator approved, with its policy decision
+                # and transaction id, never a re-derived variant of it.
+                replay_state["open"] = False
+                payload = copy.deepcopy(approved_pending_args["action"])
+                inputs = copy.deepcopy(approved_pending_args["inputs"])
+                decision_context = self._controller_pending_policy_decision(approved_pending) or decision_context
+                self._controller_record_policy_decision(decision_context)
+                transaction_id = str(
+                    (payload.get("intent") or {}).get("transaction_id")
+                    if isinstance(payload.get("intent"), dict) else ""
+                ) or f"transaction-{uuid4().hex}"
+            else:
+                self._controller_record_policy_decision(decision_context)
+                if decision_context:
+                    payload["intent"] = dict(payload.get("intent") or {})
+                    payload["intent"]["policy_decision"] = decision_context
+                    inputs["policy_decision"] = decision_context
+                transaction_id = f"transaction-{uuid4().hex}"
             payload["intent"] = dict(payload.get("intent") or {})
             payload["intent"]["transaction_id"] = transaction_id
             inputs["transaction_id"] = transaction_id
             pending = self._controller_hitl_capability_request(payload, inputs, prompt)
-            if (
-                not self._controller_hitl_enabled()
-                or str(getattr(self, "_controller_hitl_approved_key", "") or "") != str(pending.get("key") or "")
-            ):
+            if not self._controller_hitl_enabled() or not replay_matches:
                 self._queue_controller_verbose_event(
                     f"selected {payload.get('name')} -> {payload.get('target')} cb={inputs.get('callback_id', '')}",
                     operator_message=self._controller_selected_action_progress(payload, inputs),
@@ -15476,7 +15565,7 @@ class Model:
                 return frontier
             return [
                 action for action in frontier
-                if not self._controller_hitl_denies(
+                if not self._controller_action_prohibited(
                     self._controller_hitl_capability_request(
                         _capability_action_payload(action),
                         _autonomous_capability_inputs(action, state),
@@ -15508,11 +15597,12 @@ class Model:
             request = snap.get("collection_request")
             snap["collection_request"] = None
             collection_replay_matches = bool(
-                getattr(self, "_controller_hitl_approved_key", "")
+                replay_state["open"]
+                and request is not None
                 and approved_pending.get("kind") == "collection"
-                and self._controller_hitl_semantic_key(approved_pending)
-                == self._controller_hitl_semantic_key(
-                    self._controller_hitl_collection_request(request, prompt)
+                and self._controller_move_location("collection", approved_pending_args)
+                == self._controller_move_location(
+                    "collection", self._controller_hitl_collection_request(request, prompt)["args"]
                 )
             )
             decision_context = (
@@ -15520,16 +15610,19 @@ class Model:
                 else dict(decision) if isinstance(decision, dict)
                 else {}
             )
-            if collection_replay_matches and decision_context.get("model_response_observed") is False:
-                approved_decision = self._controller_pending_policy_decision(approved_pending)
-                if approved_decision:
-                    decision_context = approved_decision
+            if collection_replay_matches:
+                # Accept resumes the saved exact proposal: the same foothold and scope, with the reason, support
+                # and policy decision the operator saw on the card.
+                replay_state["open"] = False
+                request = replace(
+                    request,
+                    reason=str(approved_pending_args.get("reason") or ""),
+                    support=str(approved_pending_args.get("support") or ""),
+                )
+                decision_context = self._controller_pending_policy_decision(approved_pending) or decision_context
             self._controller_record_policy_decision(decision_context)
             pending = self._controller_hitl_collection_request(request, prompt, decision_context)
-            if (
-                not self._controller_hitl_enabled()
-                or str(getattr(self, "_controller_hitl_approved_key", "") or "") != str(pending.get("key") or "")
-            ):
+            if not self._controller_hitl_enabled() or not collection_replay_matches:
                 self._queue_controller_verbose_event(
                     "selected collect_graph",
                     operator_message=self._controller_collection_selection_progress(request),
@@ -15685,11 +15778,10 @@ class Model:
                 # A resumed approval is answered here by replay, never by a new model call. Its
                 # approval is consumed at the execution gate, so a later branch must get a
                 # fresh model decision instead of replaying that now-completed action.
-                approved_key = str(approved_pending.get("key") or "")
                 if (
-                    approved_key
+                    resumed_after_approval
                     and not approved_selection_consumed
-                    and str(getattr(self, "_controller_hitl_approved_key", "") or "") == approved_key
+                    and replay_state["open"]
                 ):
                     approved_selection_consumed = True
                     candidates = request.get("candidates") if isinstance(request.get("candidates"), list) else []
@@ -16007,8 +16099,7 @@ class Model:
             pass
         if self._controller_hitl_enabled():
             self._controller_hitl_pending = None
-            self._controller_hitl_approved_key = ""
-            self._controller_hitl_approved_pending = None
+            self._controller_continuation = None
             self._controller_hitl_objective = ""
         if recovery_store is not None:
             recovery_store.acquire()
@@ -16234,7 +16325,7 @@ class Model:
                 collection_key=_es.collection_target_key(state, foothold, scope_domain),
                 support=support,
             )
-            if self._controller_hitl_enabled() and self._controller_hitl_denies(
+            if self._controller_hitl_enabled() and self._controller_action_prohibited(
                 self._controller_hitl_collection_request(request, getattr(state, "objective", ""))
             ):
                 return None
@@ -17750,57 +17841,31 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                 "The pending guarded-action batch changed after its approval card was created."
             )
 
-    def _record_hitl_denials(
-        self, action_requests: list[dict[str, Any]], *, bind_action: bool = True
-    ) -> None:
-        from sage_chat.hitl import approval_action_fingerprint
-        authority = getattr(self, "_turn_authority", TurnAuthority(mode="observe"))
-        self._install_turn_authority(authority.record_denied_action_digests([
-            approval_action_fingerprint(action)
-            for action in action_requests
-        ]))
-        # An operator rejection is a decision about the ACTION, not about one exact argument dict.
-        # The digest set above is keyed on the full canonical arguments, so a re-proposal that
-        # changes any value — which is what the model actually does — produces a different digest and
-        # slips past. Keep a coarse (tool, command, callback) key alongside it so "you already said no
-        # to this" survives rephrasing. Request-scoped: a new Model is a new request.
-        # `bind_action=False` on a steer: the action is still denied for THIS proposal (the digest
-        # above), but it is not closed for the rest of the request, because the operator gave
-        # guidance the agent is meant to replan with — and that guidance frequently means
-        # "yes, and also...". See the call site in handle_hitl_resume.
-        if not bind_action:
-            return
-        keys = getattr(self, "_denied_action_keys", None)
-        if keys is None:
-            keys = set()
-            self._denied_action_keys = keys
-        for action in action_requests:
-            key = _guarded_action_key(action)
-            if key.strip(":"):
-                keys.add(key)
-
     async def handle_hitl_resume(
         self,
-        response: str,
+        response: Any,
         thread_id: str,
         operator_message: str = "",
         expected_action_digest: str = "",
         approved_action_ids: tuple[str, ...] | None = None,
         selection_mode: str = "",
     ) -> str:
-        """Resume a graph paused on a guarded-tool approval interrupt with a DEFAULT-DENY decision map.
+        """Resume a graph paused on a guarded-tool approval interrupt: the graph adapter of the one lifecycle.
 
-        Steering: when ``operator_message`` is non-empty (the operator hit Respond/Select with
-        free-text), the guarded action is still rejected — never blind-run — but the operator's text becomes
-        the rejection message, so the agent replans WITH the guidance instead of seeing a bare denial.
+        ``response`` is the ``ApprovalDecision`` the native service resolved and already applied to the
+        request (``apply_guarded_decision``), so this adapter only turns it into the middleware's one decision
+        per interrupted call: Accept approves the selected call; Reject denies with Sage's rejection message;
+        Respond denies with the operator's text as the rejection message and as a revisioned operator input
+        for the Supervisor; an unselected pick-one call is told it was not selected. A plain string is the
+        non-native text transport's reply, classified default-deny by ``_hitl_is_approved``.
 
-        Reads the pending interrupt to learn how many tool calls were interrupted (the middleware
-        requires exactly one decision per interrupted tool call, else it raises ValueError), classifies
-        the operator reply with _hitl_is_approved (default-deny), writes one audit line per decision, then
-        resumes via Command(resume={"decisions": [...]}) on the SAME thread_id. The middleware re-executes
-        the tool node on resume (replay-safe: the real side effect runs only after the resume value is read),
-        so we add NO side effects here beyond the audit log.
+        Resumes via Command(resume={"decisions": [...]}) on the SAME thread_id. The middleware re-executes the
+        tool node on resume (replay-safe: the real side effect runs only after the resume value is read).
         """
+        try:
+            from sage_chat.hitl import ApprovalDecision, approval_action_fingerprint
+        except ImportError:  # pragma: no cover
+            from ...sage_chat.hitl import ApprovalDecision, approval_action_fingerprint  # type: ignore
         config = RunnableConfig(configurable={"thread_id": thread_id})
         # Minimal loop-breaker: clear any denial from a prior cycle so the flag reflects only this resume.
         _mc = getattr(self, "mythic_client", None)
@@ -17815,70 +17880,73 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         # dedupe). Unioning snapshot.interrupts with snapshot.tasks[].interrupts double-counts and breaks
         # the middleware's one-decision-per-hanging-tool-call check (ValueError).
         action_requests = _collect_hitl_action_requests(snapshot)
-        approved = _hitl_is_approved(response)
         if not action_requests:
             raise RuntimeError(_HITL_GUARDED_REQUEST_UNAVAILABLE)
+        native = isinstance(response, ApprovalDecision)
+        if native:
+            expected_action_digest = response.action_digest
         self._verify_hitl_action_digest(action_requests, expected_action_digest)
-        selected_ids = (
-            None
-            if approved_action_ids is None
-            else set(approved_action_ids)
-        )
-        steer = (operator_message or "").strip()
-        decision_word = "approve" if approved else ("steer" if steer else "deny")
-        try:
-            from sage_chat.hitl import approval_action_fingerprint
-        except ImportError:  # pragma: no cover
-            from ...sage_chat.hitl import approval_action_fingerprint  # type: ignore
-        rejected_actions = [
-            action
-            for action in action_requests
-            if (
-                not approved
-                or (
-                    selected_ids is not None
-                    and approval_action_fingerprint(action) not in selected_ids
-                )
+        action_ids = [approval_action_fingerprint(action) for action in action_requests]
+        if native:
+            decision = response
+            outcomes = {action_id: decision.outcome_for(action_id) for action_id in action_ids}
+        else:
+            # Non-native text transport (unchanged): approve all or deny all, or approve a subset; outside a pick-one
+            # card an action left out of the subset is denied. The decision is applied here.
+            approved_text = _hitl_is_approved(str(response or ""))
+            text = (operator_message or "").strip()
+            decision = ApprovalDecision(
+                kind="accept" if approved_text else ("respond" if text else "reject"),
+                approval_id="", action_digest=expected_action_digest, selection_mode=str(selection_mode or ""),
+                action_ids=tuple(action_ids),
+                approved_action_ids=(
+                    tuple(action_ids) if approved_action_ids is None
+                    else tuple(i for i in action_ids if i in set(approved_action_ids))
+                ) if approved_text else (),
+                guidance=text if not approved_text else "",
             )
+            outcomes = {action_id: decision.outcome_for(action_id) for action_id in action_ids}
+            if decision.selection_mode != "exact_one":
+                outcomes = {action_id: ("rejected" if outcome == "not_selected" else outcome)
+                            for action_id, outcome in outcomes.items()}
+            denied = [a for a, i in zip(action_requests, action_ids) if outcomes[i] in {"rejected", "redirected"}]
+            self._deny_guarded_actions(denied, binds_equivalents=not text and decision.kind != "respond")
+        approved = decision.approved
+        steer = decision.guidance if decision.kind == "respond" else ""
+        decision_word = "approve" if approved else ("steer" if steer else "deny")
+        rejected_actions = [
+            action for action, action_id in zip(action_requests, action_ids)
+            if outcomes[action_id] != "accepted"
         ]
-        if rejected_actions:
-            # Bind the action ONLY on a bare reject. A steer (`respond`/`select`) still denies the
-            # guarded call — the operator's text becomes its rejection message — but it is the
-            # operator ENGAGING, and their words routinely read as conditional approval: "approved,
-            # but also do this on callback 2". Binding there would permanently block the very action
-            # they just said yes to, which is worse than the re-proposal loop binding prevents.
-            # A bare reject carries no such ambiguity: no guidance, nothing to replan from, and a
-            # re-proposal of the identical action is exactly the pathology.
-            #
-            # Pick-one (exact_one) cards: the operator selected one action from a menu. The unselected
-            # actions are NOT denied — the operator chose an order, not a prohibition. Binding them
-            # would prevent the model from ever proposing them again, which defeats the purpose of
-            # offering a choice. The unselected actions are rejected for THIS cycle (HITL gets a reject
-            # decision) but not bound for the rest of the request.
-            is_pick_one = str(selection_mode or "").strip().casefold() == "exact_one"
-            bind = not steer and not is_pick_one
-            self._record_hitl_denials(rejected_actions, bind_action=bind)
+        # Execution accounting reads each paused call's decision by its tool call id, not its result text.
+        try:
+            _present, paused_calls = await self.restored_paused_tool_calls(
+                thread_id, approval_action_digest_safe(action_requests)
+            )
+        except Exception:
+            paused_calls = {}
+        decisions_by_call = getattr(self, "_guarded_call_decisions", None)
+        if not isinstance(decisions_by_call, dict):
+            decisions_by_call = {}
+            self._guarded_call_decisions = decisions_by_call
+        for action_id, outcome in outcomes.items():
+            call_id = paused_calls.get(action_id)
+            if call_id:
+                decisions_by_call[call_id] = outcome
 
         # One audit line + one Decision per interrupted tool call. On a steer, the guarded action is still
         # rejected (never blind-run), but the operator's text becomes the rejection message.
         decisions: list[dict] = []
         if action_requests:
-            for ar in action_requests:
+            for ar, action_id in zip(action_requests, action_ids):
                 tool_name = ar.get("name", "unknown") if isinstance(ar, dict) else "unknown"
-                tool_args = ar.get("args", {}) if isinstance(ar, dict) else {}
-                action_approved = bool(
-                    approved
-                    and (
-                        selected_ids is None
-                        or approval_action_fingerprint(ar) in selected_ids
-                    )
-                )
-                if action_approved:
+                outcome = outcomes[action_id]
+                if outcome == "accepted":
                     decisions.append({"type": "approve"})
                 else:
                     if steer:
                         message = f"[Operator steering] {steer}"
-                    elif is_pick_one:
+                    elif outcome == "not_selected":
                         message = (
                             f"[Not selected] The operator chose a different action first. "
                             f"`{tool_name}` was not executed this round but may be proposed again."
@@ -18336,34 +18404,17 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
             # identical action into the identical gate" means the same command at the same target;
             # a cosmetically different retry is the same re-proposal. The Mythic task-id progress
             # reset below is what keeps this from truncating a healthy run.
+            # The same identity an operator's Reject binds (`semantic_action_key`): a capability is keyed on
+            # its procedure, callback and domain, so different capabilities are never one repeated action.
+            try:
+                from .request_contract import semantic_action_key
+            except ImportError:  # pragma: no cover
+                from request_contract import semantic_action_key  # type: ignore
+
             def _action_key(a: dict) -> str:
-                args = a.get("args") if isinstance(a, dict) else None
-                args = args if isinstance(args, dict) else {}
-                name = str(a.get("name") or "") if isinstance(a, dict) else ""
-                if name == "execute_capability" and "action" in args:
-                    # A capability's target is in its action, not in command/callback_display_id: key on the
-                    # procedure, callback and domain, so different capabilities are never one repeated action.
-                    try:
-                        from .request_contract import parse_capability_request
-                    except ImportError:  # pragma: no cover
-                        from request_contract import parse_capability_request  # type: ignore
-                    try:
-                        parsed = parse_capability_request(args.get("action"), args.get("inputs"))
-                        action_data = dict(parsed.action_data)
-                        return "::".join((
-                            name,
-                            str(parsed.bindings.capability or ""),
-                            str(parsed.bindings.callback_id or ""),
-                            str(action_data.get("domain") or action_data.get("target_domain")
-                                or dict(parsed.input_values).get("domain") or "").casefold(),
-                        ))
-                    except (TypeError, ValueError):
-                        pass
-                return "::".join((
-                    name,
-                    str(args.get("command") or ""),
-                    str(args.get("callback_display_id") or ""),
-                ))
+                if not isinstance(a, dict):
+                    return ""
+                return semantic_action_key(a.get("name"), a.get("args"))
 
             try:
                 fingerprint = "|".join(sorted(_action_key(a) for a in action_requests))
@@ -18539,9 +18590,6 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         # It must never reinterpret an ordinary prompt as an approval response. Legacy task/headless
         # callers retain their historical text-resume behavior.
         if not getattr(self, "_native_chat_explicit_hitl", False):
-            if isinstance(getattr(self, "_controller_hitl_pending", None), dict):
-                logger.info("HITL controller approval pending — routing operator reply to controller resume")
-                return await self.handle_controller_hitl_resume(prompt)
             if await self._hitl_interrupt_pending(thread_id):
                 logger.info(f"HITL interrupt pending on thread {thread_id} — routing operator reply to approve/deny resume")
                 return await self.handle_hitl_resume(prompt, thread_id)
