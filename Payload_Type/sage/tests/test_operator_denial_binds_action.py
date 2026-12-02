@@ -47,7 +47,7 @@ def _supervised_model() -> Model:
     model.state = {"messages": [], "supervisor_messages": []}
     model.install_request_contract(build_request_contract(
         request_id="request-denial", channel_id="channel-1", operation_id="operation-1",
-        mode="supervised", autonomous_solve=False, callback_ids=("1", "2"),
+        mode="supervised", callback_ids=("1", "2"),
     ))
     return model
 

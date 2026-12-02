@@ -132,7 +132,7 @@ def _episode(sage, prompt, decide):
             provider=config["provider"], model=check.MODEL, system_prompt="offline test",
             config={"configurable": {"api_key": check.PLACEHOLDER_KEY, "base_url": config["API_ENDPOINT"],
                                      "openai_api": "chat_completions"}},
-            task_id=0, agent_task_id="offline-approval-check", mode="supervised", autonomous_solve=False,
+            task_id=0, agent_task_id="offline-approval-check", mode="supervised", 
             operation_id=4, channel_id=9, apitoken_id=74,
         )
         model.mythic_client = MythicTools(agent_task_id="offline-approval-check", operation_id=4, channel_id=9)

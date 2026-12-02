@@ -132,7 +132,7 @@ def _accept(tools: MythicTools, args: dict, *, request_id: str = "chat:upload:re
     action = {"name": UPLOAD, "args": copy.deepcopy(args)}
     contract = build_request_contract(
         request_id=request_id, channel_id="1", operation_id="1", mode="supervised",
-        autonomous_solve=False, requested_actions=(action_spec_from_tool_call(action),))
+        requested_actions=(action_spec_from_tool_call(action),))
     tools.set_request_contract(contract)
     tools.set_turn_authority(authority_from_request_contract(contract))
     claim = _approval_claim_for(contract, [action])

@@ -67,7 +67,7 @@ def session(monkeypatch):
         tools.client = object()
         tools.set_request_contract(build_request_contract(
             request_id="chat:3:request:1", channel_id="channel-3", operation_id="operation-1",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         ))
         tools._engagement_objective = lambda: ""  # type: ignore[method-assign]
         tools._require_ledger_binding()

@@ -155,7 +155,7 @@ def test_stale_assignment_is_not_projected_after_request_or_operator_change(chan
             "_request_id": state["_request_id"],
         }))
     model = Model.__new__(Model)
-    model._autonomous_solve = False
+    model._request_goal = None
     model._message_seq = 20
     model.state = {"_message_seq": 20}
     model.llm = model.mythic_client = None

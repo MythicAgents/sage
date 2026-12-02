@@ -12,11 +12,16 @@ Set `mode` when you create the channel, or switch it live with `/mode`:
 
 | Mode | What Sage can do | When to use |
 |---|---|---|
-| `conversation` (default) | Reads Mythic and BloodHound state, queries read-only tools (callbacks, graph, credentials, tradecraft), and answers. Cannot fire a guarded/offensive action, even with Autonomous Solve on. | Asking questions, reviewing the graph, getting tradecraft advice, planning. The safe default. |
+| `conversation` (default) | Reads Mythic and BloodHound state, queries read-only tools (callbacks, graph, credentials, tradecraft), and answers. Cannot fire a guarded/offensive action, even with a channel goal set. | Asking questions, reviewing the graph, getting tradecraft advice, planning. The safe default. |
 | `supervised` | Proposes guarded actions; each one waits for your approval before it runs. | Interactive engagement work where you want Sage to act but keep a hand on every trigger. |
 | `auto` (experimental) | Runs the autonomous kernel (observe, select, execute, verify) with no per-action approval. Validated only against the GOAD lab. | Research and evaluation against a prepared lab objective with a live callback and an ingested graph. |
 
 `/mode` with no argument reports the channel's current mode.
+
+Mode decides only whether actions need approval. A **channel goal** decides when a request stops: `/goal <text>` sets
+it, `/goal` shows it with its history and `/goal clear` removes it. In `supervised`, a request with a goal pursues it
+until objective evidence proves it, and each action still needs your approval; without a goal, a request stops when
+its requested actions finish. `conversation` ignores a goal. In `auto`, the prompt that starts the run is the goal.
 
 ## Supervised approvals
 

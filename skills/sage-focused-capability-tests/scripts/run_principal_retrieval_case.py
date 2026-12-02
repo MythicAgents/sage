@@ -264,7 +264,7 @@ def component_seed(path: Path, insertion_path: Path | None = None) -> dict:
         request_id=authority_payload["request_id"],
         request_contract_digest=authority_payload["request_contract_digest"])
     contract = build_request_contract(request_id=authority.request_id,
-        channel_id=1, operation_id=1, mode="supervised", autonomous_solve=False)
+        channel_id=1, operation_id=1, mode="supervised")
     if contract.digest != authority.request_contract_digest:
         raise ValueError("retained request contract cannot be reproduced")
     rendered = authority.render_ephemeral()
@@ -329,7 +329,7 @@ async def inspect(fixture: Fixture) -> dict:
         model = matrix.Model(provider="openai", model="scripted-inspect", system_prompt="",
             config={"configurable": {"api_key": "offline", "base_url": "http://127.0.0.1:9/v1"}},
             task_id=0, agent_task_id="principal-inspect", mode="supervised",
-            autonomous_solve=False, policy_mode="hybrid", operation_id=1, channel_id=1)
+            policy_mode="hybrid", operation_id=1, channel_id=1)
         sink = matrix.MythicTools(agent_task_id="principal-inspect", operation_id=1, channel_id=1)
         def inert_tools(names):
             result = []

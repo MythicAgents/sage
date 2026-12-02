@@ -44,6 +44,73 @@ class StopConditionKind(str, Enum):
     OPERATOR_STOP = "operator_stop"
 
 
+class GoalKind(str, Enum):
+    """What a channel goal names: fixed text, or "each request's prompt" (migrated Autonomous Solve)."""
+
+    TEXT = "text"
+    EACH_PROMPT = "each_prompt"
+
+
+# StopCondition.value prefixes. The value is digest-covered, so a goal changed after a request started never
+# alters that request: the paused request keeps the goal entry it was built with.
+GOAL_STOP_PREFIX = "goal:"
+EACH_PROMPT_STOP_PREFIX = "each-prompt:"
+
+
+@dataclass(frozen=True)
+class RequestGoal:
+    """One request's channel goal: an immutable goal entry, never prose from the prompt."""
+
+    goal_id: str
+    kind: GoalKind
+    text: str = ""
+    source: str = "operator"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "goal_id", _required_text(self.goal_id, "goal_id"))
+        if not isinstance(self.kind, GoalKind):
+            object.__setattr__(self, "kind", GoalKind(self.kind))
+        object.__setattr__(self, "text", _optional_text(self.text, "text"))
+        object.__setattr__(self, "source", _required_text(self.source, "source"))
+        if self.kind == GoalKind.TEXT and not self.text:
+            raise ValueError("a text goal needs text")
+
+    @property
+    def stop_value(self) -> str:
+        prefix = GOAL_STOP_PREFIX if self.kind == GoalKind.TEXT else EACH_PROMPT_STOP_PREFIX
+        return f"{prefix}{self.goal_id}"
+
+
+def _coerce_request_goal(goal: Any) -> RequestGoal | None:
+    """A ``RequestGoal`` (from either import path of this module), revalidated; anything else fails closed."""
+    if goal is None or isinstance(goal, RequestGoal):
+        return goal
+    try:
+        return RequestGoal(
+            goal_id=goal.goal_id,
+            kind=GoalKind(getattr(goal.kind, "value", goal.kind)),
+            text=goal.text,
+            source=goal.source,
+        )
+    except AttributeError as exc:
+        raise ValueError("goal must be a RequestGoal or None") from exc
+
+
+def contract_pursues_objective(contract: Any) -> bool:
+    """Whether this request's stop condition is objective proof (auto, or supervised with a goal)."""
+    stop = getattr(contract, "stop_condition", None)
+    return getattr(stop, "kind", None) == StopConditionKind.OBJECTIVE_PROVED
+
+
+def contract_pursues_goal_text(contract: Any) -> bool:
+    """Whether this request pursues a channel goal's fixed text (not the prompt)."""
+    stop = getattr(contract, "stop_condition", None)
+    return bool(
+        getattr(stop, "kind", None) == StopConditionKind.OBJECTIVE_PROVED
+        and str(getattr(stop, "value", "") or "").startswith(GOAL_STOP_PREFIX)
+    )
+
+
 def _required_text(value: Any, field_name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field_name} must be a non-empty string")
@@ -879,7 +946,7 @@ def build_request_contract(
     channel_id: Any,
     operation_id: Any,
     mode: Any,
-    autonomous_solve: Any,
+    goal: RequestGoal | None = None,
     intent: RequestIntent | str | None = None,
     requested_actions: tuple[ActionSpec, ...] = (),
     prohibited_actions: tuple[ActionSelector, ...] = (),
@@ -892,22 +959,25 @@ def build_request_contract(
     There is intentionally no ``prompt`` or classifier parameter.
     """
     normalized_mode = _required_text(str(mode), "mode").casefold()
-    if not isinstance(autonomous_solve, bool):
-        raise ValueError("autonomous_solve must be a boolean")
+    goal = _coerce_request_goal(goal)
+    # Mode answers authority only; the goal answers when the request stops.
+    stop_value = ""
     if normalized_mode == "auto":
+        # The prompt that starts an auto run is its goal; the contract stays as it always was.
         lane = RequestLane.AUTONOMOUS_OBJECTIVE
         default_intent = RequestIntent.EXECUTE
         stop_kind = StopConditionKind.OBJECTIVE_PROVED
     elif normalized_mode == "supervised":
         lane = RequestLane.SUPERVISED_WORKFLOW
         default_intent = RequestIntent.EXECUTE
-        # Objective pursuit changes termination, never the supervised approval lane.
-        stop_kind = (
-            StopConditionKind.OBJECTIVE_PROVED
-            if autonomous_solve else StopConditionKind.ACTIONS_COMPLETE
-        )
+        # A goal changes termination, never the supervised approval lane.
+        if goal is not None:
+            stop_kind = StopConditionKind.OBJECTIVE_PROVED
+            stop_value = goal.stop_value
+        else:
+            stop_kind = StopConditionKind.ACTIONS_COMPLETE
     elif normalized_mode == "conversation":
-        # Read-only regardless of autonomous_solve: only Mode=Autonomous grants the objective lane.
+        # Read-only with or without a goal.
         lane = RequestLane.CONVERSATIONAL
         default_intent = RequestIntent.RESPOND
         stop_kind = StopConditionKind.RESPONSE_EMITTED
@@ -925,7 +995,7 @@ def build_request_contract(
             callback_ids=callback_ids,
             targets=targets,
         ),
-        stop_condition=StopCondition(stop_kind),
+        stop_condition=StopCondition(stop_kind, stop_value),
         requested_actions=requested_actions,
         prohibited_actions=prohibited_actions,
         parent_request_id=_optional_text(

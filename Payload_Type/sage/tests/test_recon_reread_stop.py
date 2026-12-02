@@ -219,7 +219,7 @@ def _wrapped_worker(counter, mw, seen):
 
     m = model_mod.Model.__new__(model_mod.Model)
     m._turn_authority = turn_mod.compile_turn_authority("List callbacks.", objective_classifier=lambda _t: False)
-    m._autonomous_solve = False
+    m._request_goal = None
     m._message_seq = 1
     m.state = {"_message_seq": 1}
     m.llm = None

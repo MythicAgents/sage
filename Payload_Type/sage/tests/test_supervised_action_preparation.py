@@ -44,7 +44,7 @@ def _tools():
 def _claim(tools, action):
     contract = build_request_contract(
         request_id="request-prepared", channel_id="channel-prepared",
-        operation_id="operation-prepared", mode="supervised", autonomous_solve=False,
+        operation_id="operation-prepared", mode="supervised", 
         requested_actions=(),
     )
     # The producer inserts its prepared action into this request before the card.
@@ -79,7 +79,7 @@ def test_retained_dcsync_prepared_before_card_and_exact_after_restore(monkeypatc
     model._request_dynamic_proposals = True
     model._request_contract = build_request_contract(
         request_id="request-prepared", channel_id="channel-prepared",
-        operation_id="operation-prepared", mode="supervised", autonomous_solve=False)
+        operation_id="operation-prepared", mode="supervised")
     model.install_request_contract = lambda contract: setattr(model, "_request_contract", contract)
     middleware = _TurnAuthorityToolMiddleware(model, agent_name="Mythic_Operator")
     monkeypatch.setattr(middleware, "_after_model_update",
@@ -287,7 +287,7 @@ def test_multiple_proposals_keep_first_prepared_call_and_deferred_result(monkeyp
     model._denied_action_keys = ()
     model._request_contract = build_request_contract(
         request_id="request-multiple", channel_id="channel-multiple",
-        operation_id="operation-multiple", mode="supervised", autonomous_solve=False)
+        operation_id="operation-multiple", mode="supervised")
     model._turn_authority = authority_from_request_contract(model._request_contract)
     def install(contract):
         model._request_contract = contract
@@ -417,7 +417,7 @@ def test_native_approval_reaches_registered_task_sink_with_prepared_args(monkeyp
             config={"configurable": {"api_key": "offline-only",
                                     "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
             task_id=0, agent_task_id="offline-prepared", mode="supervised",
-            autonomous_solve=False, operation_id=4, channel_id=9, apitoken_id=0,
+            operation_id=4, channel_id=9, apitoken_id=0,
         )
         model.mythic_client = tools
         model._payload_names = []

@@ -23,6 +23,7 @@ from sage_chat import session as chat_session
 from sage_chat.session import drop_channel_session, put_channel_session
 
 from .cases import ConversationCase
+from tests.goal_lanes import EACH_PROMPT_GOAL  # noqa: E402
 
 
 _RUN_CASE_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
@@ -60,12 +61,12 @@ class _BehaviorProbeModel:
     mode = "supervised"
     policy_mode = "symbolic"
     _max_steps = 0
-    _autonomous_solve = False
+    _request_goal = None
 
     def __init__(self, case: ConversationCase):
         self.case = case
         self.mode = case.session_mode
-        self._autonomous_solve = case.session_mode == "auto"
+        self._request_goal = EACH_PROMPT_GOAL if (case.session_mode == "auto") else None
         self._response_emitter = None
         self._thread_id_override = None
         self._pending_approval_context = None

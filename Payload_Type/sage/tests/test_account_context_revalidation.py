@@ -30,6 +30,7 @@ from tests.test_autonomous_controller_wiring import (  # noqa: E402
     _decide, _install_exact_card_claim,
     _install_supervised_contract,
 )
+from tests.goal_lanes import legacy_goal  # noqa: E402
 
 
 ACCOUNT = "alice"
@@ -125,7 +126,7 @@ def _guarded_client(action_request):
         channel_id="channel-revalidation",
         operation_id="operation-revalidation",
         mode="supervised",
-        autonomous_solve=True,
+        goal=legacy_goal("supervised", True),
         requested_actions=(action_spec_from_tool_call(action_request),),
     )
     client = mt.MythicTools(agent_task_id=1)

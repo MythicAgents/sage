@@ -364,7 +364,7 @@ def test_auto_lane_keeps_kernel_owned_singleton_selection():
     )
     m.mode = "auto"
     m.command_name = "chat"
-    m._autonomous_solve = False
+    m._request_goal = None
     m._request_contract = None
     m._controller_hitl_pending = None
     m._controller_continuation = None
@@ -376,7 +376,6 @@ def test_auto_lane_keeps_kernel_owned_singleton_selection():
         channel_id="channel-1",
         operation_id="operation-1",
         mode="auto",
-        autonomous_solve=False,
         callback_ids=("2",),
     ))
     m.mythic_client._engagement_graph_facts = list(state.graph_facts)
@@ -402,7 +401,7 @@ def test_supervised_autonomous_solve_off_stays_off_the_controller():
     m = _bare_model(json.dumps({"ok": True}), _recorded_state(NORTH_OBJECTIVE), [])
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = False
+    m._request_goal = None
     m._request_contract = None
     m.state = {"messages": [], "supervisor_messages": []}
     m.install_request_contract(build_request_contract(
@@ -410,7 +409,6 @@ def test_supervised_autonomous_solve_off_stays_off_the_controller():
         channel_id="channel-1",
         operation_id="operation-1",
         mode="supervised",
-        autonomous_solve=False,
         callback_ids=("2",),
     ))
 

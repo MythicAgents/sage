@@ -30,6 +30,7 @@ from ai.langgraph import graph_reconciler as gr  # noqa: E402
 from ai.langgraph import handoff_brief as hb  # noqa: E402
 from ai.langgraph import model as model_module  # noqa: E402
 from ai.langgraph.request_contract import build_request_contract  # noqa: E402
+from tests.goal_lanes import legacy_goal  # noqa: E402
 
 PROMPT = "Enumerate local administrators on meereen.essos.local from callback 3"
 TASK_TOOL = ["issue_task_and_waitfor_task_output"]
@@ -317,7 +318,7 @@ def _run(script: list[AIMessage], *, prompt: str = PROMPT, mode: str = "supervis
             return await original_run(prompt_text, assisted=True)
         real_build = _harness.build_request_contract
         _harness.build_request_contract = lambda **kw: real_build(
-            **{**kw, "mode": mode, "autonomous_solve": autonomous_solve})
+            **{**kw, "mode": mode, "goal": legacy_goal(mode, autonomous_solve)})
         try:
             return await original_run(prompt_text, assisted=True)
         finally:
@@ -1112,8 +1113,10 @@ def _assert_no_mythic_tasking(harness) -> None:
 def test_a_recorded_host_dispatches_on_a_follow_up_that_omits_it(monkeypatch, source, autonomous_solve):
     _refuse_network(monkeypatch)
     seeded = {"hops": _recorded()} if source == "capability-row" else {"facts": _laps_facts()}
+    # An objective stop now always runs the objective lane (channel-goal plan), whose continue-loop asks the
+    # scripted model again after the worker; before, this case paired an objective contract with the lane off.
     harness, result = _run([_handoff(_RECORDED_HOST_HANDOFF), AIMessage(content="worker done"),
-                            AIMessage(content="final")], prompt=FOLLOW_UP, autonomous_solve=autonomous_solve,
+                            *[AIMessage(content="final")] * 8], prompt=FOLLOW_UP, autonomous_solve=autonomous_solve,
                            **seeded)
 
     expected = hb.HandoffBrief.from_args(**{key: value for key, value in _RECORDED_HOST_HANDOFF.items()

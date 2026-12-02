@@ -39,7 +39,7 @@ def _approve(case, action, inputs=None, *, mode="supervised"):
     root = {"name": "execute_capability", "args": {"action": action, "inputs": inputs}}
     contract = build_request_contract(
         request_id="request-capability-collection", channel_id="channel-test", operation_id="operation-test",
-        mode=mode, autonomous_solve=False, requested_actions=(action_spec_from_tool_call(root),),
+        mode=mode, requested_actions=(action_spec_from_tool_call(root),),
     )
     digest = approval_action_digest([root])
     ids = [approval_action_fingerprint(root)]

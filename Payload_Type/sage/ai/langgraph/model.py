@@ -6765,6 +6765,22 @@ class MessageCaptureCallback(AsyncCallbackHandler):
             logger.debug(f"tool_use error card failed (non-fatal): {exc}")
 
 
+
+def _headless_request_goal(goal: Any) -> Any:
+    """A caller-supplied goal (typed, or text) as a typed request goal, or ``None``."""
+    try:
+        from .request_contract import GoalKind, RequestGoal
+    except ImportError:  # pragma: no cover - flat import layout
+        from request_contract import GoalKind, RequestGoal
+    if isinstance(goal, RequestGoal) or (hasattr(goal, "goal_id") and hasattr(goal, "kind")):
+        return goal  # typed; build_request_contract revalidates it
+    text = " ".join(str(goal or "").split())
+    if not text:
+        return None
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return RequestGoal(goal_id=f"headless-{digest}", kind=GoalKind.TEXT, text=text, source="headless")
+
+
 class Model:
     """A class to represent an LLM model with its configuration for use with Mythic commands.
     
@@ -6791,7 +6807,7 @@ class Model:
     _cached_commands: dict[str, Any] | None
     _dynamic_data_loaded: bool
 
-    def __init__(self, provider: str, model: str, system_prompt: str, config: dict, task_id: int, agent_task_id: str, mode: str = "conversation", autonomous_solve: bool = False, policy_mode: str = "", max_steps: int = 200, response_emitter: "Callable[[str], Awaitable[bool]] | None" = None, operation_id: int | None = None, channel_id: int | None = None, apitoken_id: int = 0, mythic_preauth_client: Any = None, policy_mode_resolution: str = "", policy_mode_requested: str = "", eval_force_capability_prefix_json: str | None = None, eval_arm_deadline_epoch: float | None = None):
+    def __init__(self, provider: str, model: str, system_prompt: str, config: dict, task_id: int, agent_task_id: str, mode: str = "conversation", goal: Any = None, policy_mode: str = "", max_steps: int = 200, response_emitter: "Callable[[str], Awaitable[bool]] | None" = None, operation_id: int | None = None, channel_id: int | None = None, apitoken_id: int = 0, mythic_preauth_client: Any = None, policy_mode_resolution: str = "", policy_mode_requested: str = "", eval_force_capability_prefix_json: str | None = None, eval_arm_deadline_epoch: float | None = None):
         """Initialize the Model with provider, model, and configuration.
         :param provider: The model provider (e.g., 'anthropic', 'bedrock').
         :param model: The model string (e.g., 'claude-3-5-sonnet-latest').
@@ -6833,7 +6849,9 @@ class Model:
             if mode in ("conversation", "auto", "supervised")
             else "conversation"
         )
-        self._autonomous_solve = bool(autonomous_solve)
+        # The request's channel goal (when a request stops); mode answers only authority. Native chat installs
+        # the channel's current goal per request; a headless caller passes its goal text here.
+        self._request_goal = _headless_request_goal(goal)
         self._turn_authority = TurnAuthority(mode="observe")
         # Per-node consecutive zero-message-return counter for the cause-agnostic
         # no-progress backstop. Keyed by node name; reset to 0 whenever that node returns work.
@@ -7012,7 +7030,7 @@ class Model:
             channel_id=channel_id,
             operation_id=operation_id,
             mode=str(getattr(self, "mode", "conversation") or "conversation"),
-            autonomous_solve=bool(getattr(self, "_autonomous_solve", False)),
+            goal=getattr(self, "_request_goal", None),
         )
 
     @staticmethod
@@ -8622,8 +8640,8 @@ class Model:
         `transfer_to_Mythic_Operator` collection step from `_explicit_collection_binding`. Both run through the normal
         tool, authority and handoff paths; the handoff's brief check admits the step and consumes the plan. A tool not
         offered or not allowed, an unusable inventory or an unresolved binding ends the attempt and the Supervisor's own
-        routing resumes, with the existing first-delegation hook. Ordinary supervised native chat with Autonomous Solve
-        off only."""
+        routing resumes, with the existing first-delegation hook. Ordinary supervised native chat without a channel goal
+        only."""
         plan = self._pending_explicit_collection()
         if plan is None or plan.get("route_done") or not self._explicit_collection_route_eligible():
             return None
@@ -8708,7 +8726,7 @@ class Model:
                               source="foreign_route"), text
 
     def _explicit_collection_route_eligible(self) -> bool:
-        """An ordinary supervised native-chat request with Autonomous Solve off, still current and not stopping."""
+        """An ordinary supervised native-chat request without a channel goal, still current and not stopping."""
         try:
             from .request_contract import RequestLane, StopConditionKind
         except ImportError:  # pragma: no cover - flat import layout
@@ -10006,18 +10024,30 @@ class Model:
             self._install_turn_authority(updated)
 
     def _autonomous_execution_enabled_for_turn(self) -> bool:
+        """Whether this request pursues an objective: auto, or supervised with a channel goal.
+
+        Read from the installed request contract's stop condition, which the channel goal sets; mode answers only
+        whether each action needs approval.
+        """
+        try:
+            from .request_contract import contract_pursues_objective
+        except ImportError:  # pragma: no cover - flat import layout
+            from request_contract import contract_pursues_objective
         authority = getattr(self, "_turn_authority", None)
         if not isinstance(authority, TurnAuthority):
-            return bool(getattr(self, "_autonomous_solve", False))
-        if getattr(self, "_request_contract", None) is not None:
-            return bool(
-                authority.is_autonomous_objective
-                or (
-                    authority.is_supervised_action
-                    and getattr(self, "_autonomous_solve", False)
-                )
-            )
-        return bool(authority.is_autonomous_objective and getattr(self, "_autonomous_solve", False))
+            return self._configured_objective_lane()
+        contract = getattr(self, "_request_contract", None)
+        if contract is None:
+            return bool(authority.is_autonomous_objective and self._configured_objective_lane())
+        return bool(
+            authority.is_autonomous_objective
+            or (authority.is_supervised_action and contract_pursues_objective(contract))
+        )
+
+    def _configured_objective_lane(self) -> bool:
+        """Before a request contract is installed: auto, or supervised with this model's goal."""
+        mode = str(getattr(self, "mode", "") or "")
+        return mode == "auto" or (mode == "supervised" and getattr(self, "_request_goal", None) is not None)
 
     def _turn_authority_allows_operator_continuation(self) -> bool:
         return self._autonomous_execution_enabled_for_turn()
@@ -10041,6 +10071,7 @@ class Model:
     def _graph_turn_signature(self) -> tuple[
         str,
         Any,
+        bool,
         tuple[str, ...],
         tuple[tuple[str, bool, tuple[tuple[str, int], ...]], ...],
     ]:
@@ -10051,6 +10082,8 @@ class Model:
         return (
             str(getattr(self, "mode", "auto") or "auto"),
             authority.graph_signature,
+            # A channel goal can change between requests of one session, and graph construction reads it.
+            self._autonomous_execution_enabled_for_turn(),
             disabled_tools,
             self._mcp_registry_signature(),
         )
@@ -11914,7 +11947,7 @@ class Model:
                         logger.debug(f"📨 [Stream] Suppressing Supervisor routing/respond_to_user message from user output")
 
     def _ordinary_supervised_request(self) -> str:
-        """The current request ID when it is ordinary supervised (not Autonomous Solve), else ""."""
+        """The current request ID when it is ordinary supervised (no channel goal), else ""."""
         contract = getattr(self, "_request_contract", None)
         kind = getattr(getattr(getattr(contract, "stop_condition", None), "kind", None), "value", "")
         if getattr(getattr(contract, "lane", None), "value", "") != "supervised_workflow" or kind != "actions_complete":
@@ -13662,7 +13695,7 @@ class Model:
             return None
 
     def _ledger_view_lane(self) -> str:
-        """Which guidance the model view carries: conversation, supervised (incl. Autonomous Solve) or autonomous."""
+        """Which guidance the model view carries: conversation, supervised (with or without a channel goal) or autonomous."""
         try:
             from .request_contract import RequestContract, RequestLane
             contract = getattr(self, "_request_contract", None)
@@ -13756,7 +13789,7 @@ class Model:
 
     def _catalog_binding_active(self) -> bool:
         """Whether catalog steps bind current candidates: ordinary supervised requests only. Conversation has no
-        guarded execution; supervised Autonomous Solve and auto keep their controller."""
+        guarded execution; supervised with a channel goal and auto keep their controller."""
         lane = str(getattr(getattr(getattr(self, "_request_contract", None), "lane", None), "value", "") or "")
         return (getattr(self, "mode", "") == "supervised" and lane == "supervised_workflow"
                 and not self._autonomous_execution_enabled_for_turn())
@@ -14644,6 +14677,8 @@ class Model:
                 logger.warning(f"HITL: failed to stream controller deny result ({e})")
             logger.info(f"HITL controller resume: {decision.kind} for {tool}")
             self._controller_hitl_replanning = True
+            # A goal's text is bound again (a restored process has none); other runs keep their seed as before.
+            self._install_request_objective(objective, seed=False)
             try:
                 return await self._run_autonomous_controller(objective)
             finally:
@@ -14651,7 +14686,7 @@ class Model:
 
         self._controller_continuation = pending
         self._controller_hitl_objective = objective
-        self._seed_autonomous_objective(objective)
+        self._install_request_objective(objective)
         logger.info(f"HITL controller resume: accept for {tool}")
         return await self._run_autonomous_controller(objective)
 
@@ -15388,6 +15423,11 @@ class Model:
 
         if self._controller_hitl_enabled():
             self._controller_hitl_objective = str(prompt or "")
+            if (
+                not isinstance(getattr(self, "_controller_continuation", None), dict)
+                and not getattr(self, "_controller_hitl_replanning", False)
+            ):
+                await self._stream_controller_objective_start(str(prompt or ""))
         self._controller_verbose_stream_tail = None
         # After Accept the controller continues at the accepted move (its continuation). The continuation only
         # locates that move; the installed claim alone permits running it, once.
@@ -18533,6 +18573,66 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         logger.info(f"HITL interrupt surfaced to operator ({len(lines)} action(s)); awaiting approve/deny")
         return True
 
+    def _request_objective_text(self, prompt: Any, contract: Any) -> str:
+        """The request's objective: a supervised channel goal's text when the contract names it, else the prompt.
+
+        The contract pins the goal entry it was built with; a goal object that does not match it fails closed
+        rather than pursue a different objective than the one the request was admitted under.
+        """
+        try:
+            from .request_contract import contract_pursues_goal_text
+        except ImportError:  # pragma: no cover - flat import layout
+            from request_contract import contract_pursues_goal_text
+        if not contract_pursues_goal_text(contract):
+            return _coerce_prompt_text(prompt)
+        goal = getattr(self, "_request_goal", None)
+        if goal is None or getattr(goal, "stop_value", "") != contract.stop_condition.value:
+            raise RuntimeError("This request's channel goal is unavailable; nothing was run. Send the request again.")
+        return str(goal.text)
+
+    def _install_request_objective(self, objective: str, *, seed: bool = True) -> None:
+        """Bind the request's objective on the Mythic client before any engagement state is read.
+
+        A supervised channel goal's text outranks the operation's stored `/state objective` (only the env pin wins)
+        and is never written to the ledger. Every other request seeds its prompt exactly as before, so auto and an
+        each-prompt goal keep today's precedence.
+        """
+        try:
+            from .request_contract import contract_pursues_goal_text
+        except ImportError:  # pragma: no cover - flat import layout
+            from request_contract import contract_pursues_goal_text
+        pursues_goal_text = contract_pursues_goal_text(getattr(self, "_request_contract", None))
+        client = getattr(self, "mythic_client", None)
+        if client is not None:
+            try:
+                client._request_goal_objective = str(objective or "") if pursues_goal_text else ""
+            except Exception:
+                pass
+        if not pursues_goal_text and seed:
+            self._seed_autonomous_objective(objective)
+
+    async def _stream_controller_objective_start(self, objective: str) -> None:
+        """Name the objective a supervised controller run pursues, once, when it starts."""
+        try:
+            from .request_contract import EACH_PROMPT_STOP_PREFIX, contract_pursues_goal_text
+        except ImportError:  # pragma: no cover - flat import layout
+            from request_contract import EACH_PROMPT_STOP_PREFIX, contract_pursues_goal_text
+        contract = getattr(self, "_request_contract", None)
+        stop_value = str(getattr(getattr(contract, "stop_condition", None), "value", "") or "")
+        if contract_pursues_goal_text(contract):
+            source = "this channel's goal (`/goal`)"
+        elif stop_value.startswith(EACH_PROMPT_STOP_PREFIX):
+            source = "this request; each prompt is this channel's goal (`/goal`)"
+        else:
+            source = "this request"
+        text = " ".join(str(objective or "").split())
+        try:
+            await self._stream_message_to_mythic(
+                f"**Objective**\n{text}\n\nFrom {source}. Each action still needs your approval.\n"
+            )
+        except Exception as e:
+            logger.warning(f"controller objective notice not delivered ({e})")
+
     def _seed_autonomous_objective(self, prompt: str) -> None:
         """For a controller-owned solve the prompt IS the mission: seed it on the client so
         MythicTools._engagement_objective() adopts it when no operator/env/ledger objective exists. Clearing
@@ -18606,7 +18706,9 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         authority = authority_from_request_contract(request_contract)
         self._install_turn_authority(authority)
         self._refresh_graph_for_turn()
-        effective_objective = _coerce_prompt_text(prompt)
+        # A supervised request with a channel goal pursues the goal's text; the prompt is still the operator's
+        # message in the history, but it does not replace the objective. Every other request pursues its prompt.
+        effective_objective = self._request_objective_text(prompt, request_contract)
 
         # The delegation no-progress instruments are IN-REQUEST detectors (fresh window per
         # operator request). Cross-request repetition is handled by the failure-signature
@@ -18628,7 +18730,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         # completion-recognition has a parseable target instead of the opaque sage-engagement:<task> fallback
         # (which is never completable) — the root cause of post-objective over-reach. Generic to any caller;
         # never overwrites an operator/env objective. No I/O here (deferred to the resolved-key write).
-        self._seed_autonomous_objective(effective_objective)
+        self._install_request_objective(effective_objective)
         logger.debug(f"Invoking LLM with provider: '{self.provider}', model: '{self.model}', prompt: '{prompt}'")
 
         # Ensure per-agent channels exist

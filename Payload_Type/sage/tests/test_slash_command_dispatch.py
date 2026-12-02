@@ -53,6 +53,7 @@ _DECLARED_DISPATCH_SCENARIOS = [
     ("list", "_handle_list"),
     ("tools", "render_tool_inventory"),
     ("mode", "_handle_mode"),
+    ("goal", "handle_goal_command"),
     ("model", None),
     ("stop", "_handle_stop"),
     ("mcp", "_handle_mcp"),
@@ -72,7 +73,7 @@ def test_dispatch_scenarios_cover_every_declared_slash():
 def test_every_declared_slash_routes_once_without_model(
     monkeypatch, fresh_channel, name, handler,
 ):
-    if handler in {"_handle_mode", "render_tool_inventory"}:
+    if handler in {"_handle_mode", "render_tool_inventory", "handle_goal_command"}:
         monkeypatch.setattr(slash, handler, lambda *_args: f"routed:{name}")
     elif handler is not None:
         async def routed(*_args):

@@ -22,6 +22,7 @@ from sage_chat.hitl import (
 )
 from sage_chat.service import _build_request_contract
 from tests.test_supervised_objective_native import driver
+from tests.goal_lanes import EACH_PROMPT_GOAL  # noqa: E402
 
 
 ACTION = {
@@ -37,7 +38,7 @@ def _request(request_id):
 def _assembled(request_id=1, *, autonomous_solve=False):
     model = Model.__new__(Model)
     model.mode = "supervised"
-    model._autonomous_solve = autonomous_solve
+    model._request_goal = EACH_PROMPT_GOAL if (autonomous_solve) else None
     model._pending_approval_context = None
     model._request_contract = None
     model._supervised_execution_snapshots = []
@@ -182,7 +183,7 @@ def test_native_accept_reaches_real_final_sink_in_ordinary_supervised(monkeypatc
             config={"configurable": {"api_key": "offline-only",
                                     "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
             task_id=0, agent_task_id="offline-authority", mode="supervised",
-            autonomous_solve=False, operation_id=4, channel_id=9, apitoken_id=0,
+            operation_id=4, channel_id=9, apitoken_id=0,
         )
         model.mythic_client = sink
         model._payload_names = []

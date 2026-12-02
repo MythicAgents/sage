@@ -35,6 +35,7 @@ from tests.esl_fixtures import ingest_proof, seed_ledger
 from tests.test_hitl_steer_current_intent import _NativeDriverChat, _NativeScriptedModel, _call, _cards, _input_response
 from tests.test_step_bounds import _callback, _live_callbacks, _outcomes
 from tests.test_supervised_catalog_step_binding import _listed
+from tests.goal_lanes import legacy_goal, seed_legacy_goal  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LEDGER = json.loads((FIXTURES / "foreign_forest_route_ledger.json").read_text())
@@ -114,9 +115,10 @@ async def _converse(mt, split, script, turns, *, mode="supervised", autonomous_s
     model = model_module.Model(
         provider="openai", model="gpt-4o-mini", system_prompt="offline foreign route",
         config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
-        task_id=0, agent_task_id="foreign-route", mode=mode, autonomous_solve=autonomous_solve, operation_id=1,
+        task_id=0, agent_task_id="foreign-route", mode=mode, goal=legacy_goal(mode, autonomous_solve), operation_id=1,
         channel_id=1, apitoken_id=0,
     )
+    seed_legacy_goal(mode, autonomous_solve, channel_id=1)  # the chat handler reads the channel's goal
     model.mythic_client = mt
     model._payload_names = []
     model.memory = InMemorySaver()

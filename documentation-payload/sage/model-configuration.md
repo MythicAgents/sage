@@ -15,7 +15,6 @@ The main model settings are:
 | `API_ENDPOINT` | Base URL. Required for `litellm` (the gateway URL) and `openai_compatible`; optional for `openai`, where blank means `https://api.openai.com/v1` |
 | `API_KEY` | Provider API key when required; for `litellm`, the gateway key |
 | `mode` | `conversation` (default), `supervised`, or `auto` |
-| `autonomous_solve` | Enable objective-led solving in `supervised` mode; each guarded action still needs approval. `auto` always enables it. Ignored in `conversation`, which stays read-only; Sage says so once in the chat |
 | `policy_mode` | `hybrid` (default), `symbolic`, or `llm` capability selection |
 | `max_steps` | Model-step ceiling per chat request; unset defaults to `200`, `0` means unlimited |
 | `SAGE_OPENAI_API` | **OpenAI API**: `chat_completions` or `responses` selects one; blank means Responses on OpenAI's own API and Chat Completions everywhere else (OpenAI, LiteLLM Gateway and Custom) |

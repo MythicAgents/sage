@@ -26,6 +26,8 @@ except Exception:  # pragma: no cover
     import logging
     logger = logging.getLogger(__name__)
 
+from .channel_goal import handle_goal_command
+
 # Declared to Mythic via model metadata. Names have no leading slash. The Watcher role receives
 # only its explanation/control surface; ordinary Sage keeps its existing operational commands.
 _FINDINGS_COMMAND = ChatSlashCommandDefinition(
@@ -58,7 +60,11 @@ SAGE_SLASH_COMMANDS = [
     ),
     ChatSlashCommandDefinition(
         Name="mode",
-        Description="Show or set the agent mode: /mode [conversation|supervised|auto].",
+        Description="Show or set whether actions need approval: /mode [conversation|supervised|auto].",
+    ),
+    ChatSlashCommandDefinition(
+        Name="goal",
+        Description="Show, set or clear this channel's goal, which decides when a request stops: /goal | /goal <text> | /goal clear.",
     ),
     ChatSlashCommandDefinition(
         Name="model",
@@ -225,24 +231,12 @@ def _handle_mode(model: Any, arg: str) -> str:
         return f"Unknown mode `{choice}`. Valid: `conversation`, `supervised`, `auto`."
     if model is None:
         return f"No active session yet — send a message first, then `/mode {choice}`."
-    base_autonomy = getattr(model, "_chat_request_base_autonomous_solve", None)
-    if base_autonomy is None:
-        prior_bound = getattr(model, "_chat_mode_override_base_autonomous_solve", None)
-        base_autonomy = (
-            bool(prior_bound)
-            if prior_bound is not None
-            else bool(getattr(model, "_autonomous_solve", False))
-        )
-        model._chat_request_base_autonomous_solve = bool(base_autonomy)
+    # Mode answers authority only; the channel goal (`/goal`) keeps deciding when a request stops.
     model.mode = choice
-    model._autonomous_solve = (
-        True if choice == "auto" else False if choice == "conversation" else bool(base_autonomy)
-    )
     model._chat_mode_override = choice
     model._chat_mode_override_base_signature = str(
         getattr(model, "_chat_request_config_signature", "") or ""
     )
-    model._chat_mode_override_base_autonomous_solve = bool(base_autonomy)
     return (
         f"Mode set to **{choice}** for this channel. Controller-owned objective turns use the new mode "
         "immediately; guarded-tool middleware is rebuilt on the next turn."
@@ -1166,6 +1160,8 @@ async def handle_slash(chat: Any, request: ChatRequest, model: Any, response_key
     arg = getattr(sc, "Argument", "") or ""
     if name == "mode":
         text = _handle_mode(model, arg)
+    elif name == "goal":
+        text = handle_goal_command(request, arg)
     elif name == "model":
         text = await chat.handle_model_command(request, model, arg)
     elif name == "report":
@@ -1202,7 +1198,7 @@ async def handle_slash(chat: Any, request: ChatRequest, model: Any, response_key
     else:
         text = (
             "Unknown Sage slash command. Available commands: `/findings`, `/watcher`, `/state`, "
-            "`/report [identity]`, `/list`, `/tools`, `/mode`, `/model`, `/stop`, `/mcp`, `/bloodhound`, "
+            "`/report [identity]`, `/list`, `/tools`, `/mode`, `/goal`, `/model`, `/stop`, `/mcp`, `/bloodhound`, "
             "`/sandbox`, and `/acp`."
         )
     await chat.send_complete(request, response_key, content=text, complete_request=True)

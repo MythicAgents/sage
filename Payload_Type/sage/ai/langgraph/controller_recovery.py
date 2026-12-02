@@ -47,7 +47,6 @@ def binding_for_model(model: Any, contract: Any) -> dict[str, Any]:
         "provider": str(model.provider),
         "model": str(model.model),
         "mode": str(model.mode),
-        "autonomous_solve": bool(model._autonomous_solve),
         "policy_mode": str(model.policy_mode),
         "engagement_id": engagement,
     }

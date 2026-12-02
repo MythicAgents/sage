@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.goal_lanes import EACH_PROMPT_GOAL  # noqa: E402
 
 
 def _load_model_module():
@@ -15,7 +16,8 @@ def _load_model_module():
 
 def _model_stub(mod, *, autonomous_solve: bool, max_steps: int):
     model = mod.Model.__new__(mod.Model)
-    model._autonomous_solve = autonomous_solve
+    model.mode = "supervised"  # with the migrated each-prompt goal, an objective run; without it, an ordinary one
+    model._request_goal = EACH_PROMPT_GOAL if (autonomous_solve) else None
     model._max_steps = max_steps
     return model
 

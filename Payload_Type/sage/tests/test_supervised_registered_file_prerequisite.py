@@ -19,6 +19,7 @@ from sage_chat.hitl import (
     approval_action_digest, approval_action_fingerprint,
     approval_proposal_digest, approval_selection_digest,
 )
+from tests.goal_lanes import legacy_goal  # noqa: E402
 
 
 @pytest.fixture
@@ -28,7 +29,7 @@ def case(monkeypatch, tmp_path):
     root = {"name": "execute_capability", "args": {"action": action, "inputs": inputs}}
     contract = build_request_contract(
         request_id="request-file", channel_id="channel-file", operation_id="operation-file",
-        mode="supervised", autonomous_solve=True,
+        mode="supervised", goal=legacy_goal("supervised", True),
         requested_actions=(action_spec_from_tool_call(root),),
     )
     digest = approval_action_digest([root])
@@ -141,7 +142,7 @@ def test_direct_staging_needs_no_approval_and_tasks_nothing(case):
 ])
 def test_staging_is_still_denied_where_no_effect_may_run(case, mode, intent, denial):
     contract = build_request_contract(request_id="request-deny", channel_id="channel-file",
-                                      operation_id="operation-file", mode=mode, autonomous_solve=False,
+                                      operation_id="operation-file", mode=mode, 
                                       intent=intent)
     case.client.set_request_contract(contract)
     case.client.set_turn_authority(authority_from_request_contract(contract))
@@ -212,7 +213,7 @@ def test_supported_capability_plan_registers_its_real_runner_file(monkeypatch, t
     root = {"name": "execute_capability", "args": {"action": action, "inputs": inputs}}
     contract = build_request_contract(
         request_id="request-plan", channel_id="channel-plan", operation_id="operation-plan",
-        mode="supervised", autonomous_solve=True,
+        mode="supervised", goal=legacy_goal("supervised", True),
         requested_actions=(action_spec_from_tool_call(root),),
     )
     digest = approval_action_digest([root])

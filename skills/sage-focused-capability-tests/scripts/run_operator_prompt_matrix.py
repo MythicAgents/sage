@@ -640,7 +640,7 @@ async def run_case(case_id, prompt, decision, profile, output_dir, limits, tls_c
             model = Model(provider=profile["provider"], model=profile["model"], system_prompt="",
                 config={"configurable": {"api_key": profile["API_KEY"], "base_url": profile["API_ENDPOINT"]}},
                 task_id=0, agent_task_id="operator-matrix", mode="supervised",
-                autonomous_solve=False, policy_mode="hybrid",
+                policy_mode="hybrid",
                 operation_id=1, channel_id=1, apitoken_id=0)
             model.mythic_client = sink
             model._payload_names = ["apollo"]

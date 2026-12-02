@@ -131,7 +131,7 @@ def _run(model: Model, prompt: str, *, mode: str = "supervised", autonomous_solv
         model._rebuild_graph()
         contract = build_request_contract(
             request_id="chat:1:request:1", channel_id="1", operation_id="operation-1",
-            mode=mode, autonomous_solve=autonomous_solve,
+            mode=mode, goal=legacy_goal(mode, autonomous_solve),
         )
         operator = HumanMessage(content=prompt, additional_kwargs={"_request_id": "chat:1:request:1",
                                                                    "_operator_input": True})
@@ -907,7 +907,7 @@ def test_controller_policy_input_carries_the_same_projection_without_a_tool_prom
     llm = _RecordingLLM()
     model.llm = llm
     contract = build_request_contract(request_id="chat:1:request:9", channel_id="1", operation_id="operation-1",
-                                      mode=mode, autonomous_solve=True)
+                                      mode=mode, goal=legacy_goal(mode, True))
     model.install_request_contract(contract)
     tools._autonomous_objective_seed = "Become domain admin in NORTH"
     original = {"selection_contract": "hybrid-full-frontier-v2", "candidates": []}
@@ -1125,6 +1125,7 @@ def test_submission_result_keeps_a_cited_material_source_typed(session, citation
 from langchain_core.messages import ToolMessage  # noqa: E402
 
 from ai.langgraph import effect_observations  # noqa: E402
+from tests.goal_lanes import legacy_goal  # noqa: E402
 from ai.langgraph.prompt_loader import load_prompt  # noqa: E402
 from tests.test_engagement_ledger_phase4 import TGS_HASH, _callback_row  # noqa: E402
 

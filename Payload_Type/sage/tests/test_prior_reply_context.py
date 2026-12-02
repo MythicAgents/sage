@@ -29,6 +29,7 @@ from sage_chat.session import drop_channel_session
 from tests.test_hitl_steer_current_intent import (
     _BRIEF, _NativeDriverChat, _NativeScriptedModel, _call, _cards, _input_response,
 )
+from tests.goal_lanes import legacy_goal  # noqa: E402
 
 TAG = "previous_reply"
 MENU = ("Two ways forward:\n\n**Option A** - re-run graph collection.\n\n**Option B** - MENU-B enumerate lab users "
@@ -366,7 +367,7 @@ def test_supervised_autonomous_solve_chat_is_controller_owned_and_its_graph_fall
     model = object.__new__(Model)
     model._autonomous_solve, model.command_name, model.mode = True, "chat", "supervised"
     model._request_contract = build_request_contract(request_id="r", channel_id="c", operation_id="o",
-                                                     mode="supervised", autonomous_solve=True)
+                                                     mode="supervised", goal=legacy_goal("supervised", True))
     model._turn_authority = authority_from_request_contract(model._request_contract)
     assert model._request_contract.lane is RequestLane.SUPERVISED_WORKFLOW
     assert model._should_use_controller(is_interactive=True) is True

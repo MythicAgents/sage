@@ -15,6 +15,7 @@ from langgraph.runtime import Runtime
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ai" / "langgraph"))
 import prompt_loader  # noqa: E402
+from tests.goal_lanes import EACH_PROMPT_GOAL  # noqa: E402
 
 
 _GENERATED_FREEFORM_REASONS = tuple(
@@ -260,7 +261,7 @@ def test_bounded_one_action_execute_capability_result_ends_graph(autonomous_solv
             }
 
     m = Model.__new__(Model)
-    m._autonomous_solve = autonomous_solve
+    m._request_goal = EACH_PROMPT_GOAL if (autonomous_solve) else None
     m._message_seq = 3
     m.state = {"_message_seq": 3}
     m.llm = None
@@ -331,7 +332,7 @@ def test_worker_handoff_prefers_terminal_execute_capability_report_over_narratio
             }
 
     m = Model.__new__(Model)
-    m._autonomous_solve = False
+    m._request_goal = None
     m._message_seq = 3
     m.state = {"_message_seq": 3}
     m.llm = None
@@ -398,7 +399,7 @@ def test_worker_handback_copy_attaches_typed_metadata_from_authoritative_tool_re
 
     model = mod.Model.__new__(mod.Model)
     model._turn_authority = turn_mod.compile_turn_authority("What callbacks are active?", objective_classifier=lambda _text: False)
-    model._autonomous_solve = False
+    model._request_goal = None
     model._message_seq = 1
     model.state = {"_message_seq": 1}
     model.llm = None
@@ -1029,7 +1030,7 @@ def test_completed_worker_summary_hands_back_to_supervisor_without_emitting_fina
             }
 
     m = Model.__new__(Model)
-    m._autonomous_solve = False
+    m._request_goal = None
     m._message_seq = 3
     m.state = {"_message_seq": 3}
     m.llm = None
@@ -1570,7 +1571,6 @@ def _bind_matching_request_contract(model, state):
         channel_id="7",
         operation_id="9",
         mode="supervised",
-        autonomous_solve=False,
     )
     model._request_contract = contract
     model._request_dynamic_proposals = False
@@ -1772,7 +1772,6 @@ def test_request_contract_install_and_operator_stop_own_subgoal_lifecycle():
         channel_id="7",
         operation_id="9",
         mode="auto",
-        autonomous_solve=True,
     )
 
     model.install_request_contract(contract)
@@ -2034,7 +2033,7 @@ def test_gate_l_actual_wrapper_persists_only_framework_tool_result_order(
     model._turn_authority = TurnAuthority(mode="observe")
     model._request_contract = None
     model.mythic_client = None
-    model._autonomous_solve = False
+    model._request_goal = None
     model._message_seq = 1
     model.state = {"_message_seq": 1}
     model.llm = None
@@ -2107,7 +2106,7 @@ def test_gate_l_wrapper_ignores_callback_only_occurrences_and_keeps_returned_onl
     model._turn_authority = TurnAuthority(mode="observe")
     model._request_contract = None
     model.mythic_client = None
-    model._autonomous_solve = False
+    model._request_goal = None
     model._message_seq = 1
     model.state = {"_message_seq": 1}
     model.llm = None
@@ -2176,7 +2175,7 @@ def test_gate_l_wrapper_does_not_splice_gate_k_repeated_callback_pair():
     model._turn_authority = TurnAuthority(mode="observe")
     model._request_contract = None
     model.mythic_client = None
-    model._autonomous_solve = False
+    model._request_goal = None
     model._message_seq = 1
     model.state = {"_message_seq": 1}
     model.llm = None
@@ -2248,7 +2247,7 @@ def test_gate_l_actual_agent_rejects_ambiguous_batch_before_handlers(calls):
     model._turn_authority = TurnAuthority(mode="observe")
     model._request_contract = None
     model.mythic_client = None
-    model._autonomous_solve = False
+    model._request_goal = None
     model._message_seq = 1
     model.state = {"_message_seq": 1}
     model.llm = None
@@ -2325,7 +2324,7 @@ def test_gate_m_actual_agent_rejects_raw_array_arguments_before_every_consumer()
     model._request_contract = None
     model.bind_supervised_request_proposal = lambda calls: bound.append(calls)
     model.mythic_client = None
-    model._autonomous_solve = False
+    model._request_goal = None
     model._message_seq = 1
     model.state = {"_message_seq": 1}
     model.llm = None
@@ -2442,7 +2441,7 @@ def test_gate_m_actual_agent_accepts_matching_raw_object_envelope_unchanged():
     model._request_contract = None
     model.bind_supervised_request_proposal = lambda calls: bound.append(calls)
     model.mythic_client = None
-    model._autonomous_solve = False
+    model._request_goal = None
     model._message_seq = 1
     model.state = {"_message_seq": 1}
     model.llm = None
@@ -4222,7 +4221,7 @@ def test_gate_l_actual_agent_shared_message_survives_orphan_input_cleanup():
     model._turn_authority = TurnAuthority(mode="observe")
     model._request_contract = None
     model.mythic_client = None
-    model._autonomous_solve = False
+    model._request_goal = None
     model._message_seq = 1
     model.state = {"_message_seq": 1}
     model.llm = None
@@ -4472,7 +4471,6 @@ def test_gate_l_same_request_stop_replacement_resets_canonical_subgoal():
         channel_id="7",
         operation_id="9",
         mode="supervised",
-        autonomous_solve=False,
     )
 
     model.install_request_contract(contract)
@@ -4541,7 +4539,8 @@ def test_seed_autonomous_objective_seeds_and_resets_latch_on_new_prompt():
             return "escalate to Domain Admin of north.sevenkingdoms.local"
 
     m = Model.__new__(Model)
-    m._autonomous_solve = True
+    m.mode = "supervised"  # a migrated objective channel: each prompt is the goal
+    m._request_goal = EACH_PROMPT_GOAL
     fc = FakeClient()
     m.mythic_client = fc
     m._seed_autonomous_objective("escalate to Domain Admin of north.sevenkingdoms.local")
@@ -4562,7 +4561,7 @@ def test_seed_autonomous_objective_noop_when_not_autonomous_or_no_client():
 
     # Not autonomous -> seed untouched.
     m = Model.__new__(Model)
-    m._autonomous_solve = False
+    m._request_goal = None
     fc = FakeClient()
     m.mythic_client = fc
     m._seed_autonomous_objective("anything")
@@ -4570,7 +4569,8 @@ def test_seed_autonomous_objective_noop_when_not_autonomous_or_no_client():
 
     # No client -> must not raise.
     m2 = Model.__new__(Model)
-    m2._autonomous_solve = True
+    m2.mode = "supervised"
+    m2._request_goal = EACH_PROMPT_GOAL
     m2.mythic_client = None
     m2._seed_autonomous_objective("x")
 
@@ -4587,7 +4587,8 @@ def test_seed_autonomous_objective_loud_guard_warns_on_opaque(caplog):
             return "sage-engagement:abc"   # still opaque -> completion-recognition unreachable
 
     m = Model.__new__(Model)
-    m._autonomous_solve = True
+    m.mode = "supervised"
+    m._request_goal = EACH_PROMPT_GOAL
     m.mythic_client = OpaqueClient()
     with caplog.at_level(logging.WARNING):
         m._seed_autonomous_objective("")   # blank prompt -> stays opaque -> must warn

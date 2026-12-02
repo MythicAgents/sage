@@ -21,6 +21,7 @@ from typing_extensions import NotRequired, TypedDict
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tests.test_bloodhound_ingest_contract import FakeIngestTool  # noqa: E402
+from tests.goal_lanes import EACH_PROMPT_GOAL, legacy_goal  # noqa: E402
 
 
 def _load_turn_authority():
@@ -79,7 +80,7 @@ def test_completion_preflight_uses_only_typed_stop_contract(prompt):
             channel_id="channel",
             operation_id="operation",
             mode=mode,
-            autonomous_solve=autonomous,
+            goal=legacy_goal(mode, autonomous),
         )
         assert instance._objective_completion_preflight_allowed(prompt) is expected
 
@@ -3690,7 +3691,7 @@ def test_model_typed_fallback_never_reads_stored_objective_binding():
     model_mod = importlib.import_module("ai.langgraph.model")
     model = object.__new__(model_mod.Model)
     model.mode = "supervised"
-    model._autonomous_solve = False
+    model._request_goal = None
     model._thread_id_override = "typed-fallback"
     model.operation_id = "operation"
     model.mythic_client = SimpleNamespace(
@@ -3710,7 +3711,7 @@ def test_model_typed_fallback_sequence_is_independent_of_client_read_failures():
     model_mod = importlib.import_module("ai.langgraph.model")
     model = object.__new__(model_mod.Model)
     model.mode = "conversation"
-    model._autonomous_solve = False
+    model._request_goal = None
     model._thread_id_override = "typed-sequence"
     model.operation_id = "operation"
 
@@ -3735,13 +3736,12 @@ def test_reused_auto_channel_stays_autonomous_for_identical_typed_contract(monke
     model = object.__new__(model_mod.Model)
     model.mode = "auto"
     model.command_name = "chat"
-    model._autonomous_solve = False
+    model._request_goal = None
     model._request_contract = request_mod.build_request_contract(
         request_id="reused-auto",
         channel_id="channel",
         operation_id="operation",
         mode="auto",
-        autonomous_solve=False,
     )
     model._turn_authority = authority_mod.authority_from_request_contract(
         model._request_contract
@@ -3780,7 +3780,7 @@ def test_invoke_supervised_fallback_ignores_stored_objective_and_uses_exact_prom
     model = object.__new__(model_mod.Model)
     model.mode = "supervised"
     model.command_name = "chat"
-    model._autonomous_solve = False
+    model._request_goal = None
     model._controller_hitl_pending = None
     model._native_chat_explicit_hitl = True
     model._thread_id_override = "channel-stored-objective"
@@ -3854,7 +3854,7 @@ def test_invoke_supervised_fallback_does_not_compile_collection_scope_from_prose
     model = object.__new__(model_mod.Model)
     model.mode = "supervised"
     model.command_name = "chat"
-    model._autonomous_solve = False
+    model._request_goal = None
     model._controller_hitl_pending = None
     model._native_chat_explicit_hitl = True
     model._thread_id_override = "channel-stored-objective-unresolved"
@@ -3916,7 +3916,7 @@ def test_invoke_auto_fallback_routes_by_typed_mode_and_ignores_stored_objective(
     model = object.__new__(model_mod.Model)
     model.mode = "auto"
     model.command_name = "chat"
-    model._autonomous_solve = True
+    model._request_goal = EACH_PROMPT_GOAL
     model._controller_hitl_pending = None
     model._thread_id_override = "channel-stored-objective-auto"
     model._running_tasks = set()
@@ -3985,7 +3985,7 @@ def test_invoke_supervised_controller_uses_typed_lane_when_autonomous_flag_is_se
     model = object.__new__(model_mod.Model)
     model.mode = "supervised"
     model.command_name = "chat"
-    model._autonomous_solve = True
+    model._request_goal = EACH_PROMPT_GOAL
     model._controller_hitl_pending = None
     model._native_chat_explicit_hitl = True
     model._thread_id_override = "channel-stored-objective-supervised-auto"
@@ -4581,7 +4581,7 @@ def test_authority_filter_removes_denied_tool_before_hitl_and_is_ordered_first()
 
     model.mode = "supervised"
     model.command_name = "chat"
-    model._autonomous_solve = False
+    model._request_goal = None
     model.verbose = False
     model.llm = None
     model._get_base_chat_model = lambda: None
@@ -4618,7 +4618,7 @@ def test_supervised_action_admits_guarded_proposal_but_keeps_hitl_middleware_pre
 
     model.mode = "supervised"
     model.command_name = "chat"
-    model._autonomous_solve = False
+    model._request_goal = None
     model.verbose = False
     model.llm = None
     model._get_base_chat_model = lambda: None
@@ -5006,7 +5006,7 @@ def test_native_invoke_uses_installed_contract_and_never_compiles_prompt_authori
     model = model_mod.Model.__new__(model_mod.Model)
     model.mode = "supervised"
     model.command_name = "chat"
-    model._autonomous_solve = False
+    model._request_goal = None
     model._controller_hitl_pending = None
     model._native_chat_explicit_hitl = True
     model._thread_id_override = "typed-native-contract"
@@ -5018,7 +5018,6 @@ def test_native_invoke_uses_installed_contract_and_never_compiles_prompt_authori
         channel_id="typed-native-contract",
         operation_id="operation-1",
         mode="supervised",
-        autonomous_solve=False,
     )
     model.state = {"messages": [], "_message_seq": 1}
     model.mythic_client = None

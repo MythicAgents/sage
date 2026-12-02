@@ -57,7 +57,6 @@ def _contract(request_id: str):
         channel_id="channel-isolation",
         operation_id="operation-isolation",
         mode="supervised",
-        autonomous_solve=False,
     )
 
 

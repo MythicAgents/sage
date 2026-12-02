@@ -68,7 +68,7 @@ def session(monkeypatch):
         tools.client = object()
         contract = build_request_contract(
             request_id=f"chat:6:request:{request}", channel_id="channel-6", operation_id="operation-1",
-            mode="auto", autonomous_solve=True,
+            mode="auto", 
         )
         tools.set_request_contract(contract)
         tools._turn_authority = authority_from_request_contract(contract)

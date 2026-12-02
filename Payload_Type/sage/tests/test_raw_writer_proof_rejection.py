@@ -49,7 +49,7 @@ def session(monkeypatch):
         tools.client = object()
         tools.set_request_contract(build_request_contract(
             request_id=f"chat:3:request:{request}", channel_id="channel-3", operation_id="operation-1",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         ))
         tools._engagement_objective = lambda: ""  # type: ignore[method-assign]
         tools._require_ledger_binding()
@@ -327,7 +327,7 @@ def test_an_issued_dcsync_task_records_its_own_lineage_through_the_raw_writer(se
     tools = session()
     contract = build_request_contract(
         request_id="chat:3:request:9", channel_id="channel-3", operation_id="operation-1",
-        mode="auto", autonomous_solve=True,
+        mode="auto", 
     )
     tools.set_request_contract(contract)
     tools._turn_authority = authority_from_request_contract(contract)

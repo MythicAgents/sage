@@ -1132,8 +1132,7 @@ def test_a_card_whose_mode_changed_after_it_was_raised_is_refused_after_restart(
     async def scenario():
         _first, card = await _raise_card()
         record = await load_channel_session_record(OPERATION, CHANNEL)
-        record.update(mode_override="conversation", mode_override_base_signature=record["config_signature"],
-                      mode_override_base_autonomous_solve=bool(record["base_autonomous_solve"]))
+        record.update(mode_override="conversation", mode_override_base_signature=record["config_signature"])
         await chat_session.save_channel_session_record(record)
         process = await _deliver_after_restart(card, request_id=1, config_mode="supervised", delivery=delivery,
                                                script=_after_card_script())
@@ -1324,8 +1323,7 @@ def test_recorded_mode_card_regenerates_its_checkpoint_and_resumes_once(row, ove
         structure = _paused_checkpoint_structure(record["thread_id"])
         await _restart(first)
         if override == "missing":
-            record.update(mode_override="", mode_override_base_signature="",
-                          mode_override_base_autonomous_solve=None)
+            record.update(mode_override="", mode_override_base_signature="")
             await chat_session.save_channel_session_record(record)
         process = await _deliver_after_restart(card, request_id=MODE_CARD_REQUEST,
                                                config_mode=recorded_mode["configured_mode"],
@@ -1339,8 +1337,11 @@ def test_recorded_mode_card_regenerates_its_checkpoint_and_resumes_once(row, ove
     assert recorded_mode["configured_mode"] == "conversation"
     if override == "recorded":
         assert record["mode_override"] == recorded_mode["mode_override"] == "supervised"
-        assert record["mode_override_base_autonomous_solve"] == recorded_mode["mode_override_base_autonomous_solve"]
-        assert record["base_autonomous_solve"] == recorded_mode["base_autonomous_solve"]
+        # Autonomous Solve retired (channel-goal plan): a record no longer writes its base flags. The recorded row
+        # keeps them, both off, which a channel without a goal now expresses.
+        assert "mode_override_base_autonomous_solve" not in record and "base_autonomous_solve" not in record
+        assert recorded_mode["mode_override_base_autonomous_solve"] is False
+        assert recorded_mode["base_autonomous_solve"] is False
         assert (record["mode_override_base_signature"] == record["config_signature"]) is \
             recorded_mode["override_base_signature_matches_config"]
     root, worker = row["root_checkpoint"], row["worker_checkpoint"]

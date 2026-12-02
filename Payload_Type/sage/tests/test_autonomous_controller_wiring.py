@@ -34,6 +34,7 @@ from ai.langgraph import engagement_state as es  # noqa: E402
 from ai.langgraph import mythic_tools as mt  # noqa: E402
 from ai.langgraph import request_attempts  # noqa: E402
 from tests.test_bloodhound_ingest_contract import FakeIngestTool, install_bloodhound  # noqa: E402
+from tests.goal_lanes import EACH_PROMPT_GOAL, legacy_goal  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -110,7 +111,7 @@ def _install_supervised_contract(
 
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = True
+    m._request_goal = EACH_PROMPT_GOAL
     m._controller_hitl_pending = None
     m._controller_continuation = None
     m._controller_claim_used = ""
@@ -130,7 +131,7 @@ def _install_supervised_contract(
         channel_id="channel-1",
         operation_id="operation-1",
         mode="supervised",
-        autonomous_solve=True,
+        goal=legacy_goal("supervised", True),
         callback_ids=callback_ids,
     )
     if actions_complete:
@@ -213,7 +214,7 @@ def _ensure_supervised_contract(m, pending):
     callback = str((args.get("inputs") or {}).get("callback_id") or args.get("callback_id") or "3")
     m.install_request_contract(build_request_contract(
         request_id="request-supervised", channel_id="channel-1", operation_id="operation-1",
-        mode="supervised", autonomous_solve=True, callback_ids=(callback,),
+        mode="supervised", goal=legacy_goal("supervised", True), callback_ids=(callback,),
     ))
 
 
@@ -439,7 +440,7 @@ def test_controller_resume_executes_exact_approved_action_without_second_model_d
     )
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = True
+    m._request_goal = EACH_PROMPT_GOAL
     m.policy_mode = policy_mode
     m.provider = "test"
     m.model = "selector"
@@ -675,7 +676,7 @@ def test_supervised_denied_pending_selection_keeps_backend_provenance_telemetry(
     m = _bare_model(json.dumps({"ok": True}), _state_with_remote_exec(), calls)
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = True
+    m._request_goal = EACH_PROMPT_GOAL
     m.policy_mode = "llm"
     m.provider = "configured-provider"
     m.model = "configured-model"
@@ -962,7 +963,7 @@ def test_supervised_controller_deny_is_sage_owned_not_controller_prefixed():
     m = _bare_model(json.dumps({"ok": True}), _state_with_remote_exec(), calls)
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = True
+    m._request_goal = EACH_PROMPT_GOAL
     m._controller_hitl_pending = {
         "kind": "capability",
         "tool": "execute_capability",
@@ -1001,7 +1002,7 @@ def test_supervised_controller_denial_replans_collection_with_fresh_card():
     m = _bare_model(json.dumps({"ok": True}), state, calls)
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = True
+    m._request_goal = EACH_PROMPT_GOAL
     m.policy_mode = "symbolic"
     m._controller_hitl_pending = None
     m._controller_continuation = None
@@ -1025,7 +1026,7 @@ def test_supervised_controller_capability_denial_offers_alternative_card(monkeyp
     m = _bare_model(json.dumps({"ok": True}), state, calls)
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = True
+    m._request_goal = EACH_PROMPT_GOAL
     m.policy_mode = "hybrid"
     m.provider = "test"
     m.model = "selector"
@@ -1282,7 +1283,7 @@ def test_controller_redirect_hands_back_when_symbolic_selection_skips_guidance()
     m = _bare_model(json.dumps({"ok": True}), state, [])
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = True
+    m._request_goal = EACH_PROMPT_GOAL
     m.policy_mode = "symbolic"
     m._controller_hitl_pending = None
     m._controller_continuation = None
@@ -1309,7 +1310,7 @@ def test_controller_respond_stop_does_not_replan_or_execute():
     m.mode = "supervised"
     m.command_name = "chat"
     m.task_id = "offline-test"
-    m._autonomous_solve = True
+    m._request_goal = EACH_PROMPT_GOAL
     m._controller_hitl_pending = {
         "kind": "capability", "tool": "execute_capability",
         "display_name": "example", "args": {
@@ -1334,7 +1335,7 @@ def test_supervised_chat_controller_pauses_before_execute_capability():
     m = _bare_model(json.dumps({"ok": True}), _state_with_remote_exec(), calls)
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = True
+    m._request_goal = EACH_PROMPT_GOAL
     m.verbose = False
     m.llm = _SelectFirstCandidateLLM()
     streamed = []
@@ -1374,7 +1375,7 @@ def test_controller_exact_approval_reaches_real_final_sink_with_card_bytes_uncha
     m = _bare_model(json.dumps({"ok": False}), state, [])
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = True
+    m._request_goal = EACH_PROMPT_GOAL
     m.policy_mode = "hybrid"
     m.provider = "test"
     m.model = "selector"
@@ -1401,9 +1402,10 @@ def test_controller_exact_approval_reaches_real_final_sink_with_card_bytes_uncha
         channel_id="channel-1",
         operation_id="operation-1",
         mode="supervised",
-        autonomous_solve=True,
+        # The contract alone sets the stop (channel-goal plan): an objective run is an OBJECTIVE_PROVED contract.
+        goal=legacy_goal("supervised", True),
         callback_ids=("3",),
-    ).amend(stop_condition=StopCondition(StopConditionKind.ACTIONS_COMPLETE)))
+    ))
     cards = []
     policy_requests = []
 
@@ -1517,7 +1519,6 @@ def test_model_approval_claim_deep_owns_caller_and_client_action_trees():
         channel_id="channel-immutable-claim",
         operation_id="operation-immutable-claim",
         mode="supervised",
-        autonomous_solve=False,
         requested_actions=(action_spec_from_tool_call(action),),
     )
     claim = _exact_card_claim(contract, [action])
@@ -1750,7 +1751,7 @@ def test_controller_gate_uses_typed_lane_not_prompt_content():
     os.environ.pop("SAGE_CONTROLLER_HITL", None)
     try:
         m = object.__new__(model.Model)
-        m._autonomous_solve = True
+        m._request_goal = EACH_PROMPT_GOAL
         m.command_name = "chat"
         m.mode = "supervised"
         m._request_contract = build_request_contract(
@@ -1758,7 +1759,7 @@ def test_controller_gate_uses_typed_lane_not_prompt_content():
             channel_id="channel",
             operation_id="operation",
             mode="supervised",
-            autonomous_solve=True,
+            goal=legacy_goal("supervised", True),
         )
         m._turn_authority = authority_from_request_contract(m._request_contract)
         assert m._should_use_controller(is_interactive=False) is True
@@ -1767,13 +1768,12 @@ def test_controller_gate_uses_typed_lane_not_prompt_content():
 
         m.mode = "auto"
         m.command_name = "chat"
-        m._autonomous_solve = False
+        m._request_goal = None
         m._request_contract = build_request_contract(
             request_id="auto",
             channel_id="channel",
             operation_id="operation",
             mode="auto",
-            autonomous_solve=False,
         )
         m._turn_authority = authority_from_request_contract(m._request_contract)
         assert m._should_use_controller(is_interactive=True, prompt="compromise the corp domain") is True
@@ -1787,7 +1787,6 @@ def test_controller_gate_uses_typed_lane_not_prompt_content():
             channel_id="channel",
             operation_id="operation",
             mode="conversation",
-            autonomous_solve=False,
         )
         m._turn_authority = authority_from_request_contract(m._request_contract)
         assert m._should_use_controller(is_interactive=False, prompt="compromise the corp domain") is False
@@ -1797,13 +1796,13 @@ def test_controller_gate_uses_typed_lane_not_prompt_content():
         os.environ["SAGE_CONTROLLER_HITL"] = "0"
         m.mode = "supervised"
         m.command_name = "chat"
-        m._autonomous_solve = True
+        m._request_goal = EACH_PROMPT_GOAL
         m._request_contract = build_request_contract(
             request_id="supervised-retired-flags",
             channel_id="channel",
             operation_id="operation",
             mode="supervised",
-            autonomous_solve=True,
+            goal=legacy_goal("supervised", True),
         )
         m._turn_authority = authority_from_request_contract(m._request_contract)
         assert m._should_use_controller(is_interactive=False) is True
@@ -1826,13 +1825,12 @@ def test_native_controller_activation_uses_typed_lane_not_prompt_shape(monkeypat
     m = object.__new__(model.Model)
     m.command_name = "chat"
     m.mode = "auto"
-    m._autonomous_solve = False
+    m._request_goal = None
     m._request_contract = build_request_contract(
         request_id="native-auto",
         channel_id="channel-1",
         operation_id="operation-1",
         mode="auto",
-        autonomous_solve=False,
     )
     m._turn_authority = authority_from_request_contract(m._request_contract)
 
@@ -1848,7 +1846,6 @@ def test_native_controller_activation_uses_typed_lane_not_prompt_shape(monkeypat
         channel_id="channel-1",
         operation_id="operation-1",
         mode="supervised",
-        autonomous_solve=False,
     )
     m._turn_authority = authority_from_request_contract(m._request_contract)
 
@@ -1902,13 +1899,12 @@ def test_supervised_prose_cannot_activate_controller_without_typed_transition(mo
     m = object.__new__(model.Model)
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = False
+    m._request_goal = None
     m._request_contract = build_request_contract(
         request_id="supervised-prose-inert",
         channel_id="channel",
         operation_id="operation",
         mode="supervised",
-        autonomous_solve=False,
     )
     m._turn_authority = authority_from_request_contract(m._request_contract)
 
@@ -1944,14 +1940,13 @@ def test_slash_auto_override_reused_supervised_base_routes_objective_to_controll
 
         existing = object.__new__(model.Model)
         existing.mode = kwargs["mode"]
-        existing._autonomous_solve = kwargs["autonomous_solve"]
+        existing._request_goal = None  # no channel goal: the override alone makes this an objective run
         existing.policy_mode = kwargs["policy_mode"]
         existing._max_steps = kwargs["max_steps"]
         existing._bloodhound_exact_admission_at_initialize = True
         existing.apitoken_id = request.APITokenID
         existing.operation_id = request.OperationID
         existing._chat_request_config_signature = signature
-        existing._chat_request_base_autonomous_solve = kwargs["autonomous_solve"]
         existing.command_name = "chat"
         assert "Mode set" in _handle_mode(existing, "auto")
 
@@ -1978,7 +1973,7 @@ def test_slash_auto_override_reused_supervised_base_routes_objective_to_controll
             channel_id=str(request.ChannelID),
             operation_id=str(request.OperationID or "operation"),
             mode=reused.mode,
-            autonomous_solve=reused._autonomous_solve,
+            goal=reused._request_goal,
         )
         reused._turn_authority = authority_from_request_contract(
             reused._request_contract
@@ -1986,7 +1981,6 @@ def test_slash_auto_override_reused_supervised_base_routes_objective_to_controll
 
         assert preexisted is True
         assert reused.mode == "auto"
-        assert reused._autonomous_solve is True
         assert reused._should_use_controller(is_interactive=False, prompt=request.Prompt) is True
     finally:
         if saved_controller is None:
@@ -2087,7 +2081,7 @@ def test_demo_callback_prompt_terminates_before_supervisor_graph(monkeypatch):
     m = object.__new__(model.Model)
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = False
+    m._request_goal = None
     m._controller_hitl_pending = None
     m._thread_id_override = "channel-19"
     m._running_tasks = set()
@@ -2127,7 +2121,7 @@ def test_invoke_keeps_reused_supervised_prose_on_typed_supervised_graph(monkeypa
     m = object.__new__(model.Model)
     m.mode = "supervised"
     m.command_name = "chat"
-    m._autonomous_solve = False
+    m._request_goal = None
     m._controller_hitl_pending = None
     m._thread_id_override = "channel-7"
     m._running_tasks = set()
@@ -2878,7 +2872,7 @@ def test_supervised_collection_terminal_projection_is_exactly_once():
             channel_id="channel-1",
             operation_id="operation-1",
             mode="supervised",
-            autonomous_solve=True,
+            goal=legacy_goal("supervised", True),
         )
     )
     m.begin_visibility_turn(
@@ -3868,7 +3862,7 @@ def test_autonomous_agent_topology_excludes_generic_mcp_and_sandbox_handoffs(mon
         captured.clear()
         m = object.__new__(model.Model)
         m.mode = "auto" if autonomous else "conversation"
-        m._autonomous_solve = autonomous
+        m._request_goal = EACH_PROMPT_GOAL if (autonomous) else None
         m.mythic_client = FakeMythic()
         m.state = {
             "mcp_manager_messages": [],

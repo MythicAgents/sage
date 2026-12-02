@@ -41,11 +41,19 @@ from mythic_container.logging import logger
 from _version import agent_version
 from ai import phoenix_auth
 
+from .channel_goal import (
+    CONVERSATION_IGNORES_GOAL_NOTICE,
+    MIGRATION_NOTICE,
+    current_request_goal,
+    migrate_legacy_autonomous_solve,
+    record_auto_goal,
+    request_goal_for_contract,
+)
 from .config import (
     OPENAI_ROUTE_FIELDS,
-    autonomous_solve_ignored,
     build_bloodhound_env,
     build_model_kwargs,
+    legacy_autonomous_solve_requested,
     resolve_llm_profile,
 )
 from .findings_watcher import FindingsWatcherManager, render_watcher_status
@@ -422,38 +430,48 @@ def _runtime_routing_matches(
         getattr(model, "_chat_mode_override_base_signature", "") or ""
     )
     expected_mode = str(kwargs.get("mode", ""))
-    expected_autonomy = bool(kwargs.get("autonomous_solve"))
-    base_autonomy = bool(
-        getattr(model, "_chat_request_base_autonomous_solve", expected_autonomy)
-    )
-    override_base_autonomy = getattr(
-        model,
-        "_chat_mode_override_base_autonomous_solve",
-        None,
-    )
     if (
         override_mode in {"conversation", "supervised", "auto"}
         and stored_signature
         and stored_signature == resolved_signature == override_signature
-        and override_base_autonomy is not None
-        and bool(override_base_autonomy) == expected_autonomy
-        and base_autonomy == expected_autonomy
     ):
         expected_mode = override_mode
-        expected_autonomy = (
-            True
-            if override_mode == "auto"
-            else False
-            if override_mode == "conversation"
-            else bool(override_base_autonomy)
-        )
     return bool(
         str(getattr(model, "mode", "")) == expected_mode
-        and bool(getattr(model, "_autonomous_solve", False))
-        == expected_autonomy
         and str(getattr(model, "policy_mode", "")) == str(kwargs.get("policy_mode", ""))
         and int(getattr(model, "_max_steps", -1)) == int(kwargs.get("max_steps", -2))
     )
+
+
+def _pursues_objective(model: Any, request: ChatRequest) -> bool:
+    """Whether this channel's next request is an objective run: auto, or supervised with a channel goal."""
+    mode = str(getattr(model, "mode", "") or "")
+    return mode == "auto" or (mode == "supervised" and current_request_goal(request) is not None)
+
+
+def _with_legacy_autonomous_solve(kwargs: dict[str, Any], request: ChatRequest) -> dict[str, Any]:
+    """The constructor config as sessions saved before Autonomous Solve retired hashed it."""
+    mode = str(kwargs.get("mode", ""))
+    return {**kwargs, "autonomous_solve": mode == "auto" or (
+        mode == "supervised" and legacy_autonomous_solve_requested(request)
+    )}
+
+
+def _pre_goal_signature(kwargs: dict[str, Any], bloodhound_env: dict[str, str], request: ChatRequest) -> str:
+    return _model_config_signature(_with_legacy_autonomous_solve(kwargs, request), bloodhound_env)
+
+
+def _resigned_record(record: dict[str, Any], signature: str, core_signature: str) -> dict[str, Any]:
+    """A pre-retirement record under the current identity: same generation, override and pending state."""
+    resigned = dict(record)
+    old = resigned.get("config_signature")
+    if resigned.get("mode_override_base_signature") == old:
+        resigned["mode_override_base_signature"] = signature
+    resigned["config_signature"] = signature
+    resigned["core_signature"] = core_signature
+    for key in ("base_autonomous_solve", "mode_override_base_autonomous_solve"):
+        resigned.pop(key, None)
+    return resigned
 
 
 def _build_request_contract(
@@ -498,7 +516,7 @@ def _build_request_contract(
         channel_id=str(request.ChannelID),
         operation_id=str(request.OperationID),
         mode=str(getattr(model, "mode", "conversation") or "conversation"),
-        autonomous_solve=bool(getattr(model, "_autonomous_solve", False)),
+        goal=getattr(model, "_request_goal", None),
         intent=RequestIntent.CONTINUE if has_input_response else None,
         parent_request_id=parent_request_id,
     )
@@ -1408,8 +1426,7 @@ class SageChat(Chat):
         if existing is not None:
             existing._native_chat_explicit_hitl = True
             await self._refresh_auth_context(existing, request)
-            autonomous_now = bool(getattr(existing, "_autonomous_solve", False))
-            if autonomous_now:
+            if _pursues_objective(existing, request):
                 admitted = await self._ensure_bloodhound_connected(
                     autonomous_required=True, request=request
                 )
@@ -1512,17 +1529,11 @@ class SageChat(Chat):
         thread_id = str(existing._thread_id_override)
         old_signature = str(getattr(existing, "_chat_request_config_signature", "") or "")
         model = await self._build_model(request, kwargs, config_signature, thread_id=thread_id)
-        model._chat_request_base_autonomous_solve = bool(
-            getattr(existing, "_chat_request_base_autonomous_solve", kwargs.get("autonomous_solve"))
-        )
         override = str(getattr(existing, "_chat_mode_override", "") or "")
         if override and getattr(existing, "_chat_mode_override_base_signature", "") == old_signature:
             self._apply_saved_mode_override(model, {
                 "mode_override": override,
                 "mode_override_base_signature": config_signature,
-                "mode_override_base_autonomous_solve": getattr(
-                    existing, "_chat_mode_override_base_autonomous_solve", None
-                ),
             }, config_signature)
         engagement = getattr(existing, "_report_engagement_uuid", None)
         if engagement:
@@ -1571,10 +1582,8 @@ class SageChat(Chat):
         model._chat_request_core_signature = _core_config_signature(
             kwargs, _bloodhound_env_or_empty(request)
         )
-        model._chat_request_base_autonomous_solve = bool(kwargs.get("autonomous_solve"))
         model._chat_mode_override = ""
         model._chat_mode_override_base_signature = ""
-        model._chat_mode_override_base_autonomous_solve = None
         # Native chat is a real interactive approval transport. Set this before graph construction so any
         # runtime checks see the same command identity as the legacy `chat` task path.
         model.command_name = "chat"
@@ -1586,8 +1595,10 @@ class SageChat(Chat):
         # Auto-connect the BloodHound MCP BEFORE the graph is built — Model.initialize() wires the
         # BloodHound agent's tools from the currently-connected MCP servers, so a later connect
         # wouldn't be seen by this session's graph.
+        # An objective run needs BloodHound: auto, or a supervised channel with a goal.
         admitted_at_initialize = await self._ensure_bloodhound_connected(
-            autonomous_required=bool(kwargs.get("autonomous_solve")), request=request
+            autonomous_required=_pursues_objective(SimpleNamespace(mode=kwargs.get("mode")), request),
+            request=request,
         )
         model._bloodhound_exact_admission_at_initialize = bool(admitted_at_initialize)
         await self._initialize_model(model)
@@ -1599,7 +1610,6 @@ class SageChat(Chat):
 
     @staticmethod
     def _session_record_for(request: ChatRequest, model: Any) -> dict[str, Any]:
-        override_base = getattr(model, "_chat_mode_override_base_autonomous_solve", None)
         return {
             "operation_id": int(request.OperationID),
             "channel_id": int(request.ChannelID),
@@ -1611,15 +1621,9 @@ class SageChat(Chat):
             "core_signature": str(getattr(model, "_chat_request_core_signature", "") or ""),
             "model": str(getattr(model, "model", "") or ""),
             REASONING_EFFORT_FIELD: _reasoning_effort_of(model),
-            "base_autonomous_solve": bool(
-                getattr(model, "_chat_request_base_autonomous_solve", False)
-            ),
             "mode_override": str(getattr(model, "_chat_mode_override", "") or ""),
             "mode_override_base_signature": str(
                 getattr(model, "_chat_mode_override_base_signature", "") or ""
-            ),
-            "mode_override_base_autonomous_solve": (
-                None if override_base is None else bool(override_base)
             ),
             "engagement_uuid": getattr(model, "_report_engagement_uuid", None),
             "pending": None,
@@ -1698,8 +1702,6 @@ class SageChat(Chat):
                 for key in (
                     "mode_override",
                     "mode_override_base_signature",
-                    "mode_override_base_autonomous_solve",
-                    "base_autonomous_solve",
                     "engagement_uuid",
                 )
             },
@@ -1722,22 +1724,20 @@ class SageChat(Chat):
 
     @staticmethod
     def _apply_saved_mode_override(model: Any, record: dict[str, Any], signature: str) -> None:
-        """Reapply a saved `/mode` override exactly as `/mode` set it, only on unchanged config."""
+        """Reapply a saved `/mode` override exactly as `/mode` set it, only on unchanged config.
+
+        Records saved before Autonomous Solve retired also carry its base flags; the channel goal now holds what
+        they meant, so they are read by nothing.
+        """
         override = str(record.get("mode_override") or "")
-        override_base = record.get("mode_override_base_autonomous_solve")
         if (
             override not in {"conversation", "supervised", "auto"}
             or str(record.get("mode_override_base_signature") or "") != signature
-            or not isinstance(override_base, bool)
         ):
             return
         model.mode = override
-        model._autonomous_solve = (
-            True if override == "auto" else False if override == "conversation" else override_base
-        )
         model._chat_mode_override = override
         model._chat_mode_override_base_signature = signature
-        model._chat_mode_override_base_autonomous_solve = override_base
 
     async def _retire_into_new_generation(
         self,
@@ -1781,10 +1781,20 @@ class SageChat(Chat):
             return None, changed_refusal("Mythic identity"), []
         settings_changed = False
         previous_model = str(record.get("model") or kwargs.get("model") or "")
+        legacy_signature = _pre_goal_signature(kwargs, bloodhound_env, request)
+        if record.get("config_signature") == legacy_signature != signature:
+            # Saved before Autonomous Solve retired: the same configuration under its old identity. The channel
+            # goal now carries the flag, so continue under the current identity with nothing changed.
+            record = _resigned_record(record, signature, _core_config_signature(kwargs, bloodhound_env))
+            await save_channel_session_record(record)
         if record.get("config_signature") != signature:
             # Only the model or OpenAI route settings changed: continue this generation when nothing is
             # pending, and hold the change while an approval or decision is (nothing runs).
             continuable_from = await self._continuable_from(record, kwargs, bloodhound_env)
+            if continuable_from is None:
+                continuable_from = await self._continuable_from(
+                    record, _with_legacy_autonomous_solve(kwargs, request), bloodhound_env
+                )
             if continuable_from is None:
                 return None, changed_refusal("configuration"), []
             previous_model = continuable_from
@@ -1803,9 +1813,6 @@ class SageChat(Chat):
             record["config_signature"] = signature
         thread_id = str(record["thread_id"])
         model = await self._build_model(request, kwargs, signature, thread_id=thread_id)
-        model._chat_request_base_autonomous_solve = bool(
-            record.get("base_autonomous_solve", kwargs.get("autonomous_solve"))
-        )
         self._apply_saved_mode_override(model, record, signature)
         if not _runtime_routing_matches(model, kwargs, config_signature=signature):
             return None, changed_refusal("configuration"), []
@@ -2244,33 +2251,29 @@ class SageChat(Chat):
         except Exception as exc:  # pragma: no cover - never break a turn over an optional dependency
             logger.warning(f"BloodHound state not observed: {exc}")
 
-    async def _notify_autonomous_solve_ignored_once(self, model: Any, request: ChatRequest) -> None:
-        """Tell the operator once per session that Conversation mode ignores Autonomous Solve.
+    async def _notify_goal_ignored_once(self, model: Any, request: ChatRequest) -> None:
+        """Tell the operator once per session that Conversation mode does not pursue the channel goal.
 
-        Conversation is read-only, so the toggle cannot widen it; saying so in the chat keeps the
-        operator from assuming an autonomous run is underway. Skipped once `/mode` has moved the
-        session out of conversation. Fail-soft: a notice must never break a working turn.
+        Conversation is read-only, so a goal cannot widen it; saying so keeps the operator from assuming a run is
+        underway. Skipped once `/mode` has moved the session out of conversation. Fail-soft: a notice must never
+        break a working turn.
         """
-        if getattr(model, "_autonomous_solve_ignored_notice_sent", False):
+        if getattr(model, "_goal_ignored_notice_sent", False):
             return
         try:
-            if str(getattr(model, "mode", "")) != "conversation" or not autonomous_solve_ignored(request):
+            if str(getattr(model, "mode", "")) != "conversation" or getattr(model, "_request_goal", None) is None:
                 return
             await self.send_response(
                 request,
-                response_key=f"autonomous_solve_ignored:{request.ChannelID}",
-                content=(
-                    "Autonomous Solve is on, but Mode is **Conversation**, which is read-only. "
-                    "Sage will answer without running tasks. To run autonomously, set Mode to "
-                    "**Autonomous**; for approved actions, set it to **Supervised**."
-                ),
+                response_key=f"goal_ignored:{request.ChannelID}",
+                content=CONVERSATION_IGNORES_GOAL_NOTICE,
                 status="complete",
                 complete=False,
                 metadata={},
             )
-            model._autonomous_solve_ignored_notice_sent = True
+            model._goal_ignored_notice_sent = True
         except Exception as exc:  # pragma: no cover - never break a turn over a notice
-            logger.warning(f"Autonomous Solve notice not delivered: {exc}")
+            logger.warning(f"Channel goal notice not delivered: {exc}")
 
     async def _chat_watcher(self, request: ChatRequest) -> None:
         """Serve one stateless Watcher control/explanation turn without a Sage session."""
@@ -2431,10 +2434,8 @@ class SageChat(Chat):
                         original_contract = replace(
                             _build_request_contract(
                                 request,
-                                SimpleNamespace(
-                                    mode=resolved_kwargs["mode"],
-                                    _autonomous_solve=resolved_kwargs["autonomous_solve"],
-                                ),
+                                # Auto's contract carries no goal: its prompt is the objective.
+                                SimpleNamespace(mode=resolved_kwargs["mode"], _request_goal=None),
                                 has_input_response=False,
                             ),
                             request_id=str(recovery_state["original_request_id"]),
@@ -2493,11 +2494,25 @@ class SageChat(Chat):
             # `/acp` configures the channel's coding-agent connection, which is independent of the Sage model:
             # it must never restore (and so build) one.
             acp_control = slash is not None and str(getattr(slash, "Name", "") or "").lower().lstrip("/") == "acp"
+            # `/goal` reads and writes only the channel's goal history; it never needs (or builds) a model.
+            goal_control = slash is not None and str(getattr(slash, "Name", "") or "").lower().lstrip("/") == "goal"
+            # Autonomous Solve retired: a channel that had it on keeps its behaviour through one recorded goal
+            # entry, written on its first request (before any session build reads the goal) and announced once.
+            if recovery_state is None and migrate_legacy_autonomous_solve(request):
+                await self.send_response(
+                    request,
+                    response_key=f"goal_migrated:{request.RequestID}",
+                    content=MIGRATION_NOTICE,
+                    status="complete",
+                    complete=False,
+                    complete_request=False,
+                    metadata={},
+                )
             # Set only when this request restored the session: a resume the restored graph refused,
             # and the paused calls (fingerprint -> tool_call_id) it will resume.
             restored_refusal = ""
             restored_paused_calls: dict[str, str] | None = None
-            if existing_at_entry is None and not read_only_state and not read_only_report and not tool_discovery and not acp_control and (
+            if existing_at_entry is None and not read_only_state and not read_only_report and not tool_discovery and not acp_control and not goal_control and (
                 not first_channel_claim
                 or (first_channel_claim and _channel_has_prior_context(request))
             ) and recovery_state is None:
@@ -2678,6 +2693,13 @@ class SageChat(Chat):
                     return None
             if not has_input_response:
                 model._pending_approval_context = None
+                if str(getattr(model, "mode", "")) == "auto":
+                    record_auto_goal(request, prompt)
+                # The channel's current goal decides when this request stops; read once, pinned by the contract.
+                model._request_goal = current_request_goal(request)
+            else:
+                # A decision continues the paused request under the goal entry its contract was built with.
+                model._request_goal = request_goal_for_contract(getattr(model, "_request_contract", None))
             request_contract = _build_request_contract(
                 request,
                 model,
@@ -2773,7 +2795,7 @@ class SageChat(Chat):
                     stream_emitter.note_created(f"provider_retry:{request.RequestID}")
                 retry_state.bind_async_event_sink(publish_retry_event, asyncio.get_running_loop())
             await self._observe_bloodhound_turn(model, request)
-            await self._notify_autonomous_solve_ignored_once(model, request)
+            await self._notify_goal_ignored_once(model, request)
 
             def approval_context() -> dict[str, str]:
                 authority = getattr(model, "_turn_authority", None)

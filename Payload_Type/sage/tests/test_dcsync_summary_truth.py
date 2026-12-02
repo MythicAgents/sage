@@ -121,7 +121,7 @@ def _handback_summary(run_tool) -> str:
             ]}
 
     m = model.Model.__new__(model.Model)
-    m._autonomous_solve = False
+    m._request_goal = None
     m._message_seq = 3
     m.state = {"_message_seq": 3}
     m.llm = None

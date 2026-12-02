@@ -186,8 +186,7 @@ def test_middleware_awrap_caps_oversized_json_string_content():
 
 def test_assisted_historical_task_read_retains_late_values_with_bounded_cap():
     contract = build_request_contract(request_id="request-1", channel_id="1",
-                                      operation_id="1", mode="supervised",
-                                      autonomous_solve=False)
+                                      operation_id="1", mode="supervised")
     middleware = _ToolResultCompactionMiddleware(
         model=SimpleNamespace(_request_contract=contract))
     name = "get_all_task_output_by_task_id"
@@ -211,8 +210,7 @@ def test_assisted_historical_task_read_retains_late_values_with_bounded_cap():
 
 def test_assisted_historical_task_read_still_marks_output_beyond_cap():
     contract = build_request_contract(request_id="request-1", channel_id="1",
-                                      operation_id="1", mode="conversation",
-                                      autonomous_solve=False)
+                                      operation_id="1", mode="conversation")
     middleware = _ToolResultCompactionMiddleware(
         model=SimpleNamespace(_request_contract=contract))
     name = "get_all_task_output_by_task_id"

@@ -97,7 +97,7 @@ class Episode:
         model = Model(
             provider="openai", model="offline-model", system_prompt="offline test",
             config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
-            task_id=0, agent_task_id="offline-supervisor-card", mode="supervised", autonomous_solve=False,
+            task_id=0, agent_task_id="offline-supervisor-card", mode="supervised", 
             operation_id=OPERATION_ID, channel_id=CHANNEL_ID, apitoken_id=APITOKEN_ID,
         )
         model.mythic_client = MythicTools(agent_task_id="offline-supervisor-card",

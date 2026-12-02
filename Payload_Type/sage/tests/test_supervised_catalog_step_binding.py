@@ -42,6 +42,7 @@ from tests.test_hitl_steer_current_intent import (
     _NativeDriverChat, _NativeScriptedModel, _call, _cards, _input_response,
 )
 from tests.test_step_bounds import KRBTGT_KEY, _callback, _live_callbacks, _outcomes, _proved_krbtgt_client
+from tests.goal_lanes import legacy_goal, seed_legacy_goal  # noqa: E402
 
 ISSUE = "issue_task_and_waitfor_task_output"
 PROMPT = "Work toward administrative control of lab.local, child.lab.local and foreign.test from callbacks 13 and 14."
@@ -132,9 +133,10 @@ async def _run(mt, split, script, *, decision="accept", mode="supervised", auton
     model = model_module.Model(
         provider="openai", model="gpt-4o-mini", system_prompt="offline catalog binding",
         config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
-        task_id=0, agent_task_id="catalog-binding", mode=mode, autonomous_solve=autonomous_solve, operation_id=1,
+        task_id=0, agent_task_id="catalog-binding", mode=mode, goal=legacy_goal(mode, autonomous_solve), operation_id=1,
         channel_id=1, apitoken_id=0,
     )
+    seed_legacy_goal(mode, autonomous_solve, channel_id=1)  # the chat handler reads the channel's goal
     model.mythic_client = mt
     model._payload_names = []
     model.memory = InMemorySaver()
@@ -536,7 +538,7 @@ def test_only_ordinary_supervised_requests_bind_catalog_steps(mode, solve, contr
         return model_module.Model(
             provider="openai", model="gpt-4o-mini", system_prompt="lanes",
             config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
-            task_id=0, agent_task_id="lanes", mode=mode, autonomous_solve=solve, operation_id=1, channel_id=1,
+            task_id=0, agent_task_id="lanes", mode=mode, goal=legacy_goal(mode, solve), operation_id=1, channel_id=1,
             apitoken_id=0)
 
     model = asyncio.run(build())

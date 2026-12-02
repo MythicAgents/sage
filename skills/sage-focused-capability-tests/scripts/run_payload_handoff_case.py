@@ -451,7 +451,7 @@ async def run_case(profile: dict, output_dir: Path, _shared_ledger=None, tls_con
                 config={"configurable": {"api_key": profile["API_KEY"],
                     "base_url": profile["API_ENDPOINT"]}}, task_id=0,
                 agent_task_id="payload-handoff-case", mode="supervised",
-                autonomous_solve=False, policy_mode="hybrid", operation_id=1,
+                policy_mode="hybrid", operation_id=1,
                 channel_id=1, apitoken_id=0)
             model.mythic_client = sink
             model._payload_names = ["apollo"]
@@ -463,7 +463,7 @@ async def run_case(profile: dict, output_dir: Path, _shared_ledger=None, tls_con
             model._response_emitter = inert_emitter
             model._rebuild_graph()
             contract = build_request_contract(request_id="chat:1:request:1", channel_id="1",
-                operation_id="operation-1", mode="supervised", autonomous_solve=False)
+                operation_id="operation-1", mode="supervised")
             model.install_request_contract(contract)
             human = HumanMessage(content=PROMPT, additional_kwargs={
                 "_request_id": contract.request_id, "_operator_input": True,

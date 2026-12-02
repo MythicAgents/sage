@@ -24,6 +24,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ai" / "langgraph"))
 import access_reconciler  # noqa: E402
 import engagement_state  # noqa: E402
+from tests.goal_lanes import EACH_PROMPT_GOAL  # noqa: E402
 
 
 def _load_model_class():
@@ -228,7 +229,8 @@ def test_objective_completion_report_streams_and_sets_handback(monkeypatch):
     package_mythic_tools = importlib.import_module("ai.langgraph.mythic_tools")
 
     m = Model.__new__(Model)
-    m._autonomous_solve = True
+    m.mode = "supervised"  # a migrated objective channel: each prompt is the goal
+    m._request_goal = EACH_PROMPT_GOAL
     m._objective_completion_report_streamed = False
     m.state = {}
     m.mythic_client = _StubMythicClient(
@@ -268,7 +270,8 @@ def test_objective_completion_report_ignores_opaque_engagement_id(monkeypatch):
     package_mythic_tools = importlib.import_module("ai.langgraph.mythic_tools")
 
     m = Model.__new__(Model)
-    m._autonomous_solve = True
+    m.mode = "supervised"  # a migrated objective channel: each prompt is the goal
+    m._request_goal = EACH_PROMPT_GOAL
     m.mythic_client = _StubMythicClient(
         objective="sage-engagement:d499206c-e493-45cf-a422-54ffa33fcece",
         footholds=[_live_apollo_foothold("6")],
@@ -289,7 +292,8 @@ def test_objective_completion_report_ignores_opaque_engagement_id(monkeypatch):
 def test_credential_objective_completion_report_names_matching_credential_effect():
     Model = _load_model_class()
     m = Model.__new__(Model)
-    m._autonomous_solve = True
+    m.mode = "supervised"  # a migrated objective channel: each prompt is the goal
+    m._request_goal = EACH_PROMPT_GOAL
     m.mythic_client = _StubMythicClient(
         objective="Engagement objective: obtain verified credential material for alice@lab.local.",
         footholds=[_live_apollo_foothold("6")],
@@ -317,7 +321,8 @@ def test_objective_completion_preflight_refreshes_empty_foothold_cache(monkeypat
     monkeypatch.setattr(package_access_reconciler, "assess_callback_liveness", _alive)
 
     m = Model.__new__(Model)
-    m._autonomous_solve = True
+    m.mode = "supervised"  # a migrated objective channel: each prompt is the goal
+    m._request_goal = EACH_PROMPT_GOAL
     m._objective_completion_report_streamed = False
     m.state = {}
     m.mythic_client = _ReconcilingStubMythicClient(
@@ -363,7 +368,7 @@ def test_invoke_preflight_stops_before_graph_astream(monkeypatch):
     m.mode = "auto"
     m.graph = _GraphMustNotRun()
     m.verbose = False
-    m._autonomous_solve = False
+    m._request_goal = None
     m._objective_completion_report_streamed = False
     m._message_seq = 1
     m._stop_requested = False
@@ -420,14 +425,13 @@ def test_objective_completion_preflight_does_not_intercept_unrelated_query():
     from ai.langgraph.request_contract import build_request_contract
 
     m = Model.__new__(Model)
-    m._autonomous_solve = False
+    m._request_goal = None
 
     m._request_contract = build_request_contract(
         request_id="conversation",
         channel_id="channel",
         operation_id="operation",
         mode="conversation",
-        autonomous_solve=False,
     )
     assert m._objective_completion_preflight_allowed("list active callbacks") is False
 
@@ -436,7 +440,6 @@ def test_objective_completion_preflight_does_not_intercept_unrelated_query():
         channel_id="channel",
         operation_id="operation",
         mode="auto",
-        autonomous_solve=False,
     )
     assert m._objective_completion_preflight_allowed("Continue the autonomous objective from the observed engagement state") is True
     assert m._objective_completion_preflight_allowed("list active callbacks") is True

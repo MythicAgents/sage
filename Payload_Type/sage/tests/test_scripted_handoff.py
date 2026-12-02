@@ -150,7 +150,7 @@ class _Harness:
                 channel_id="1",
                 operation_id="operation-1",
                 mode="supervised",
-                autonomous_solve=False,
+                goal=getattr(model, "_request_goal", None),  # as native chat builds it: the request's goal
             )
             model.install_request_contract(contract)
             operator = HumanMessage(
@@ -833,7 +833,7 @@ def test_new_consultant_request_does_not_replay_prior_explicit_handback(monkeypa
                 graph_model.state = result
             contract = build_request_contract(
                 request_id=f"chat:1:request:{index}", channel_id="1",
-                operation_id="operation-1", mode="supervised", autonomous_solve=False,
+                operation_id="operation-1", mode="supervised",
             )
             graph_model.install_request_contract(contract)
             operator = HumanMessage(content=prompt, additional_kwargs={

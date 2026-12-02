@@ -214,7 +214,7 @@ def test_dedicated_model_resume_skips_fresh_turn_completion_preflight():
 
     model = object.__new__(Model)
     contract = build_request_contract(request_id="chat:2:request:7", channel_id="2",
-                                      operation_id="1", mode="auto", autonomous_solve=True)
+                                      operation_id="1", mode="auto")
     model._request_contract = contract
     model._controller_resume_state = {
         "request_contract_digest": contract.digest,

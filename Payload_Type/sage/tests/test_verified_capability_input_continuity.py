@@ -287,7 +287,7 @@ def test_a_proved_enrolled_certificate_is_not_overridden_by_a_caller_path(monkey
 def _install_supervised_claim(mt, action: dict, inputs: dict):
     contract = request_contract.build_request_contract(
         request_id="request-continuity", channel_id="channel-1", operation_id="operation-1",
-        mode="supervised", autonomous_solve=False, callback_ids=("13",),
+        mode="supervised", callback_ids=("13",),
     )
     mt._request_contract = contract
     mt._turn_authority = SimpleNamespace(request_id=contract.request_id,

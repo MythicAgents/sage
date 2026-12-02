@@ -31,6 +31,7 @@ from ai.langgraph import model as mm
 from ai.langgraph import mythic_tools as mt
 from ai.langgraph.mythic_tools import CONTROL_PLANE_STAGING_TOOLS, GUARDED_TOOLS, MythicTools
 from ai.langgraph.request_contract import build_request_contract
+from tests.goal_lanes import legacy_goal  # noqa: E402
 
 # Independent oracle: the execution classifications read from their source sets, not from the
 # projection under test.
@@ -153,7 +154,7 @@ def harness(monkeypatch, tmp_path):
 def _install(model, mode: str, autonomous_solve: bool, request_id: str) -> None:
     model.install_request_contract(build_request_contract(
         request_id=request_id, channel_id="offline", operation_id="offline",
-        mode=mode, autonomous_solve=autonomous_solve,
+        mode=mode, goal=legacy_goal(mode, autonomous_solve),
     ))
 
 

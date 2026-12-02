@@ -309,7 +309,7 @@ def test_declared_graph_search_inventory_semantics():
 def test_component_seed_accepts_only_bounded_system_insertion(tmp_path):
     mod = runner()
     contract = mod.build_request_contract(request_id="chat:1:request:1", channel_id=1,
-        operation_id=1, mode="supervised", autonomous_solve=False)
+        operation_id=1, mode="supervised")
     authority = mod.TurnAuthority(mode="supervised_action", request_id="chat:1:request:1",
         turn_id="chat:1:request:1", prompt_fingerprint=contract.digest,
         request_contract_digest=contract.digest)
@@ -360,7 +360,7 @@ def test_component_graph_uses_real_bloodhound_tool_and_hands_back(tmp_path, monk
         raise AssertionError("task RPC must not be attempted")
     monkeypatch.setattr(mod.matrix.model_module, "SendMythicRPCResponseCreate", forbid_task_rpc)
     contract = mod.build_request_contract(request_id="chat:1:request:1", channel_id=1,
-        operation_id=1, mode="supervised", autonomous_solve=False)
+        operation_id=1, mode="supervised")
     component = {"messages": [
         {"type": "system", "content": "BloodHound synthetic seed", "additional_kwargs": {}},
         {"type": "ai", "content": "trusted evidence", "additional_kwargs": {"_worker_task_evidence": True}},

@@ -298,7 +298,7 @@ def test_real_agent_handoff_to_payload_waits_for_approval_before_supervisor(
         model.mode = "supervised"
         contract = build_request_contract(
             request_id="chat:1:request:1", channel_id="1", operation_id="operation-1",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         )
         model.install_request_contract(contract)
         model.mythic_client.get_tools.side_effect = lambda names: (
@@ -390,7 +390,7 @@ def test_supervisor_direct_payload_result_does_not_copy_into_operator(monkeypatc
         model.mode = "supervised"
         contract = build_request_contract(
             request_id="chat:1:request:direct", channel_id="1", operation_id="operation-1",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         )
         model.install_request_contract(contract)
         model._rebuild_graph()

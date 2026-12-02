@@ -23,13 +23,14 @@ from ai.langgraph.model import (  # noqa: E402
 from ai.langgraph.mythic_tools import GUARDED_TOOLS  # noqa: E402
 from langchain.agents.middleware import HumanInTheLoopMiddleware  # noqa: E402
 from sage_chat.hitl import approval_action_digest, approval_action_fingerprint, build_approval_request  # noqa: E402
+from tests.goal_lanes import EACH_PROMPT_GOAL  # noqa: E402
 
 
 def _bare_model(mode: str) -> Model:
     m = Model.__new__(Model)
     m.mode = mode
     m.command_name = "chat"
-    m._autonomous_solve = False
+    m._request_goal = None
     m.verbose = False
     m._controller_hitl_pending = None
     m._controller_continuation = None
@@ -350,7 +351,7 @@ def test_hitl_resume_missing_checkpoint_fails_closed_before_graph_resume(respons
 
 def _controller_hitl_model():
     m = _bare_model("supervised")
-    m._autonomous_solve = True
+    m._request_goal = EACH_PROMPT_GOAL
     m.command_name = "chat"
     m._controller_verbose_stream_tail = None
     return m

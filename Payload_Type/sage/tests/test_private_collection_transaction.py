@@ -27,6 +27,7 @@ from sage_chat.hitl import (
     approval_proposal_digest, approval_selection_digest,
 )
 from tests.test_bloodhound_ingest_contract import FakeIngestTool
+from tests.goal_lanes import legacy_goal  # noqa: E402
 
 
 @pytest.fixture
@@ -55,7 +56,7 @@ def collection(monkeypatch, tmp_path):
     }}
     contract = build_request_contract(
         request_id="request-collection", channel_id="channel-test", operation_id="operation-test",
-        mode="supervised", autonomous_solve=True,
+        mode="supervised", goal=legacy_goal("supervised", True),
         requested_actions=(action_spec_from_tool_call(root),),
     )
     action_digest = approval_action_digest([root])

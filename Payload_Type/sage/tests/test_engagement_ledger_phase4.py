@@ -34,6 +34,7 @@ from ai.langgraph.turn_authority import authority_from_request_contract
 from tests.esl_fixtures import (
     AGENT_PROCESSED, channel34_ledger, ingest_proof, seed_ledger, stub_mythic_operation, write_legacy_ledger,
 )
+from tests.goal_lanes import EACH_PROMPT_GOAL  # noqa: E402
 
 ENGAGEMENT = "eng-phase4"
 DOMAIN = "sevenkingdoms.local"
@@ -57,7 +58,6 @@ def _contract(request_id: str, channel_id: str, mode: str = "supervised"):
         channel_id=channel_id,
         operation_id="operation-1",
         mode=mode,
-        autonomous_solve=False,
     )
 
 
@@ -443,7 +443,7 @@ def _auto_model(tools: MythicTools, resume_state: dict | None = None):
     model = object.__new__(model_module.Model)
     model.mythic_client = tools
     model.mode = "auto"
-    model._autonomous_solve = True
+    model._request_goal = EACH_PROMPT_GOAL
     model.policy_mode = "symbolic"
     model.provider = model.model = "fixture"
     model.operation_id, model.channel_id, model.apitoken_id = 1, 3, 1
@@ -713,7 +713,7 @@ _ROTATIONS = ({"user": "a"}, {"user": "b"}, {"user": "c"}, {"user": "d"})
 def _bind(tools: MythicTools, request: int, *, autonomous_solve: bool = True) -> None:
     contract = build_request_contract(
         request_id=f"chat:3:request:{request}", channel_id="channel-3", operation_id="operation-1",
-        mode="auto", autonomous_solve=autonomous_solve,
+        mode="auto", 
     )
     tools.set_request_contract(contract)
     tools._turn_authority = authority_from_request_contract(contract)  # the final-sink projection of that request

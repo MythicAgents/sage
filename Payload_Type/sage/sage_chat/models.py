@@ -201,9 +201,9 @@ _CONFIG_OPTIONS = [
         DisplayName="Mode",
         Type=OptType.Choice,
         Description=(
-            "Conversation is read/response-only and cannot execute external tools. Supervised permits "
-            "model-proposed guarded work only after exact operator approval. Autonomous runs the execution "
-            "kernel unattended."
+            "Whether actions need approval. Conversation is read-only and runs no external actions. Supervised "
+            "runs each guarded action only after you approve it. Autonomous runs actions without approval and "
+            "pursues its prompt as the objective. A channel goal, set with /goal, decides when a request stops."
         ),
         Required=False,
         DefaultValue="conversation",
@@ -212,19 +212,6 @@ _CONFIG_OPTIONS = [
             ChatModelConfigurationOptionChoice(Label="Supervised", Value="supervised"),
             ChatModelConfigurationOptionChoice(Label="Autonomous", Value="auto"),
         ],
-    ),
-    ChatModelConfigurationOption(
-        Name="autonomous_solve",
-        DisplayName="Autonomous Solve",
-        Type=OptType.Boolean,
-        Description=(
-            "Force deterministic multi-hop solving for this session. In supervised mode, controller moves "
-            "still require approval and completion requires objective evidence. Off keeps supervised "
-            "requests on the scoped graph workflow. Mode=Autonomous always enables objective solving. "
-            "Ignored in Conversation mode, which stays read-only."
-        ),
-        Required=False,
-        DefaultValue=False,
     ),
     ChatModelConfigurationOption(
         Name="policy_mode",

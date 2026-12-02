@@ -18,6 +18,7 @@ from ai.langgraph.mythic_tools import MythicTools
 from ai.langgraph.request_contract import RequestLane, StopConditionKind
 from sage_chat import session
 from sage_chat.headless import build_chat_request
+from tests.goal_lanes import legacy_goal, seed_legacy_goal  # noqa: E402
 
 
 SCRIPT = (Path(__file__).resolve().parents[3] / "skills" /
@@ -80,8 +81,9 @@ async def _native_objective_case(monkeypatch, tmp_path, first_decision):
                   config={"configurable": {"api_key": "offline-only",
                            "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
                   task_id=0, agent_task_id="offline-objective", mode="supervised",
-                  autonomous_solve=True, policy_mode="hybrid", operation_id=1,
+                  goal=legacy_goal("supervised", True), policy_mode="hybrid", operation_id=1,
                   channel_id=1, apitoken_id=0)
+    seed_legacy_goal("supervised", True, channel_id=1)  # the chat handler reads the channel's goal
     model.mythic_client = MythicTools(agent_task_id="offline-objective", operation_id=1, channel_id=1)
     # No Mythic here: bind the session's ledger to an isolated offline namespace (the controller re-reads it).
     model.mythic_client._ledger_binding = model.mythic_client._ledger_store().bind_namespace("offline-objective")

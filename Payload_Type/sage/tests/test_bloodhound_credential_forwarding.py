@@ -444,7 +444,7 @@ def test_reused_non_autonomous_session_still_attempts_bloodhound():
     import sage_chat.service as svc
 
     src = inspect.getsource(svc.SageChat._get_or_create_model)
-    branch = src[src.index("autonomous_now = bool(") :]
+    branch = src[src.index("if _pursues_objective(existing, request):") :]  # an objective run: auto or a goal
     branch = branch[: branch.index("return existing, True")]
 
     assert re.search(r"\n\s+else:", branch), "reused non-autonomous sessions must attempt a connect"

@@ -36,6 +36,7 @@ from ai.langgraph import model as model_module  # noqa: E402
 from ai.langgraph import worker_outcome  # noqa: E402
 from ai.langgraph.request_contract import build_request_contract  # noqa: E402
 from ai.langgraph.turn_authority import TurnAuthority, authority_from_request_contract  # noqa: E402
+from tests.goal_lanes import EACH_PROMPT_GOAL, legacy_goal  # noqa: E402
 
 FIXTURE = json.loads(
     (Path(__file__).resolve().parent / "fixtures" / "model_input_boundaries" / "handback_next_owners.json").read_text()
@@ -59,11 +60,11 @@ def _hermetic_model(**kwargs) -> model_module.Model:
 
 def _install_lane(model, *, mode: str, autonomous_solve: bool, command_name: str = "") -> None:
     model.mode = mode
-    model._autonomous_solve = autonomous_solve
+    model._request_goal = EACH_PROMPT_GOAL if (autonomous_solve) else None
     if command_name:
         model.command_name = command_name
     model._request_contract = build_request_contract(
-        request_id="r1", channel_id="c1", operation_id="o1", mode=mode, autonomous_solve=autonomous_solve,
+        request_id="r1", channel_id="c1", operation_id="o1", mode=mode, goal=legacy_goal(mode, autonomous_solve),
     )
     model._turn_authority = authority_from_request_contract(model._request_contract)
 
@@ -80,7 +81,7 @@ def _gate_model(*, mode: str, autonomous_solve: bool, command_name: str = ""):
 @pytest.mark.parametrize("kwargs", [
     {"mode": "conversation"},
     {"mode": "supervised"},
-    {"mode": "supervised", "autonomous_solve": True},
+    {"mode": "supervised", "goal": EACH_PROMPT_GOAL},
     {"mode": "auto"},
 ], ids=["conversation", "supervised", "supervised_autonomous_solve", "auto"])
 def test_no_built_graph_has_the_legacy_executor_node(kwargs):
@@ -295,7 +296,7 @@ def test_headless_supervised_autonomous_solve_handoff_reaches_the_requested_work
         monkeypatch.delenv(flag, raising=False)
 
     async def run():
-        model = _hermetic_model(mode="supervised", autonomous_solve=True)
+        model = _hermetic_model(mode="supervised", goal=EACH_PROMPT_GOAL)
         _install_lane(model, mode="supervised", autonomous_solve=True)
         assert model._should_use_controller(is_interactive=False) is False  # the Supervisor graph runs this turn
         tools = _supervisor_tools(model)
@@ -327,7 +328,7 @@ def test_headless_supervised_autonomous_solve_guarded_capability_needs_an_approv
     package = type(mt).__module__.rpartition(".")[0]
     contract = importlib.import_module(f"{package}.request_contract" if package else "request_contract") \
         .build_request_contract(request_id="r1", channel_id="c1", operation_id="o1", mode="supervised",
-                                autonomous_solve=True)
+                                goal=legacy_goal("supervised", True))
     assert contract.digest == model._request_contract.digest
     mt.set_turn_authority(model._turn_authority)
     mt.set_request_contract(contract)

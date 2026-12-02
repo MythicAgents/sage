@@ -59,7 +59,6 @@ def _install_exact_claim(tools: MythicTools, approved_args: dict) -> None:
         channel_id="channel-timeout-parity",
         operation_id="operation-timeout-parity",
         mode="supervised",
-        autonomous_solve=False,
         requested_actions=(action_spec_from_tool_call(action),),
     )
     tools.set_request_contract(contract)

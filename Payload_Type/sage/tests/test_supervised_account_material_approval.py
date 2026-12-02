@@ -30,6 +30,7 @@ from tests.esl_fixtures import AGENT_PROCESSED, ingest_proof, seed_ledger
 from tests.test_engagement_wiring import _proof_hop
 from tests.test_step_bounds import DCSYNC_OK
 from tests.test_supervised_catalog_step_binding import NOW, _client, _isolated, _run, _select
+from tests.goal_lanes import legacy_goal  # noqa: E402
 
 ACCOUNT, REALM, PROCEDURE = "alice", "foreign.test", "ensure-account-kerberos-context"
 MATERIAL, WORKING = f"cred-material:hash:{ACCOUNT}@{REALM}", f"creds:{ACCOUNT}@{REALM}"
@@ -354,7 +355,7 @@ def test_the_executor_never_uses_material_outside_an_approved_ordinary_supervise
     [action] = [a for a in capabilities.actions_from_state(_state(mt), reviewed_account_material=True)
                 if a.name == PROCEDURE and ACCOUNT in a.target]
     contract = build_request_contract(request_id="chat:1:request:9", channel_id="1", operation_id="1",
-                                      mode="auto" if mode == "auto" else "supervised", autonomous_solve=True)
+                                      mode="auto" if mode == "auto" else "supervised", goal=legacy_goal("auto" if mode == "auto" else "supervised", True))
     mt.set_request_contract(contract)
     mt._turn_authority = authority_from_request_contract(contract)
     calls: dict = {}

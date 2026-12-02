@@ -336,7 +336,7 @@ def test_collector_listings_leave_the_guard_to_judge_other_repeats_and_the_envel
     for number in range(1, 5):
         contract = build_request_contract(
             request_id=f"request-model-ls-{number}", channel_id="channel-test", operation_id="operation-test",
-            mode="supervised", autonomous_solve=False, requested_actions=(action_spec_from_tool_call(root),))
+            mode="supervised", requested_actions=(action_spec_from_tool_call(root),))
         client.set_request_contract(contract)
         client.set_turn_authority(authority_from_request_contract(contract))
         client.set_approval_claim(_approval_claim_for(contract, [root]))

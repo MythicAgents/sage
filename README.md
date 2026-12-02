@@ -413,9 +413,14 @@ ends that request with the exact Mythic task ID and an incomplete-observation no
 is still unknown; Sage does not automatically issue it again. A fresh request can inspect that task's
 output or history before you decide whether to approve another action.
 
-With **Autonomous Solve** enabled in a supervised channel, the first prompt becomes a continuing objective
-for Sage's controller. Each controller move still pauses for a native approval card. With that option off,
-supervised chat uses the ordinary LangGraph consultation path and approval cards for guarded tools.
+Mode decides only whether actions need approval. A **channel goal** decides when a request stops: set one with
+`/goal <text>`, show it with `/goal` and remove it with `/goal clear`. Goals are kept per channel with their history
+and are never adopted silently. In a supervised channel with a goal, each request pursues the goal through Sage's
+controller until objective evidence proves it, and each controller move still pauses for a native approval card.
+Without a goal, a supervised request uses the ordinary LangGraph consultation path, with approval cards for guarded
+tools, and stops when its requested actions finish. Conversation mode ignores a goal. In `auto`, the prompt that
+starts the run is the channel's goal. The `/goal` reply says whether Sage can recognize the goal's completion from
+its text (a domain, account or host target).
 Reject skips the proposed move and lets Sage consider an alternative with a fresh approval.
 Respond denies that move and carries your guidance into the next model selection. Hybrid consults the
 model for this guidance even when only one alternative remains. Symbolic policy cannot interpret Respond
@@ -445,6 +450,7 @@ the token has no read scope for.
 | `/state remove <#>[,…] [--reason <text>]` · `/state restore <#>[,…]` · `/state invalidate <#>[,…]` | Retract a row, undo a retraction, or mark a row "no longer holds", by hop number (the `#` column) or hop id. Rows are kept and numbered; no command marks a row `achieved` without verified evidence |
 | `/state wipe` | Retract every row and every current graph fact; nothing is deleted or renumbered |
 | `/mode [conversation\|supervised\|auto]` | Show or switch the channel's mode |
+| `/goal [text\|clear]` | Show, set or clear the channel's goal, which decides when a request stops |
 | `/model [name]` | Show this chat's model, or change it in the chat's Model setting; the conversation continues |
 | `/list` | List active Sage chat sessions |
 | `/tools` | List Sage's public Mythic tool functions, descriptions, and access requirements |
@@ -614,7 +620,6 @@ Model settings resolve through the chain above. The main settings are:
 | `API_ENDPOINT` | Base URL. Required for `litellm` (the gateway URL) and `openai_compatible`; optional for `openai`, where blank means `https://api.openai.com/v1` |
 | `API_KEY` | Provider API key when required; for `litellm`, the gateway key |
 | `mode` | `conversation` (default), `supervised`, or `auto` — see [Modes](#modes) |
-| `autonomous_solve` | Enable objective-led controller execution; supervised mode still requires approval for each guarded action. Ignored in conversation mode, which stays read-only |
 | `policy_mode` | `hybrid` (default), `symbolic`, or `llm` capability selection |
 | `max_steps` | Model-step ceiling per chat request; unset defaults to `200`, `0` means unlimited |
 | `SAGE_OPENAI_API` | **OpenAI API**: `chat_completions` or `responses` selects one; blank means Responses on OpenAI's own API and Chat Completions everywhere else (OpenAI, LiteLLM Gateway and Custom) |
@@ -702,9 +707,9 @@ constrain the admissible actions and lets the model pick among them — the inte
 a deterministic, model-free baseline, useful for reproducible debugging without LLM variance. `llm` lets the
 model choose from the full catalog: most latitude, weakest guardrails, mainly for research and eval comparisons.
 Choose `hybrid` unless you have a reason not to.
-This setting governs controller capability selection. Ordinary supervised chat with Autonomous Solve off
+This setting governs controller capability selection. Ordinary supervised chat without a channel goal
 uses the agent graph: read-only requests can run immediately, and guarded requests can be proposed for approval.
-Turning Autonomous Solve off does not remove the operator's ability to request an action.
+Clearing the goal does not remove the operator's ability to request an action.
 
 **Step budget.** `max_steps` bounds the number of model steps in each chat request; the count starts again with
 every new request, and approving a card continues the same request's budget. Left unset it defaults to 200; set it

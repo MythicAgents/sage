@@ -74,7 +74,7 @@ def test_a_resumed_delegation_gets_sage_evidence_but_not_the_earlier_return_tran
     state["mythic_operator_messages"].append(delegated)
 
     model = Model.__new__(Model)
-    model._autonomous_solve = False
+    model._request_goal = None
     model._message_seq = 10
     model.state = {"_message_seq": 10}
     model.llm = None

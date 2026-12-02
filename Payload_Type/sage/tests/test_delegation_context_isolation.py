@@ -136,7 +136,7 @@ async def _session(decision: str) -> dict:
         model = model_module.Model(
             provider="openai", model="gpt-4o-mini", system_prompt="offline isolation",
             config={"configurable": {"api_key": "offline-only", "base_url": "http://127.0.0.1:9/v1"}},
-            task_id=0, agent_task_id="isolation", mode="supervised", autonomous_solve=False,
+            task_id=0, agent_task_id="isolation", mode="supervised", 
             operation_id=1, channel_id=1, apitoken_id=0)
         model.mythic_client = _sink(reads, effects)
         model._payload_names = []

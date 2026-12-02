@@ -193,7 +193,6 @@ def _supervised_model(consult_fn):
     m._request_event_ledger = RequestEventLedger("chat:3:request:1")
     contract = build_request_contract(
         request_id="chat:3:request:1", channel_id="3", operation_id="op", mode="supervised",
-        autonomous_solve=False,
     )
     return m, contract
 
@@ -226,7 +225,7 @@ def test_non_objective_and_auto_turns_get_no_consult():
     m, contract = _supervised_model(consult)
     assert asyncio.run(m._attack_graph_consult_message("list the callbacks", contract)) is None
     auto = build_request_contract(
-        request_id="chat:3:request:2", channel_id="3", operation_id="op", mode="auto", autonomous_solve=True,
+        request_id="chat:3:request:2", channel_id="3", operation_id="op", mode="auto", 
     )
     assert asyncio.run(m._attack_graph_consult_message(CHANNEL_3_PROMPT, auto)) is None
     assert calls == []
@@ -328,8 +327,7 @@ def _armed(consult, *, mode="supervised", request_id="chat:3:request:1"):
         return consult
 
     m, _ = _supervised_model(consult_fn)
-    contract = build_request_contract(request_id=request_id, channel_id="3", operation_id="op", mode=mode,
-                                      autonomous_solve=False)
+    contract = build_request_contract(request_id=request_id, channel_id="3", operation_id="op", mode=mode)
     asyncio.run(m._attack_graph_consult_message(CHANNEL_3_PROMPT, contract))
     return m._graph_first_step
 

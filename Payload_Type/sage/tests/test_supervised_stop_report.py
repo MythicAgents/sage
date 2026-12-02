@@ -35,7 +35,6 @@ def _invoke(monkeypatch, channel):
         channel_id="bounded-supervision",
         operation_id="offline-regression",
         mode="supervised",
-        autonomous_solve=False,
     )
 
     def reached_model(*_args, **_kwargs):

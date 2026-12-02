@@ -9,6 +9,14 @@ between minor releases.
 
 ### Breaking changes
 
+- **Autonomous Solve is retired; a channel goal sets when a request stops.** Mode now decides only whether actions
+  need approval. Set a goal with `/goal <text>`, show it with `/goal` and remove it with `/goal clear`; goals are kept
+  per channel with their history. A supervised request with a goal pursues it through the controller until objective
+  evidence proves it, each action still behind an approval card; without a goal it stops when its requested actions
+  finish. Conversation ignores a goal, and in Autonomous the prompt that starts the run is the goal. A channel that
+  had Autonomous Solve on in Supervised or Autonomous mode is migrated on its first request to an "each prompt is the
+  goal" entry and keeps its behaviour; Sage says so once. Headless supervised runs take an explicit `goal` argument.
+  The channel header's **Autonomous** chip is now **Goal**.
 - **The OpenAI provider now uses the Responses API by default on OpenAI's own API.** With **OpenAI API** blank in the
   chat, the `SAGE_OPENAI_API` user secret and the environment, a chat whose provider is **OpenAI** and whose endpoint
   is OpenAI's own (`https` on `api.openai.com` or one of its subdomains, such as a data-residency host) now sends

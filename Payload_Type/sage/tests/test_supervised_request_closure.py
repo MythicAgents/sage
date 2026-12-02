@@ -50,7 +50,7 @@ def _material_krbtgt_client(monkeypatch, tmp_path, mythic_task_records, *, outpu
     from ai.langgraph.request_contract import build_request_contract
     from ai.langgraph.turn_authority import authority_from_request_contract
     contract = build_request_contract(request_id="chat:4:request:3", channel_id="channel-4", operation_id="operation-1",
-                                      mode="auto", autonomous_solve=True)
+                                      mode="auto")
     mt.set_request_contract(contract)
     mt._turn_authority = authority_from_request_contract(contract)
     mt._engagement_objective = lambda: ""
@@ -528,9 +528,10 @@ async def _graph_session(script: list, turns: list[tuple[str, Any]], *, mode: st
     model = model_module.Model(
         provider="openai", model="gpt-4o-mini", system_prompt="offline closure",
         config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
-        task_id=0, agent_task_id="closure", mode=mode, autonomous_solve=autonomous_solve, operation_id=1,
+        task_id=0, agent_task_id="closure", mode=mode, goal=legacy_goal(mode, autonomous_solve), operation_id=1,
         channel_id=1, apitoken_id=0,
     )
+    seed_legacy_goal(mode, autonomous_solve, channel_id=1)  # the chat handler reads the channel's goal
     sink = MagicMock()
     # The real read-only listing tool, sharing its snapshot cache with the sink as one client would.
     lister = MythicTools(agent_task_id="closure-inventory")
@@ -1041,7 +1042,7 @@ def _hook_model(callbacks: list[int], *, bound: str = ""):
     model._graph_first_step = {"request_id": "chat:1:request:1", "partial": True, "domains": ["south.test"],
                                "done": False}
     model._request_contract = build_request_contract(request_id="chat:1:request:1", channel_id="1", operation_id="1",
-                                                     mode="supervised", autonomous_solve=False)
+                                                     mode="supervised")
     model.mythic_client = _NS(_recon_snapshot_cache={("list_callbacks", "all"): [
         {"id": callback, "host": f"HOST-{callback}"} for callback in callbacks]})
     model._turn_authority = _NS(bounded_callback_id=bound)
@@ -1418,7 +1419,7 @@ async def _real_collection_request(case, script: list, decision: str, *, prompt:
     model = model_module.Model(
         provider="openai", model="gpt-4o-mini", system_prompt="offline collection acceptance",
         config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
-        task_id=0, agent_task_id="collection-acceptance", mode="supervised", autonomous_solve=False,
+        task_id=0, agent_task_id="collection-acceptance", mode="supervised", 
         operation_id=1, channel_id=1, apitoken_id=0,
     )
     client = case.client
@@ -1534,6 +1535,7 @@ def test_acceptance_a_rejected_explicit_collection_issues_no_target_task(collect
 # procedure before the Supervisor is asked anything.
 
 from tests.test_collection_capability import _covered  # noqa: E402
+from tests.goal_lanes import legacy_goal, seed_legacy_goal  # noqa: E402
 
 ALREADY_COLLECTED = _call("respond_to_user", {
     "final_response": "BloodHound data for corp.test is already collected and verified; nothing further is needed."}, 1)
@@ -1608,7 +1610,7 @@ def test_an_uncatalogued_payload_keeps_its_generic_task_path_and_runs_the_inert_
         model = model_module.Model(
             provider="openai", model="gpt-4o-mini", system_prompt="offline generic task",
             config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
-            task_id=0, agent_task_id="generic-task", mode="supervised", autonomous_solve=False, operation_id=1,
+            task_id=0, agent_task_id="generic-task", mode="supervised", operation_id=1,
             channel_id=1, apitoken_id=0,
         )
         model.mythic_client = mt
@@ -1656,7 +1658,7 @@ def _explicit_hook_model(*, operator_callback: str = "", typed: str = "", revisi
     model._graph_first_step = {"request_id": request_id, "revision": 0, "source": "explicit_collection",
                                "domain": "north.test", "callback_id": operator_callback, "done": False}
     model._request_contract = build_request_contract(request_id=request_id, channel_id="1", operation_id="1",
-                                                     mode="supervised", autonomous_solve=False)
+                                                     mode="supervised")
     model.mythic_client = _NS(
         _recon_snapshot_cache={("list_callbacks", "all"): [dict(row) for row in TWO_APOLLO]},
         _engagement_footholds=[], _collection_runner=lambda **_: None)
@@ -1709,7 +1711,7 @@ def test_only_the_supervised_lane_arms_an_explicit_collection(mode, autonomous_s
     model = object.__new__(model_module.Model)
     model._graph_first_step = None
     contract = build_request_contract(request_id="chat:1:request:4", channel_id="1", operation_id="1", mode=mode,
-                                      autonomous_solve=autonomous_solve)
+                                      goal=legacy_goal(mode, autonomous_solve))
     model._arm_explicit_collection_first_step(COLLECT_PROMPT, contract)
     assert (model._graph_first_step is not None) is armed
     if armed:
@@ -1725,7 +1727,7 @@ def test_an_objective_request_is_never_given_an_explicit_binding():
     objective_plan = {"request_id": "chat:1:request:4", "partial": False, "domains": ["north.test"], "done": False}
     model._graph_first_step = objective_plan
     contract = build_request_contract(request_id="chat:1:request:4", channel_id="1", operation_id="1",
-                                      mode="supervised", autonomous_solve=False)
+                                      mode="supervised")
     model._arm_explicit_collection_first_step(OBJECTIVE, contract)
     assert model._graph_first_step is objective_plan
 

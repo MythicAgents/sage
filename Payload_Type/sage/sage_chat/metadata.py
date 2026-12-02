@@ -168,7 +168,9 @@ def build_channel_metadata(model: Any) -> dict[str, Any]:
     # so they can carry a color or a click: Mythic locks config chips to neutral and gives them no click.
     # Model shows the model this session actually invokes and runs /model, as Mode runs /mode.
     mode = str(getattr(model, "mode", "") or "conversation")
-    autonomous = bool(getattr(model, "_autonomous_solve", False))
+    goal = getattr(model, "_request_goal", None)
+    goal_kind = str(getattr(getattr(goal, "kind", None), "value", "") or "")
+    goal_display = "none" if goal is None else "each prompt" if goal_kind == "each_prompt" else "set"
     policy_mode = str(getattr(model, "policy_mode", "") or "hybrid")
     active_agent = str(getattr(model, "_active_agent_label", "") or "Idle")
     policy_color = {
@@ -181,7 +183,7 @@ def build_channel_metadata(model: Any) -> dict[str, Any]:
         "supervised": "info",
         "auto": "warning",
     }.get(mode, "neutral")
-    autonomous_color = "warning" if autonomous else "neutral"
+    goal_color = "neutral" if goal is None else "info"
 
     items = [
         # Mythic's UI surfaces no readable channel id, which makes "stay in this chat" an
@@ -201,10 +203,10 @@ def build_channel_metadata(model: Any) -> dict[str, Any]:
          "tooltip": "The model this chat is using — click to run /model"},
         {"key": "cfg_mode", "label": "Mode", "value": mode, "color": mode_color, "order": 3,
          "click": "/mode", "click_confirmation_text": "Run /mode to show or change Sage's mode?",
-         "tooltip": "Supervised or autonomous — click to run /mode"},
-        {"key": "cfg_autonomous", "label": "Autonomous", "value": autonomous,
-         "display_value": "on" if autonomous else "off", "color": autonomous_color, "order": 4,
-         "tooltip": "Autonomous solve forced this session"},
+         "tooltip": "Whether actions need approval — click to run /mode"},
+        {"key": "cfg_goal", "label": "Goal", "value": goal_display, "color": goal_color, "order": 4,
+         "click": "/goal", "click_confirmation_text": "Run /goal to show this channel's goal?",
+         "tooltip": "This channel's goal decides when a request stops — click to run /goal"},
         {"key": "mythic_tools", "label": "Mythic Tools", "value": scope_usable_mythic_tools(model),
          "order": 4, "tooltip": "Mythic tools the current bot token can invoke (scope-gated)"},
         {"key": "mcp_servers", "label": "MCP Servers", "value": mcp_servers, "order": 10,

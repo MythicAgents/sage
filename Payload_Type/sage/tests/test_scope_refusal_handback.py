@@ -34,6 +34,7 @@ from tests.test_engagement_wiring import _split_issue
 from tests.test_hitl_steer_current_intent import (
     _NativeDriverChat, _NativeScriptedModel, _call, _cards, _input_response,
 )
+from tests.goal_lanes import legacy_goal, seed_legacy_goal  # noqa: E402
 
 ISSUE = "issue_task_and_waitfor_task_output"
 CAPABILITY = "execute_capability"
@@ -119,9 +120,10 @@ async def _drive(tools: MythicTools, script: list, *, prompts: tuple[str, ...] =
     model = model_module.Model(
         provider="openai", model="gpt-4o-mini", system_prompt="offline scope refusal",
         config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
-        task_id=0, agent_task_id="scope-refusal", mode=mode, autonomous_solve=autonomous_solve, operation_id=1,
+        task_id=0, agent_task_id="scope-refusal", mode=mode, goal=legacy_goal(mode, autonomous_solve), operation_id=1,
         channel_id=1, apitoken_id=0,
     )
+    seed_legacy_goal(mode, autonomous_solve, channel_id=1)  # the chat handler reads the channel's goal
     model.mythic_client = tools
     model._payload_names = []
     model.memory = InMemorySaver()

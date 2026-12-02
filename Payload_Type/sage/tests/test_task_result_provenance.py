@@ -18,7 +18,6 @@ def _contract(request_id: str):
         channel_id="channel-58",
         operation_id="operation-4",
         mode="conversation",
-        autonomous_solve=False,
     )
 
 

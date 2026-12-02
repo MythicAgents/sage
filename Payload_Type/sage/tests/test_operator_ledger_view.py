@@ -19,6 +19,7 @@ from ai.langgraph import engagement_state
 from sage_chat import slash
 from sage_chat.headless import build_chat_request
 from tests.esl_fixtures import seed_ledger
+from tests.goal_lanes import EACH_PROMPT_GOAL, legacy_goal  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -195,7 +196,7 @@ def _inventory_model(channel_id):
     m.mode = "supervised"
     m.command_name = "chat"
     m.channel_id = channel_id
-    m._autonomous_solve = False
+    m._request_goal = None
     m._controller_hitl_pending = None
     m._thread_id_override = f"channel-ledger-view-{channel_id}"
     m._running_tasks = set()
@@ -292,7 +293,7 @@ def _fingerprint(mt):
 
 def _state_in(mt, arg, mode="supervised", autonomous_solve=False):
     model = SimpleNamespace(mythic_client=mt, mode=mode, provider="test", model="test", state={},
-                            _autonomous_solve=autonomous_solve)
+                            _request_goal=legacy_goal(mode, autonomous_solve))
     return asyncio.run(slash._handle_state(model, build_chat_request("x", channel_id=5, operation_id=0), arg))
 
 
@@ -337,7 +338,7 @@ def _summary_model(mt, mode="supervised", autonomous_solve=False):
     model.mythic_client = mt
     model.channel_id = 7
     model.mode = mode
-    model._autonomous_solve = autonomous_solve
+    model._request_goal = EACH_PROMPT_GOAL if (autonomous_solve) else None
     return model
 
 

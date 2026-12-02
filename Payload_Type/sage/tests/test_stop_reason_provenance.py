@@ -212,7 +212,6 @@ def _request_contract(request_id):
         channel_id="channel-9",
         operation_id="operation-4",
         mode="supervised",
-        autonomous_solve=False,
     )
 
 

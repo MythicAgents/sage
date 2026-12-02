@@ -65,7 +65,7 @@ def test_two_consultations_share_supervisor_conversation_and_stop(monkeypatch):
         model._bloodhound_server_is_locally_pinned = lambda server: server == "offline-graph"
         contract = build_request_contract(
             request_id="chat:1:request:1", channel_id="1", operation_id="operation-1",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         )
         model.install_request_contract(contract)
         operator = HumanMessage(
@@ -130,7 +130,7 @@ def test_prior_return_is_charged_only_to_current_request(
         model._bloodhound_server_is_locally_pinned = lambda server: server == "offline-graph"
         contract = build_request_contract(
             request_id="chat:1:request:1", channel_id="1", operation_id="operation-1",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         )
         model.install_request_contract(contract)
         operator = HumanMessage(content="Assess graph.", additional_kwargs={
@@ -197,7 +197,7 @@ def test_parallel_consultations_are_rejected_before_worker_dispatch(monkeypatch)
         model._bloodhound_server_is_locally_pinned = lambda server: server == "offline-graph"
         contract = build_request_contract(
             request_id="chat:1:request:1", channel_id="1", operation_id="operation-1",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         )
         model.install_request_contract(contract)
         operator = HumanMessage(content="Assess graph.", additional_kwargs={
@@ -248,7 +248,7 @@ def test_local_handback_and_tool_read_return_together(monkeypatch):
         model._bloodhound_server_is_locally_pinned = lambda server: server == "offline-graph"
         contract = build_request_contract(
             request_id="chat:1:request:1", channel_id="1", operation_id="operation-1",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         )
         model.install_request_contract(contract)
         operator = HumanMessage(content="Read the graph and report remaining work.",
@@ -300,7 +300,7 @@ def test_completion_errors_allow_explicit_synthesis_retry(monkeypatch):
         model._bloodhound_server_is_locally_pinned = lambda server: server == "offline-graph"
         contract = build_request_contract(
             request_id="chat:1:request:1", channel_id="1", operation_id="operation-1",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         )
         model.install_request_contract(contract)
         operator = HumanMessage(content="Report current graph state.", additional_kwargs={
@@ -351,7 +351,7 @@ def test_steer_after_first_return_does_not_reset_second_return_limit(monkeypatch
     async def run():
         contract = build_request_contract(
             request_id="chat:1:request:1", channel_id="1", operation_id="operation-1",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         )
         operator = HumanMessage(content="Assess graph paths.", additional_kwargs={
             "_operator_input": True, "_request_id": contract.request_id,
@@ -451,7 +451,7 @@ def test_nested_guarded_read_interrupt_reaches_native_checkpoint(monkeypatch, tm
         model._bloodhound_server_is_locally_pinned = lambda server: server == "offline-graph"
         contract = build_request_contract(
             request_id="chat:1:request:1", channel_id="1", operation_id="operation-1",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         )
         model.install_request_contract(contract)
         operator = HumanMessage(content="Read graph domains.", additional_kwargs={

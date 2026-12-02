@@ -22,6 +22,7 @@ from ai.langgraph.request_contract import (
     admit_action,
     build_request_contract,
 )
+from tests.goal_lanes import legacy_goal  # noqa: E402
 
 
 def _action(action_id="a", **overrides):
@@ -43,7 +44,6 @@ def _contract(mode="supervised", **overrides):
         "channel_id": "channel-9",
         "operation_id": "operation-4",
         "mode": mode,
-        "autonomous_solve": mode == "auto",
     }
     values.update(overrides)
     return build_request_contract(**values)
@@ -204,7 +204,7 @@ def test_lane_is_derived_only_from_typed_transport(mode, autonomous, expected_la
         channel_id="c",
         operation_id="o",
         mode=mode,
-        autonomous_solve=autonomous,
+        goal=legacy_goal(mode, autonomous),
     )
     assert contract.lane == expected_lane
 
@@ -219,7 +219,7 @@ def test_builder_has_no_prompt_or_classifier_authority_input():
 @pytest.mark.parametrize("objective_led", [False, True])
 def test_supervised_objective_changes_termination_without_granting_approval(objective_led):
     action = _action("guarded", name="issue_task")
-    contract = _contract(autonomous_solve=objective_led)
+    contract = _contract(goal=legacy_goal("supervised", objective_led))
     assert contract.lane == RequestLane.SUPERVISED_WORKFLOW
     assert contract.stop_condition.kind == (
         StopConditionKind.OBJECTIVE_PROVED
@@ -386,14 +386,16 @@ def test_scope_is_exact_for_callback_and_target():
 
 
 def test_type_exact_revision_and_autonomy_fields_fail_closed():
-    with pytest.raises(ValueError, match="boolean"):
-        build_request_contract(
-            request_id="r",
-            channel_id="c",
-            operation_id="o",
-            mode="supervised",
-            autonomous_solve=1,
-        )
+    # The goal is typed: goal text, or a truthy flag where the goal belongs, fails closed.
+    for untyped in ("Obtain domain admin on example.test", 1, True):
+        with pytest.raises(ValueError, match="RequestGoal"):
+            build_request_contract(
+                request_id="r",
+                channel_id="c",
+                operation_id="o",
+                mode="supervised",
+                goal=untyped,
+            )
     with pytest.raises(ValueError, match="integer"):
         replace(_contract(), revision=True)
 

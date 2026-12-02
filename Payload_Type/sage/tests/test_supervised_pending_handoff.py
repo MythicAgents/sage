@@ -323,7 +323,7 @@ def _handback_model(request_id: str) -> tuple[Model, MythicTools]:
     model._payload_names = []
     contract = build_request_contract(
         request_id=request_id, channel_id="1", operation_id="1",
-        mode="supervised", autonomous_solve=False,
+        mode="supervised", 
     )
     model.install_request_contract(contract)
     model._install_turn_authority(authority_from_request_contract(contract))

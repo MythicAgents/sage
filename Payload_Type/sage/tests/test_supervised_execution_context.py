@@ -22,7 +22,7 @@ ACTION = {"name": "issue_task_and_waitfor_task_output",
 def _model(request_id="request-1"):
     contract = build_request_contract(
         request_id=request_id, channel_id="channel-1", operation_id="operation-1",
-        mode="supervised", autonomous_solve=False,
+        mode="supervised", 
         requested_actions=(action_spec_from_tool_call(ACTION),),
     )
     model = Model.__new__(Model)
@@ -177,7 +177,7 @@ def test_paired_accepted_output_is_bounded_untrusted_data_and_keeps_source_ident
     model.state["supervisor_messages"].append(evidence_message)
     next_contract = build_request_contract(
         request_id="request-2", channel_id="channel-1", operation_id="operation-1",
-        mode="supervised", autonomous_solve=False,
+        mode="supervised", 
     )
     model._request_contract = next_contract
     assert model._supervised_task_output_evidence("request-2") == []
@@ -342,7 +342,7 @@ def test_multi_option_card_projects_only_exact_selected_action():
               "args": {**ACTION["args"], "command": "hostname"}}
     contract = build_request_contract(
         request_id="request-1", channel_id="channel-1", operation_id="operation-1",
-        mode="supervised", autonomous_solve=False,
+        mode="supervised", 
         requested_actions=(action_spec_from_tool_call(ACTION),
                            action_spec_from_tool_call(second)),
     )
@@ -376,7 +376,7 @@ def test_new_request_can_repeat_same_action_without_inheriting_old_observation()
 
     next_contract = build_request_contract(
         request_id="request-2", channel_id="channel-1", operation_id="operation-1",
-        mode="supervised", autonomous_solve=False,
+        mode="supervised", 
         requested_actions=(action_spec_from_tool_call(ACTION),),
     )
     model._request_execution_digest = model._request_contract.digest

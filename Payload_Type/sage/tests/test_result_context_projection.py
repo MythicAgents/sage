@@ -41,6 +41,7 @@ from tests import test_partial_verdict_report as partial_module
 from tests.test_hitl_steer_current_intent import _NativeScriptedModel, _call
 from tests.test_partial_verdict_report import LEAD, NARRATIVES, _dcsync_client, _requests
 from tests.test_supervised_catalog_step_binding import _run, _select
+from tests.goal_lanes import legacy_goal  # noqa: E402
 
 SEGMENTS = {segment["id"]: segment for segment in json.loads(
     (Path(__file__).parent / "fixtures/model_input_boundaries/reserved_result_contexts.json").read_text())["segments"]}
@@ -80,7 +81,7 @@ def _model(request_id: str, *, mode: str = "supervised", autonomous_solve: bool 
     model._supervised_execution_context = lambda: ""
     model._supervised_step_budget_line = lambda *args: ""
     model._request_contract = build_request_contract(
-        request_id=request_id, channel_id=1, operation_id=1, mode=mode, autonomous_solve=autonomous_solve)
+        request_id=request_id, channel_id=1, operation_id=1, mode=mode, goal=legacy_goal(mode, autonomous_solve))
     return model
 
 

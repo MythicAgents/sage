@@ -241,7 +241,7 @@ async def run_scenario(scenario: dict, profile: dict, transport: Any, usage: Any
             os.environ.pop(variable, None)
         model = Model(provider=profile["provider"], model=profile["model"], system_prompt="",
                       config={"configurable": {"api_key": profile["API_KEY"], "base_url": profile["API_ENDPOINT"]}},
-                      task_id=0, agent_task_id="step-budget-check", mode="supervised", autonomous_solve=False,
+                      task_id=0, agent_task_id="step-budget-check", mode="supervised",
                       operation_id=1, channel_id=scenario["channel"], apitoken_id=0)
         provider = Model._get_base_chat_model(model)  # the route exactly as Sage builds it
         hybrid = HybridModel(script=_script(scenario), provider=provider, calls=[])

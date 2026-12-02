@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ai.langgraph.model import Model  # noqa: E402
 from ai.langgraph import model as model_module  # noqa: E402
+from tests.goal_lanes import EACH_PROMPT_GOAL  # noqa: E402
 
 # Unroutable on purpose: if graph construction ever starts making a real call, it fails fast and
 # loudly here rather than silently depending on the operator's VPN.
@@ -98,10 +99,11 @@ def test_the_error_handler_is_async():
     [
         {},
         {"mode": "supervised"},
-        {"autonomous_solve": True},
+        {"mode": "supervised", "goal": EACH_PROMPT_GOAL},
+        {"mode": "supervised", "goal": "Obtain domain admin on example.test"},
         {"max_steps": 0},
     ],
-    ids=["default", "supervised", "autonomous", "unbounded_steps"],
+    ids=["default", "supervised", "autonomous", "supervised_goal_text", "unbounded_steps"],
 )
 def test_the_graph_builds_across_turn_configurations(kwargs):
     """`_rebuild_graph` branches on turn configuration, so one build proves only one path.

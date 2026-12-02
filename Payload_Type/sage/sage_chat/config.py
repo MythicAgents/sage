@@ -423,18 +423,19 @@ def build_bloodhound_env(request: ChatRequest) -> dict[str, str]:
     return resolved
 
 
-def _autonomous_solve_requested(config: Any, secrets: Any) -> bool:
-    return _resolve_bool(config, secrets, "autonomous_solve", env_key="autonomous_solve", default=False)
+def legacy_autonomous_solve_requested(request: ChatRequest) -> bool:
+    """Whether the retired Autonomous Solve setting resolves on (config, secret, env), in a mode it acted in.
 
-
-def autonomous_solve_ignored(request: ChatRequest) -> bool:
-    """True when the Autonomous Solve toggle is on but Mode=Conversation keeps the channel read-only."""
+    Read only by the one-time migration to a channel goal. The setting is no longer declared: Mythic's settings
+    dialog drops it on the next save, so a channel keeps its behaviour only through the migrated goal entry.
+    Conversation never acted on it, so it never migrates.
+    """
     config = ChatConfigView.from_request(request)
     secrets = ChatSecretView.from_request(request)
     mode = _resolve(config, secrets, "mode", env_key="mode", default="conversation").lower()
-    if mode not in ("conversation", "supervised", "auto"):
-        mode = "conversation"
-    return mode == "conversation" and _autonomous_solve_requested(config, secrets)
+    if mode not in ("supervised", "auto"):
+        return False
+    return _resolve_bool(config, secrets, "autonomous_solve", env_key="autonomous_solve", default=False)
 
 
 def build_model_kwargs(request: ChatRequest) -> dict[str, Any]:
@@ -459,12 +460,7 @@ def build_model_kwargs(request: ChatRequest) -> dict[str, Any]:
     mode = _resolve(config, secrets, "mode", env_key="mode", default="conversation").lower()
     if mode not in ("conversation", "supervised", "auto"):
         mode = "conversation"
-    # Both legacy controls coexist (ChatArguments shipped `mode` AND `autonomous_solve`): Mode=Autonomous
-    # always enables objective solving; the toggle adds it to supervised. Conversation is read-only, so
-    # the toggle never widens it — the service tells the operator once that it was ignored.
-    autonomous_solve = mode == "auto" or (
-        mode == "supervised" and _autonomous_solve_requested(config, secrets)
-    )
+    # Mode answers authority only. When a request stops comes from the channel goal (`/goal`), per request.
     policy_mode_requested = _resolve(
         config,
         secrets,
@@ -511,7 +507,6 @@ def build_model_kwargs(request: ChatRequest) -> dict[str, Any]:
         "task_id": 0,
         "agent_task_id": "",
         "mode": mode,
-        "autonomous_solve": autonomous_solve,
         "policy_mode": policy_mode,
         "policy_mode_requested": policy_mode_requested,
         "policy_mode_resolution": policy_mode_resolution,

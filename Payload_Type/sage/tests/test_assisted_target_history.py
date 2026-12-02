@@ -44,6 +44,7 @@ from sage_chat.session import drop_channel_session  # noqa: E402
 from tests.test_hitl_steer_current_intent import (  # noqa: E402
     _NativeDriverChat, _NativeScriptedModel, _call, _cards, _input_response,
 )
+from tests.goal_lanes import legacy_goal, seed_legacy_goal  # noqa: E402
 
 DOMAIN = "branch.example.test"
 HOST = "dc01.branch.example.test"
@@ -99,9 +100,10 @@ def _build(script: list, *, mode: str, autonomous_solve: bool, sqlite: bool, cha
     model = model_module.Model(
         provider="openai", model="gpt-4o-mini", system_prompt="offline target history",
         config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
-        task_id=0, agent_task_id="target-history", mode=mode, autonomous_solve=autonomous_solve,
+        task_id=0, agent_task_id="target-history", mode=mode, goal=legacy_goal(mode, autonomous_solve),
         operation_id=1, channel_id=channel_id, apitoken_id=0,
     )
+    seed_legacy_goal(mode, autonomous_solve, channel_id=channel_id)  # the chat handler reads the channel's goal
     sink = MagicMock()
     # The real supervised issue preparation, with the live-command and schema lookups answered offline.
     preparer = MythicTools(agent_task_id="offline-target-history")
@@ -461,7 +463,7 @@ def _seam(history: list, *, mode: str = "supervised", channel: str = "1", operat
         model.mythic_client = SimpleNamespace(
             _recon_snapshot_cache={("list_callbacks", "all"): [{"id": 5, "host": "WORKSTATION-5"}]})
         contract = build_request_contract(request_id=f"chat:{channel}:request:3", channel_id=channel,
-                                          operation_id=operation, mode=mode, autonomous_solve=False)
+                                          operation_id=operation, mode=mode)
         model.install_request_contract(contract)
         model.state["supervisor_messages"] = [
             SystemMessage(content="supervisor"), *history, _operator(current, contract.request_id, seq=50)]

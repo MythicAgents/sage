@@ -145,7 +145,7 @@ class _ZeroProgressAgent:
 
 def _fresh_model():
     m = Model.__new__(Model)
-    m._autonomous_solve = False
+    m._request_goal = None
     m._message_seq = 3
     m.state = {"_message_seq": 3}
     m.llm = None

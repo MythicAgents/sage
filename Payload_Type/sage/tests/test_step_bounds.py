@@ -731,9 +731,10 @@ async def _native(script: list, decision: str, *, clock: dict | None = None, mod
     model = model_module.Model(
         provider="openai", model="gpt-4o-mini", system_prompt="offline step bounds",
         config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
-        task_id=0, agent_task_id="step-bounds", mode=mode, autonomous_solve=autonomous_solve, operation_id=1,
+        task_id=0, agent_task_id="step-bounds", mode=mode, goal=legacy_goal(mode, autonomous_solve), operation_id=1,
         channel_id=1, apitoken_id=0,
     )
+    seed_legacy_goal(mode, autonomous_solve, channel_id=1)  # the chat handler reads the channel's goal
     sink = MagicMock()
     preparer = MythicTools(agent_task_id="offline-step-bounds")
     preparer.client = object()
@@ -1337,6 +1338,7 @@ def test_a_conversation_request_gets_no_guarded_execution_or_recovery(monkeypatc
 # --- capability grounding + recoverable refusal ------------------------------------------------------------
 
 from ai.langgraph import capabilities as _caps  # noqa: E402
+from tests.goal_lanes import legacy_goal, seed_legacy_goal  # noqa: E402
 
 
 class _GroundRecord:
@@ -1564,9 +1566,10 @@ async def _rescope_run(mt, split_issue, script: list, *, mode: str = "supervised
     model = model_module.Model(
         provider="openai", model="gpt-4o-mini", system_prompt="offline re-scope",
         config={"configurable": {"api_key": "offline-only", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
-        task_id=0, agent_task_id="rescope", mode=mode, autonomous_solve=autonomous_solve, operation_id=1,
+        task_id=0, agent_task_id="rescope", mode=mode, goal=legacy_goal(mode, autonomous_solve), operation_id=1,
         channel_id=1, apitoken_id=0,
     )
+    seed_legacy_goal(mode, autonomous_solve, channel_id=1)  # the chat handler reads the channel's goal
     model.mythic_client = mt
     model._payload_names = []
     model.memory = InMemorySaver()

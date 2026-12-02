@@ -14,11 +14,12 @@ from ai.langgraph import model as model_mod  # noqa: E402
 from ai.langgraph.model import Model, _coerce_prompt_text  # noqa: E402
 from ai.langgraph.request_contract import build_request_contract  # noqa: E402
 from ai.langgraph.turn_authority import authority_from_request_contract  # noqa: E402
+from tests.goal_lanes import EACH_PROMPT_GOAL, legacy_goal  # noqa: E402
 
 
 def _typed_model(mode: str, *, autonomous_solve: bool = False) -> Model:
     m = object.__new__(Model)
-    m._autonomous_solve = autonomous_solve
+    m._request_goal = EACH_PROMPT_GOAL if (autonomous_solve) else None
     m.mode = mode
     m.command_name = "chat"
     m._request_contract = build_request_contract(
@@ -26,7 +27,7 @@ def _typed_model(mode: str, *, autonomous_solve: bool = False) -> Model:
         channel_id="channel",
         operation_id="operation",
         mode=mode,
-        autonomous_solve=autonomous_solve,
+        goal=legacy_goal(mode, autonomous_solve),
     )
     m._turn_authority = authority_from_request_contract(m._request_contract)
     return m

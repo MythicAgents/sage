@@ -26,6 +26,7 @@ from sage_chat.operation_memory_runtime import (
 from sage_chat.operation_memory_source import MythicOperationMemorySource
 from sage_chat.operation_reasoner import OperationFindingReasoner
 from sage_chat.watcher_control import WatcherChannel
+from tests.goal_lanes import EACH_PROMPT_GOAL  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -761,7 +762,7 @@ def test_assembled_supervised_assess_is_exact_scoped_read_only_and_restart_safe(
 
         model = FakeModel(recorded)
         model.mode = "supervised"
-        model._autonomous_solve = False
+        model._request_goal = None
         chat = DriverChat(model, runtime)
         await chat.chat(
             build_chat_request(
@@ -804,7 +805,7 @@ def test_assembled_supervised_assess_is_exact_scoped_read_only_and_restart_safe(
         assert model.invocations == []
 
         model.mode = "auto"
-        model._autonomous_solve = True
+        model._request_goal = EACH_PROMPT_GOAL
         await chat.chat(
             build_chat_request(
                 f"ASSESS {finding.finding_id}",
@@ -816,7 +817,7 @@ def test_assembled_supervised_assess_is_exact_scoped_read_only_and_restart_safe(
         assert model.invocations == []
 
         model.mode = "supervised"
-        model._autonomous_solve = False
+        model._request_goal = None
         await chat.chat(
             build_chat_request(
                 f"please assess {finding.finding_id}",
@@ -840,7 +841,7 @@ def test_assembled_supervised_assess_is_exact_scoped_read_only_and_restart_safe(
         restarted = OperationMemoryRuntime(db_path, source_factory=recorded.source)
         restart_model = FakeModel(recorded)
         restart_model.mode = "supervised"
-        restart_model._autonomous_solve = False
+        restart_model._request_goal = None
         restart_chat = DriverChat(restart_model, restarted)
         await restart_chat.chat(
             build_chat_request(

@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ai.langgraph.model import Model  # noqa: E402
 from ai.bloodhound_config import REQUIRED_BLOODHOUND_TOOLS  # noqa: E402
+from tests.goal_lanes import EACH_PROMPT_GOAL  # noqa: E402
 
 _DEAD_ENDPOINT = "http://127.0.0.1:9/v1"
 
@@ -122,7 +123,7 @@ def test_the_graph_has_the_same_nodes_with_and_without_bloodhound(
 
 @pytest.mark.parametrize(
     "kwargs",
-    [{}, {"mode": "supervised"}, {"autonomous_solve": True}],
+    [{}, {"mode": "supervised"}, {"mode": "supervised", "goal": EACH_PROMPT_GOAL}],
     ids=["conversation", "supervised", "autonomous"],
 )
 def test_the_graph_still_builds_without_bloodhound_in_every_mode(without_bloodhound, kwargs) -> None:

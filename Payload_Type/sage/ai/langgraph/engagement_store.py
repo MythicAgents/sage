@@ -222,6 +222,29 @@ class Actor:
 SAGE_ACTOR = Actor(kind="sage")
 
 
+GOAL_KINDS = ("text", "each_prompt", "cleared")
+GOAL_SOURCES = ("operator", "auto", "migrated")
+
+
+@dataclass(frozen=True)
+class ChannelGoal:
+    """One recorded channel goal entry. ``kind == "cleared"`` records that the channel has no goal."""
+
+    id: int
+    mythic_operation_id: int
+    channel_id: int
+    kind: str
+    text: str
+    source: str
+    actor: str
+    request_id: str
+    recorded_at: str
+
+    @property
+    def active(self) -> bool:
+        return self.kind != "cleared"
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -388,6 +411,26 @@ _SCHEMA = (
         updated_at TEXT NOT NULL,
         UNIQUE (operation_id, observation_id)
     )""",
+    # One explicit goal per channel, with history (decision D16). Keyed by Mythic's own operation and channel ids so
+    # a goal can be set before a session exists. Append-only: the newest row is the channel's current goal, and a
+    # request's contract pins the row id it was built with.
+    """CREATE TABLE IF NOT EXISTS channel_goals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        mythic_operation_id INTEGER NOT NULL,
+        channel_id INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('text', 'each_prompt', 'cleared')),
+        text TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL CHECK (source IN ('operator', 'auto', 'migrated')),
+        actor TEXT NOT NULL DEFAULT '',
+        request_id TEXT NOT NULL DEFAULT '',
+        recorded_at TEXT NOT NULL,
+        CHECK ((kind = 'text') = (text <> ''))
+    )""",
+    "CREATE INDEX IF NOT EXISTS channel_goals_channel ON channel_goals(mythic_operation_id, channel_id, id)",
+    """CREATE TRIGGER IF NOT EXISTS channel_goals_append_only_update BEFORE UPDATE ON channel_goals
+        BEGIN SELECT RAISE(ABORT, 'channel_goals is append-only'); END""",
+    """CREATE TRIGGER IF NOT EXISTS channel_goals_append_only_delete BEFORE DELETE ON channel_goals
+        BEGIN SELECT RAISE(ABORT, 'channel_goals is append-only'); END""",
     "CREATE INDEX IF NOT EXISTS esl_observations_join ON esl_observations(operation_id, kind, join_state, id)",
     "CREATE INDEX IF NOT EXISTS esl_events_row ON esl_events(row_id, id)",
     """CREATE TRIGGER IF NOT EXISTS esl_events_append_only_update BEFORE UPDATE ON esl_events
@@ -1000,6 +1043,102 @@ class EngagementStore:
                     (op["id"], name, value, stamp),
                 )
         return objective, source
+
+    # ── channel goals ─────────────────────────────────────────────────────────────────────
+    def record_channel_goal(
+        self,
+        mythic_operation_id: int,
+        channel_id: int,
+        *,
+        kind: str,
+        text: str = "",
+        source: str,
+        actor: str = "",
+        request_id: str = "",
+        only_if_unset: bool = False,
+        only_if_changed: bool = False,
+    ) -> ChannelGoal | None:
+        """Append one goal entry and return it; ``None`` when a condition kept the current entry.
+
+        ``only_if_unset`` writes only for a channel with no goal history at all (the one-time migration).
+        ``only_if_changed`` writes only when the newest entry differs in kind or text. Both are checked in the
+        write transaction.
+        """
+        normalized_text = " ".join(str(text or "").split()) if kind == "text" else ""
+        if kind not in GOAL_KINDS or source not in GOAL_SOURCES:
+            raise ValueError(f"unsupported channel goal {kind!r} from {source!r}")
+        if kind == "text" and not normalized_text:
+            raise ValueError("a text goal needs text")
+        with self._transaction(write=True) as connection:
+            current = _newest_goal(connection, int(mythic_operation_id), int(channel_id))
+            if only_if_unset and current is not None:
+                return None
+            if only_if_changed and current is not None and (current.kind, current.text) == (kind, normalized_text):
+                return None
+            cursor = connection.execute(
+                "INSERT INTO channel_goals (mythic_operation_id, channel_id, kind, text, source, actor, request_id, "
+                "recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(mythic_operation_id), int(channel_id), kind, normalized_text, source, str(actor or ""),
+                 str(request_id or ""), now_iso()),
+            )
+            row = connection.execute("SELECT * FROM channel_goals WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return _goal_from_row(row)
+
+    def channel_goal(self, mythic_operation_id: int, channel_id: int) -> ChannelGoal | None:
+        """The channel's newest goal entry (possibly ``cleared``), or ``None`` when it never had one."""
+        history = self.channel_goal_history(mythic_operation_id, channel_id, limit=1)
+        return history[0] if history else None
+
+    def channel_goal_entry(self, goal_id: int) -> ChannelGoal | None:
+        """One goal entry by id (entries never change, so the id pins its text)."""
+        if not self.path.exists():
+            return None
+        with self._transaction(write=False) as connection:
+            if not _has_table(connection, "channel_goals"):
+                return None
+            row = connection.execute("SELECT * FROM channel_goals WHERE id = ?", (int(goal_id),)).fetchone()
+        return _goal_from_row(row) if row is not None else None
+
+    def channel_goal_history(self, mythic_operation_id: int, channel_id: int, *, limit: int = 5) -> list[ChannelGoal]:
+        """Newest first. A store file or table that does not exist yet means no goal history."""
+        if not self.path.exists():
+            return []
+        with self._transaction(write=False) as connection:
+            if not _has_table(connection, "channel_goals"):
+                return []
+            rows = connection.execute(
+                "SELECT * FROM channel_goals WHERE mythic_operation_id = ? AND channel_id = ? ORDER BY id DESC LIMIT ?",
+                (int(mythic_operation_id), int(channel_id), max(1, int(limit))),
+            ).fetchall()
+        return [_goal_from_row(row) for row in rows]
+
+
+def _has_table(connection: sqlite3.Connection, name: str) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+    ).fetchone() is not None
+
+
+def _goal_from_row(row: sqlite3.Row) -> ChannelGoal:
+    return ChannelGoal(
+        id=int(row["id"]),
+        mythic_operation_id=int(row["mythic_operation_id"]),
+        channel_id=int(row["channel_id"]),
+        kind=str(row["kind"]),
+        text=str(row["text"] or ""),
+        source=str(row["source"]),
+        actor=str(row["actor"] or ""),
+        request_id=str(row["request_id"] or ""),
+        recorded_at=str(row["recorded_at"]),
+    )
+
+
+def _newest_goal(connection: sqlite3.Connection, mythic_operation_id: int, channel_id: int) -> ChannelGoal | None:
+    row = connection.execute(
+        "SELECT * FROM channel_goals WHERE mythic_operation_id = ? AND channel_id = ? ORDER BY id DESC LIMIT 1",
+        (mythic_operation_id, channel_id),
+    ).fetchone()
+    return _goal_from_row(row) if row is not None else None
 
 
 def _schema_migration_actor() -> Actor:

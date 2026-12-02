@@ -2293,12 +2293,15 @@ class MythicTools:
         # (auto-adopted from a solve prompt), or "" (none/legacy). Legacy/provenance-less objectives are
         # treated as operator (sticky) — a new autonomous seed supersedes ONLY a prior autonomous_seed one.
         self._engagement_objective_source: str = ""
-        # An autonomous-solve prompt seeded by Model.invoke(): for autonomous_solve the prompt IS the
+        # An objective-run prompt seeded by Model.invoke(): for auto and an each-prompt goal the prompt IS the
         # mission, so it is adopted as the engagement objective when none is set (see _engagement_objective).
         # `_persisted` is a one-shot latch so the durable write happens at most once, post key-resolution;
         # Model.invoke() clears it when a NEW (different) seed arrives so a reused client re-adopts.
         self._autonomous_objective_seed: str = ""
         self._autonomous_objective_persisted: bool = False
+        # A supervised request's channel goal text, installed per request by Model.invoke() and its approval
+        # resumes. It outranks the operation's stored objective and is never written to the ledger.
+        self._request_goal_objective: str = ""
         self._pending_engagement_hop = None
         # Registered file references already checked against Mythic filemeta in this Sage process. Payload
         # commands that expose a registered-file selector can lazily resolve those bytes once the file exists
@@ -8248,12 +8251,15 @@ class MythicTools:
         seed to the ledger; it still returns it."""
         if SAGE_ENGAGEMENT_OBJECTIVE:
             return SAGE_ENGAGEMENT_OBJECTIVE
+        goal = self._human_engagement_objective(getattr(self, "_request_goal_objective", ""))
+        if goal:
+            return goal
         objective = self._refresh_engagement_objective_from_ledger()
         # An autonomous solve's prompt IS the mission, so adopt it as the engagement objective — otherwise
         # the only thing here is the opaque `sage-engagement:<task>` fallback, which
         # `engagement_state._objective_is_complete` deliberately never completes, so the solve can never
         # RECOGNIZE the objective and over-reaches until the stall detector halts it. Generic to ANY
-        # autonomous_solve caller (operator, eval harness, production). Precedence: the env wins (above); an
+        # objective-run caller (operator, eval harness, production). Precedence: the env wins (above); an
         # operator `state objective ...` or a legacy/provenance-less ledger objective is STICKY and wins here;
         # a new autonomous seed supersedes ONLY a prior autonomous_seed objective (so a reused client running
         # a fresh solve adopts its own mission instead of bleeding the previous one). The seed is returned
@@ -18931,7 +18937,7 @@ class MythicTools:
                                                                         "output_sha256")}
 
     def _material_use_permitted(self) -> bool:
-        """Reviewed material is an input only in an ordinary supervised request (not Autonomous Solve or auto), read
+        """Reviewed material is an input only in an ordinary supervised request (no channel goal, not auto), read
         from the request contract, never from the call."""
         contract = getattr(self, "_request_contract", None)
         kind = getattr(getattr(getattr(contract, "stop_condition", None), "kind", None), "value", "")

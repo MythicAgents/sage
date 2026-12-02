@@ -11,6 +11,7 @@ import json
 import httpx
 
 import pytest
+from types import SimpleNamespace
 
 import sage_chat.session as chat_session
 from sage_chat.config import build_model_kwargs, resolve_environment_llm_profile
@@ -287,7 +288,6 @@ def test_explicit_auto_recovery_marker_restores_original_objective_and_contract(
             self.provider = kwargs["provider"]
             self.model = kwargs["model"]
             self.mode = "auto"
-            self._autonomous_solve = True
             self.policy_mode = kwargs["policy_mode"]
             self.operation_id = request.OperationID
             self.channel_id = request.ChannelID
@@ -704,7 +704,6 @@ def test_identical_prompt_uses_typed_mode_not_prose_for_lane():
     supervised_model.mode = "supervised"
     auto_model = _FakeModel()
     auto_model.mode = "auto"
-    auto_model._autonomous_solve = True
     prompt = "Explain the current objective."
 
     _run(_DriverChat(supervised_model).chat(build_chat_request(
@@ -1168,7 +1167,6 @@ def test_new_model_records_exact_admission_state(monkeypatch):
             self.provider = "openai"
             self.model = "test-model"
             self.mode = "supervised"
-            self._autonomous_solve = False
 
         async def initialize(self):
             return None
@@ -1205,7 +1203,6 @@ def test_reused_auto_session_is_recreated_for_current_supervised_request(monkeyp
 
     class _Existing:
         mode = "auto"
-        _autonomous_solve = True
         policy_mode = "hybrid"
         _max_steps = 200
         _bloodhound_exact_admission_at_initialize = False
@@ -1238,7 +1235,6 @@ def test_reused_auto_session_is_recreated_for_current_supervised_request(monkeyp
         def __init__(self, **kwargs):
             created.append(kwargs)
             self.mode = kwargs["mode"]
-            self._autonomous_solve = kwargs["autonomous_solve"]
             self.policy_mode = kwargs["policy_mode"]
             self._max_steps = kwargs["max_steps"]
             self.apitoken_id = kwargs["apitoken_id"]
@@ -1263,7 +1259,7 @@ def test_reused_auto_session_is_recreated_for_current_supervised_request(monkeyp
     assert stopped == [True]
     assert dropped == [existing]
     assert replacement.mode == "conversation"
-    assert replacement._autonomous_solve is False
+    assert all("autonomous_solve" not in item for item in created if isinstance(item, dict))
 
 
 def test_reused_session_with_identical_resolved_config_is_preserved(monkeypatch):
@@ -1274,7 +1270,6 @@ def test_reused_session_with_identical_resolved_config_is_preserved(monkeypatch)
 
     class _Existing:
         mode = kwargs["mode"]
-        _autonomous_solve = kwargs["autonomous_solve"]
         policy_mode = kwargs["policy_mode"]
         _max_steps = kwargs["max_steps"]
         _bloodhound_exact_admission_at_initialize = False
@@ -1303,7 +1298,10 @@ def test_reused_session_with_identical_resolved_config_is_preserved(monkeypatch)
     ("config", "override_mode", "expected_autonomy"),
     (
         ({"mode": "supervised", "autonomous_solve": "false"}, "auto", True),
+        # Migrated on the channel's first request: each prompt stays the goal, so supervised still pursues it.
         ({"mode": "auto", "autonomous_solve": "true"}, "supervised", True),
+        # No goal: `/mode supervised` grants approval-gated authority only; the request stops when its actions do.
+        ({"mode": "auto"}, "supervised", False),
     ),
 )
 def test_slash_mode_override_reuses_unchanged_base_request_with_bound_autonomy(
@@ -1315,21 +1313,22 @@ def test_slash_mode_override_reuses_unchanged_base_request_with_bound_autonomy(
     import sage_chat.service as service
     from sage_chat.slash import _handle_mode
 
+    from sage_chat.channel_goal import migrate_legacy_autonomous_solve
+
     request = build_chat_request("next turn", channel_id=807, request_id=2, config=config)
     kwargs = service.build_model_kwargs(request)
     signature = service._model_config_signature(kwargs)
     ensure_calls = []
+    migrate_legacy_autonomous_solve(request)  # what the handler does before any session is reused
 
     class _Existing:
         mode = kwargs["mode"]
-        _autonomous_solve = kwargs["autonomous_solve"]
         policy_mode = kwargs["policy_mode"]
         _max_steps = kwargs["max_steps"]
         _bloodhound_exact_admission_at_initialize = True
         apitoken_id = request.APITokenID
         operation_id = request.OperationID
         _chat_request_config_signature = signature
-        _chat_request_base_autonomous_solve = kwargs["autonomous_solve"]
 
     existing = _Existing()
     assert "Mode set" in _handle_mode(existing, override_mode)
@@ -1353,31 +1352,26 @@ def test_slash_mode_override_reuses_unchanged_base_request_with_bound_autonomy(
     assert reused is existing
     assert preexisted is True
     assert reused.mode == override_mode
-    assert reused._autonomous_solve is expected_autonomy
     assert reused._chat_mode_override == override_mode
-    assert reused._chat_mode_override_base_autonomous_solve is kwargs["autonomous_solve"]
-    assert ensure_calls == ([True] if expected_autonomy else [])
+    assert ensure_calls == [expected_autonomy]  # an objective run requires BloodHound; otherwise a fail-soft keep-warm
 
 
-def test_slash_supervised_restores_bound_base_autonomy_after_auto_override():
+def test_slash_mode_changes_authority_only_and_binds_the_override_to_the_base_config():
     from sage_chat.slash import _handle_mode
 
     class _Existing:
         mode = "supervised"
-        _autonomous_solve = False
         _chat_request_config_signature = "base-signature"
-        _chat_request_base_autonomous_solve = False
 
     existing = _Existing()
     assert "Mode set" in _handle_mode(existing, "auto")
     assert existing.mode == "auto"
-    assert existing._autonomous_solve is True
 
     assert "Mode set" in _handle_mode(existing, "supervised")
     assert existing.mode == "supervised"
-    assert existing._autonomous_solve is False
     assert existing._chat_mode_override_base_signature == "base-signature"
-    assert existing._chat_mode_override_base_autonomous_solve is False
+    # The stop condition is the channel goal's, read per request; `/mode` never touches it.
+    assert not hasattr(existing, "_autonomous_solve") and not hasattr(existing, "_request_goal")
 
 
 def test_slash_conversation_is_exact_and_disables_bound_autonomy():
@@ -1385,14 +1379,11 @@ def test_slash_conversation_is_exact_and_disables_bound_autonomy():
 
     class _Existing:
         mode = "auto"
-        _autonomous_solve = True
         _chat_request_config_signature = "base-signature"
-        _chat_request_base_autonomous_solve = True
 
     existing = _Existing()
     assert "Mode set" in _handle_mode(existing, "conversation")
     assert existing.mode == "conversation"
-    assert existing._autonomous_solve is False
     assert "conversation" in _handle_mode(existing, "")
     assert "Valid: `conversation`, `supervised`, `auto`" in _handle_mode(
         existing,
@@ -1417,7 +1408,6 @@ def test_base_request_config_change_rotates_session_and_clears_slash_mode_overri
 
     class _Existing:
         mode = prior_kwargs["mode"]
-        _autonomous_solve = prior_kwargs["autonomous_solve"]
         policy_mode = prior_kwargs["policy_mode"]
         _max_steps = prior_kwargs["max_steps"]
         _bloodhound_exact_admission_at_initialize = False
@@ -1448,7 +1438,6 @@ def test_base_request_config_change_rotates_session_and_clears_slash_mode_overri
     class _Model:
         def __init__(self, **kwargs):
             self.mode = kwargs["mode"]
-            self._autonomous_solve = kwargs["autonomous_solve"]
             self.policy_mode = kwargs["policy_mode"]
             self._max_steps = kwargs["max_steps"]
             self.apitoken_id = kwargs["apitoken_id"]
@@ -1475,7 +1464,6 @@ def test_base_request_config_change_rotates_session_and_clears_slash_mode_overri
     assert replacement.mode == "conversation"
     assert replacement._chat_mode_override == ""
     assert replacement._chat_mode_override_base_signature == ""
-    assert replacement._chat_mode_override_base_autonomous_solve is None
     assert replacement._chat_request_config_signature == service._model_config_signature(
         service.build_model_kwargs(current_request)
     )
@@ -2444,11 +2432,11 @@ def test_config_precedence_config_over_secret_over_env(monkeypatch):
     assert kwargs["operation_id"] == req.OperationID
 
 
-def test_mode_auto_sets_autonomous_solve():
+def test_mode_auto_needs_no_autonomy_flag():
     req = build_chat_request("hi", config={"mode": "auto"})
     kwargs = build_model_kwargs(req)
     assert kwargs["mode"] == "auto"
-    assert kwargs["autonomous_solve"] is True
+    assert "autonomous_solve" not in kwargs  # auto's lane and stop come from Mode alone
 
 
 def test_build_model_kwargs_threads_eval_force_prefix_from_channel_config(monkeypatch):
@@ -2503,7 +2491,7 @@ def _slash_req(name, argument="", channel_id=5, request_id=1):
 
 
 def test_slash_commands_declared():
-    assert {c.Name for c in SLASH_COMMANDS} == {"findings", "watcher", "state", "list", "tools", "mode", "model", "stop", "mcp", "bloodhound", "sandbox", "report", "acp"}
+    assert {c.Name for c in SLASH_COMMANDS} == {"findings", "watcher", "state", "list", "tools", "mode", "goal", "model", "stop", "mcp", "bloodhound", "sandbox", "report", "acp"}
 
 
 def test_slash_findings_is_canonical_with_hidden_singular_alias():
@@ -2554,19 +2542,15 @@ def test_slash_mode_show_then_set():
 
     class _M:
         mode = "supervised"
-        _autonomous_solve = False
         _chat_request_config_signature = "base-signature"
-        _chat_request_base_autonomous_solve = False
 
     m = _M()
     _run(handle_slash(chat, _slash_req("mode"), m, "slash:1"))
     assert "supervised" in chat.emissions[-1]["content"]
     _run(handle_slash(chat, _slash_req("mode", "auto"), m, "slash:2"))
     assert m.mode == "auto"
-    assert m._autonomous_solve is True
     assert m._chat_mode_override == "auto"
     assert m._chat_mode_override_base_signature == "base-signature"
-    assert m._chat_mode_override_base_autonomous_solve is False
 
 
 def test_structured_unknown_slash_names_fail_closed_without_model_fallthrough():
@@ -3420,7 +3404,6 @@ def _install_pending_approval_context(
         channel_id=str(request.ChannelID),
         operation_id=str(request.OperationID),
         mode="supervised",
-        autonomous_solve=False,
     )
     model._request_contract = contract
     action_digest = approval_action_digest(action_requests)
@@ -4552,7 +4535,7 @@ def test_operation_change_cannot_reuse_old_model_state():
 # `verbose` is deliberately NOT here — the chat container always runs full-detail (cards ARE the
 # verbose view), so there is no operator verbose toggle.
 _EXPECTED_CONFIG_OPTIONS = {
-    "provider", "model", "mode", "autonomous_solve", "policy_mode", "max_steps",
+    "provider", "model", "mode", "policy_mode", "max_steps",
     "system_prompt", "API_ENDPOINT", "API_KEY", "SAGE_REASONING_EFFORT",
     "SAGE_PROVIDER_RETRY_POLICY",
     # OpenAI API selection, Daybreak access program and safety identifier (OpenAI Responses support).
@@ -4586,9 +4569,9 @@ def test_secrets_are_optional_not_required():
     assert "API_ENDPOINT" in meta.OptionalUserSecrets
 
 
-def test_autonomous_is_boolean_option_and_verbose_removed():
+def test_autonomous_solve_and_verbose_are_not_declared():
     opts = {o.Name: o for o in SAGE_MODELS[0].Metadata.ConfigurationOptions}
-    assert str(opts["autonomous_solve"].Type) == "boolean"
+    assert "autonomous_solve" not in opts  # retired: a channel goal (`/goal`) sets when a request stops
     assert "verbose" not in opts  # removed — chat container is always full-detail
 
 
@@ -4644,7 +4627,7 @@ def test_provider_is_a_static_chip_and_model_is_the_clickable_metadata_chip():
 
 
 @pytest.mark.parametrize(
-    ("config", "expected_mode", "expected_autonomy"),
+    ("config", "expected_mode", "migrates"),
     (
         ({}, "conversation", False),
         ({"mode": "conversation", "autonomous_solve": "false"}, "conversation", False),
@@ -4652,14 +4635,18 @@ def test_provider_is_a_static_chip_and_model_is_the_clickable_metadata_chip():
         ({"mode": "invalid", "autonomous_solve": "false"}, "conversation", False),
         ({"mode": "supervised", "autonomous_solve": "false"}, "supervised", False),
         ({"mode": "supervised", "autonomous_solve": "true"}, "supervised", True),
-        ({"mode": "auto", "autonomous_solve": "false"}, "auto", True),
+        ({"mode": "auto", "autonomous_solve": "false"}, "auto", False),
         ({"mode": "auto", "autonomous_solve": "true"}, "auto", True),
     ),
 )
-def test_chat_request_mode_and_autonomous_solve_matrix(config, expected_mode, expected_autonomy):
-    kwargs = build_model_kwargs(build_chat_request("hi", config=config))
-    assert kwargs["mode"] == expected_mode
-    assert kwargs["autonomous_solve"] is expected_autonomy
+def test_chat_request_mode_and_retired_autonomous_solve_matrix(config, expected_mode, migrates):
+    from sage_chat.config import legacy_autonomous_solve_requested
+
+    request = build_chat_request("hi", config=config)
+    kwargs = build_model_kwargs(request)
+    assert kwargs["mode"] == expected_mode and "autonomous_solve" not in kwargs
+    # The retired setting is read only to migrate a channel that acted on it to an each-prompt goal.
+    assert legacy_autonomous_solve_requested(request) is migrates
 
 
 def test_runtime_routing_drift_forces_recreation_without_mutating_provider_or_model():
@@ -4668,7 +4655,6 @@ def test_runtime_routing_drift_forces_recreation_without_mutating_provider_or_mo
     kwargs = build_model_kwargs(build_chat_request("hi"))
     runtime = type("Runtime", (), {
         "mode": kwargs["mode"],
-        "_autonomous_solve": kwargs["autonomous_solve"],
         "policy_mode": kwargs["policy_mode"],
         "_max_steps": kwargs["max_steps"],
         "provider": "unchanged-provider",
@@ -5902,7 +5888,7 @@ def test_build_channel_metadata_live_counts(monkeypatch):
         _global_step_count = 7
         model = "claude-sonnet-5"
         mode = "auto"
-        _autonomous_solve = True
+        _request_goal = SimpleNamespace(kind=SimpleNamespace(value="text"))
         policy_mode = "llm"
         _active_agent_label = "Controller"
 
@@ -5918,9 +5904,10 @@ def test_build_channel_metadata_live_counts(monkeypatch):
     # The Model chip shows the model this session invokes and runs /model (model-switch plan).
     assert items["cfg_model"]["value"] == "claude-sonnet-5" and items["cfg_model"]["click"] == "/model"
     assert items["cfg_policy"]["value"] == "llm" and items["cfg_policy"]["color"] == "success"
-    assert items["cfg_policy"]["order"] < items["cfg_mode"]["order"] < items["cfg_autonomous"]["order"]
+    assert items["cfg_policy"]["order"] < items["cfg_mode"]["order"] < items["cfg_goal"]["order"]
     assert items["cfg_mode"]["value"] == "auto" and items["cfg_mode"]["color"] == "warning"
-    assert items["cfg_autonomous"]["display_value"] == "on" and items["cfg_autonomous"]["color"] == "warning"
+    assert items["cfg_goal"]["value"] == "set" and items["cfg_goal"]["click"] == "/goal"
+    assert "cfg_autonomous" not in items
 
 
 def test_build_channel_metadata_rounds_accumulate_across_controller_resets(monkeypatch):
@@ -5955,14 +5942,13 @@ def test_channel_metadata_default_control_colors_are_distinct(monkeypatch):
     class _M:
         model = "test"
         mode = "supervised"
-        _autonomous_solve = False
         policy_mode = "llm"
 
     items = {item["key"]: item for item in build_channel_metadata(_M())["items"]}
     colors = [
         items["cfg_policy"]["color"],
         items["cfg_mode"]["color"],
-        items["cfg_autonomous"]["color"],
+        items["cfg_goal"]["color"],
     ]
     assert colors == ["success", "info", "neutral"]
     assert len(set(colors)) == 3
@@ -5977,7 +5963,6 @@ def test_channel_metadata_labels_hybrid_policy_distinctly(monkeypatch):
 
     class _M:
         mode = "supervised"
-        _autonomous_solve = False
         policy_mode = "hybrid"
 
     items = {item["key"]: item for item in build_channel_metadata(_M())["items"]}

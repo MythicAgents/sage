@@ -262,7 +262,7 @@ def test_unsupported_verb_repair_budget_is_bounded_and_request_scoped(tmp_path, 
     def install(request_id):
         model.install_request_contract(build_request_contract(
             request_id=request_id, channel_id="1", operation_id="inert",
-            mode="supervised", autonomous_solve=False,
+            mode="supervised", 
         ))
 
     def prepare(verb, *, sibling=False, agent="Mythic_Operator"):
@@ -346,7 +346,7 @@ def test_repeated_unsupported_verb_accrues_to_loop_breaker_and_halts(tmp_path, m
     model._stop_requested = False
     model.install_request_contract(build_request_contract(
         request_id="inert-request", channel_id="1", operation_id="inert",
-        mode="supervised", autonomous_solve=False,
+        mode="supervised", 
     ))
 
     def prepare(verb, call_id):
@@ -385,7 +385,7 @@ def test_unsupported_verb_retry_requires_active_request_projection(tmp_path, mon
     model.state = {"_request_id": ""}
     model.install_request_contract(build_request_contract(
         request_id="inert-request", channel_id="1", operation_id="inert",
-        mode="supervised", autonomous_solve=False,
+        mode="supervised", 
     ))
 
     def attempt():

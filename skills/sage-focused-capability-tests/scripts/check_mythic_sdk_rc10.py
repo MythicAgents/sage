@@ -1700,13 +1700,16 @@ try:
     from dotenv_bootstrap import load_sage_dotenv
     load_sage_dotenv(ROOT)
     from mythic_container.ChatBase import ChatRequest
-    from sage_chat.config import build_model_kwargs, resolve_llm_profile
+    from sage_chat.config import build_model_kwargs, legacy_autonomous_solve_requested, resolve_llm_profile
     config, gateway, model = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
     request = ChatRequest(config=config, secrets={})
     profile, kwargs = resolve_llm_profile(request), build_model_kwargs(request)
     sources = dict(profile.sources)
     out["effective"] = {"provider": kwargs["provider"], "model": kwargs["model"], "mode": kwargs["mode"],
-                        "autonomous_solve": kwargs["autonomous_solve"], "max_steps": kwargs["max_steps"],
+                        # Objective lane from settings alone: Autonomous, or the retired toggle a request migrates
+                        # to an each-prompt goal.
+                        "autonomous_solve": kwargs["mode"] == "auto" or legacy_autonomous_solve_requested(request),
+                        "max_steps": kwargs["max_steps"],
                         "endpoint_is_gateway": profile.api_endpoint.rstrip("/") == gateway.rstrip("/"),
                         "api_key_present": bool(profile.api_key)}
     out["sources"] = {f: sources.get(f, "default") for f in ("provider", "model", "api_endpoint", "api_key")}

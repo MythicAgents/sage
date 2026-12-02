@@ -108,7 +108,7 @@ def _model(client, *, loop_breaker=None):
     model._stop_requested = False
     model.install_request_contract(build_request_contract(
         request_id="inert-request", channel_id="1", operation_id="inert",
-        mode="supervised", autonomous_solve=False,
+        mode="supervised", 
     ))
     return model
 

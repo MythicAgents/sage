@@ -94,7 +94,7 @@ async def run_headless_solve(
     api_endpoint: str | None = None,
     api_key: str | None = None,
     mode: str = "auto",
-    autonomous_solve: bool = True,
+    goal: str | None = None,
     policy_mode: str | None = None,
     max_steps: int = 0,
     config: dict | None = None,
@@ -105,6 +105,9 @@ async def run_headless_solve(
     """Run one full autonomous solve in-process; return the terminal status string.
 
     :param objective: the solve objective prompt.
+    :param goal: the run's goal text. Auto pursues ``objective`` and ignores it; supervised needs it for an objective
+        stop (guarded moves still fail closed here, with no approval transport) and stops after the requested actions
+        without it.
     :param client: a pre-authenticated ``mythic`` client (the harness admin login) — injected into the
         Model's tools; no token mint, no channel/task context needed.
     :param operation_id: the Mythic operation id for this run.
@@ -157,7 +160,7 @@ async def run_headless_solve(
         task_id=0,
         agent_task_id="",
         mode=mode,
-        autonomous_solve=autonomous_solve,
+        goal=goal,
         policy_mode=policy_mode,
         max_steps=max_steps,
         response_emitter=_noop_emitter,
