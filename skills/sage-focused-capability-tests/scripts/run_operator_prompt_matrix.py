@@ -659,10 +659,8 @@ async def run_case(case_id, prompt, decision, profile, output_dir, limits, tls_c
                                           "autonomous_solve": False})
                 model._response_emitter = ChatStreamEmitter(chat, stream_request)
                 graph_config = {"configurable": {"thread_id": f"component:{case_id}"}}
-                # The graph breaks before and after each worker step (Sage's step driver resumes it); a component
-                # run takes exactly the starting worker's step: past the break before it, then to the one after.
-                await model.graph.ainvoke(model.state, graph_config, interrupt_before=["Supervisor"])
-                state = await model.graph.ainvoke(None, graph_config, interrupt_before=["Supervisor"])
+                state = await model.graph.ainvoke(model.state, graph_config,
+                    interrupt_before=["Supervisor"])
                 checkpoint = await model.graph.aget_state(graph_config)
                 ledger["component_next"] = list(checkpoint.next)
                 ledger["component_bloodhound_messages"] = [
