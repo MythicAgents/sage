@@ -359,3 +359,29 @@ def test_a_near_match_of_a_recorded_selection_selects_nothing(row, near_match):
         decided_episode = "episode-of-another-request"
     _candidates, selected, _decision = _replay_selection(row, reply, decided_episode=decided_episode)
     assert selected is None
+
+
+# --- what each entry records stays as before ---------------------------------------------------------------------
+
+def test_a_new_request_does_not_copy_the_continuation_flag_into_the_model_state(driver_log):
+    """The main path never mirrored request-control flags from graph events; only the continuation path does."""
+    harness = _Harness([AIMessage(content="", tool_calls=[{
+        "name": "request_continuation", "args": {"summary": "Progress so far."},
+        "id": "call_continuation_1", "type": "tool_call"}])])
+    asyncio.run(harness.run("Keep going on callback 3.", assisted=True))
+
+    assert _graph_seams(driver_log).count("policy_select") >= 1
+    assert not harness.model.state.get("recursion_summary_requested")
+
+
+def test_an_approval_resume_runs_on_a_fresh_graph_budget_and_records_nothing_in_the_mirror(episode, driver_log):
+    async def body():
+        card = await episode.open_card()
+        episode.model._graph_request_steps = 10_000          # the paused request's spent budget
+        mirrored = {key: len(value) for key, value in episode.model.state.items() if isinstance(value, list)}
+        await episode.chat.chat(episode.decision(card, "accept"))
+        assert episode.reads == 1                              # a spent budget did not stop the resume
+        assert episode.model._graph_request_steps < 10_000
+        assert {key: len(value) for key, value in episode.model.state.items()
+                if isinstance(value, list) and key in mirrored} == mirrored
+    _run_episode(episode, body)

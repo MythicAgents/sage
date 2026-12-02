@@ -1771,13 +1771,14 @@ class _GraphStepPolicy:
     step_kind = "delegation"
 
     def __init__(self, model: "Model", thread_id: str, first_input: Any, *, resume_first: bool = False,
-                 after_approval: bool = False, stop_notice: bool = True) -> None:
+                 after_approval: bool = False, stop_notice: bool = True, mirror: str = "request") -> None:
         self._model = model
         self._thread_id = thread_id
         self._pending_input = first_input
         self._resume_first = resume_first
         self._after_approval = after_approval
         self._stop_notice = stop_notice
+        self._mirror = mirror
 
     async def _phase(self) -> str:
         graph_input = None if self._pending_input is _NO_GRAPH_INPUT else self._pending_input
@@ -1787,6 +1788,7 @@ class _GraphStepPolicy:
             self._thread_id,
             after_approval=self._after_approval,
             stop_notice=self._stop_notice,
+            mirror=self._mirror,
         )
         logger.debug(f"[step-driver] graph phase ended: {outcome}")
         return outcome
@@ -13113,7 +13115,7 @@ class Model:
             elif _verdict.kind in {"streak", "streak_stop"}:
                 _streak = _verdict.count
                 logger.warning(
-                    f"🔁 [{node_name}] NO-PROGRESS delegation {_streak}/{_ZERO_PROGRESS_DELEGATION_CAP} — "
+                    f"🔁 [{node_name}] NO-PROGRESS delegation {_streak}/{_worker_outcome.DELEGATION_STREAK_CAP} — "
                     f"task_marker={_task_marker or '(none)'} returned={len(new_messages_from_agent)}"
                 )
                 if _verdict.kind == "streak_stop":
@@ -18146,7 +18148,9 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
             }
 
         # Resume the paused graph with the decision payload the installed middleware expects. The resumed
-        # worker finishes its step and the same request continues through the request-step driver.
+        # worker finishes its step and the same request continues through the request-step driver, with a fresh
+        # graph budget as every resume had.
+        self._graph_request_steps = 0
         try:
             await self._run_graph_steps(
                 Command(resume={"decisions": decisions}, update=resume_update),
@@ -18755,12 +18759,17 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         *,
         after_approval: bool = False,
         stop_notice: bool = True,
+        mirror: str = "request",
     ) -> str:
         """Run the graph to its next boundary and say which: ``break`` (a static step break), ``card``, ``blocked``,
         ``stop``, ``handback`` or ``done`` (the graph ended). Streams and records every event on the way.
 
         The request's graph budget is counted across phases: a request may not run more graph steps than one
         uninterrupted run could before step breaks existed.
+
+        ``mirror`` keeps each entry's existing record of events in ``self.state``: ``request`` (a new request)
+        appends worker messages; ``resume`` (an approval resume) records nothing there; ``continuation`` appends
+        and also copies the request-control flags.
         """
         limit = self._graph_recursion_limit()
         async for event in self.graph.astream(graph_input, self._graph_run_config(thread_id)):
@@ -18814,6 +18823,8 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
             # Process each streaming event and stream messages to Mythic
             await self._process_stream_event(event)
 
+            if mirror == "resume":
+                continue
             # Update self.state with new values from event
             for node_name, state_update in event.items():
                 if node_name in ["__start__", "__end__"] or not isinstance(state_update, dict):
@@ -18832,18 +18843,17 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                             self._message_seq = state_update[ch]
                             self.state[ch] = state_update[ch]
                         else:
-                            # Append new messages to state (operator.add behavior). A worker re-executed on an
-                            # approval resume returns messages the mirror already holds; record each once.
+                            # Append new messages to state (operator.add behavior)
                             if ch not in self.state:
                                 self.state[ch] = []
-                            held = {_msg_id(msg) for msg in self.state[ch]}
                             self.state[ch].extend(
                                 msg for msg in state_update[ch]
-                                if not _is_internal_human_message(msg) and _msg_id(msg) not in held
+                                if mirror == "continuation" or not _is_internal_human_message(msg)
                             )
-                for flag in _GRAPH_EVENT_FLAGS:  # state_update is a dict here (checked above)
-                    if flag in state_update:
-                        self.state[flag] = state_update[flag]
+                if mirror == "continuation":
+                    for flag in _GRAPH_EVENT_FLAGS:  # state_update is a dict here (checked above)
+                        if flag in state_update:
+                            self.state[flag] = state_update[flag]
         return "done"
 
     async def _run_graph_steps(
@@ -18853,6 +18863,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         *,
         resume: bool = False,
         stop_notice: bool = True,
+        mirror: str = "request",
     ) -> Any:
         """Drive a graph-lane request through the request-step driver, one assignment per step.
 
@@ -18872,6 +18883,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
             resume_first=resume,
             after_approval=resume,
             stop_notice=stop_notice,
+            mirror="resume" if resume else mirror,
         )
         def observe() -> _DelegationObservation:
             # Cached and I/O-free: only an objective-stop request has an engagement state to prove against.
@@ -19673,7 +19685,7 @@ Continue now.""")
                     # The operator granted a fresh graph budget for this continuation.
                     self._graph_request_steps = 0
                     try:
-                        await self._run_graph_steps(self.state, thread_id, stop_notice=False)
+                        await self._run_graph_steps(self.state, thread_id, stop_notice=False, mirror="continuation")
                     except _GraphStepPaused:
                         pass
 
