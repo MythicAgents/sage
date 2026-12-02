@@ -498,3 +498,29 @@ def test_every_guarded_tool_is_gated_by_the_one_approval_middleware_and_cards_na
     collection = controller._controller_hitl_collection_request(
         model_module._ControllerCollectionRequest(foothold=SimpleNamespace(callback_id="1")), "")
     assert {capability["tool"], collection["tool"]} <= set(GUARDED_TOOLS)
+
+
+def test_pick_one_unselected_and_respond_are_redirected_never_executed():
+    """#257's pick-one case and Respond count as not executed, from the recorded decision or, without one, from the
+    approval middleware's own rejection envelope. A bare Reject still counts rejected; an accepted call executed."""
+    from ai.langgraph import step_bounds as sb
+    from sage_chat.hitl import ApprovalDecision
+
+    pick_one = ApprovalDecision(kind="accept", approval_id="a", action_digest="d", selection_mode="exact_one",
+                                action_ids=("chosen", "other"), approved_action_ids=("chosen",))
+    assert (pick_one.outcome_for("chosen"), pick_one.outcome_for("other")) == ("accepted", "not_selected")
+    assert pick_one.denied_action_ids == ()
+
+    def result(call_id, reason, name=ISSUE):
+        return ToolMessage(content=f"User rejected the tool call for `{name}` with reason: {reason}", name=name,
+                           tool_call_id=call_id, status="error")
+
+    ran = ToolMessage(content="output", name=ISSUE, tool_call_id="ran")
+    messages = [ran, result("other", "[Not selected] chose another"), result("steer", "[Operator steering] no"),
+                result("denied", "[DENIED by operator] issue_task_and_waitfor_task_output was not executed.")]
+    guarded = frozenset({ISSUE})
+    recorded = sb.step_activity(messages, guarded, {"ran": "accepted", "other": "not_selected",
+                                                    "steer": "redirected", "denied": "rejected"})
+    fallback = sb.step_activity(messages, guarded)
+    for activity in (recorded, fallback):
+        assert (activity.executed, activity.rejected, len(activity.redirected)) == (1, 1, 2)

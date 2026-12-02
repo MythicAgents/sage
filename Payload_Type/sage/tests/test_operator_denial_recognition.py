@@ -83,20 +83,30 @@ def _legacy(tool_name: str, reason: str) -> ToolMessage:
     return ToolMessage(content=reason, name=tool_name, tool_call_id=f"call-{tool_name}", status="error")
 
 
-def _classified(message: ToolMessage) -> tuple[bool, str]:
-    [(name, rejected)] = sb.step_activity([message], frozenset({str(message.name)})).guarded
-    assert name == message.name
-    return rejected, model_module._handed_result(message, {})["status"]
+def _classified(message: ToolMessage) -> tuple[str, str]:
+    """How step accounting counts the call (executed / rejected / redirected) and its handed status."""
+    activity = sb.step_activity([message], frozenset({str(message.name)}))
+    if activity.redirected:
+        assert list(activity.redirected) == [message.name]
+        counted = "redirected"
+    else:
+        [(name, rejected)] = activity.guarded
+        assert name == message.name
+        counted = "rejected" if rejected else "executed"
+    return counted, model_module._handed_result(message, {})["status"]
 
 
 DECISIONS = [
-    # (id, tool, args, Sage's reject message or None for a reasonless reject, step rejected, handed status)
+    # (id, tool, args, Sage's reject message or None for a reasonless reject, how the step counts it, handed status)
+    # A steer (Respond), an unselected pick-one call and a reasonless reject never ran: the middleware's rejection
+    # envelope says so, so without a recorded decision they count as redirected, not executed (was: executed, the
+    # miscount the shared approval lifecycle fixes). A bare Reject still counts rejected.
     ("bare-deny-capability", "execute_capability", CAPABILITY_ARGS, _bare_deny("execute_capability", CAPABILITY_ARGS),
-     True, "denied_by_operator"),
-    ("bare-deny-task", "issue_task", TASK_ARGS, _bare_deny("issue_task", TASK_ARGS), True, "denied_by_operator"),
-    ("steer", "issue_task", TASK_ARGS, STEER, False, "error"),
-    ("not-selected", "issue_task", TASK_ARGS, NOT_SELECTED, False, "error"),
-    ("reasonless", "issue_task", TASK_ARGS, None, False, "denied_by_operator"),
+     "rejected", "denied_by_operator"),
+    ("bare-deny-task", "issue_task", TASK_ARGS, _bare_deny("issue_task", TASK_ARGS), "rejected", "denied_by_operator"),
+    ("steer", "issue_task", TASK_ARGS, STEER, "redirected", "error"),
+    ("not-selected", "issue_task", TASK_ARGS, NOT_SELECTED, "redirected", "error"),
+    ("reasonless", "issue_task", TASK_ARGS, None, "redirected", "denied_by_operator"),
 ]
 
 
@@ -128,27 +138,29 @@ def test_a_bare_capability_denial_still_tells_the_model_not_to_re_attempt_the_ef
                          [row[1:] for row in DECISIONS if row[3] is not None],
                          ids=[row[0] for row in DECISIONS if row[3] is not None])
 def test_the_legacy_result_keeps_its_classification(tool_name, args, reason, rejected, handed):
-    assert _classified(_legacy(tool_name, reason)) == (rejected, handed)
+    # The langchain 1.3.14 shape carries no envelope, so only Sage's own denial prefix is readable there.
+    legacy = "rejected" if rejected == "rejected" else "executed"
+    assert _classified(_legacy(tool_name, reason)) == (legacy, handed)
 
 
 def test_an_approved_call_runs_and_is_not_a_denial():
     message, ran = _middleware_result("issue_task", TASK_ARGS, {"type": "approve"})
     assert len(ran) == 1 and message.status == "success"
-    assert _classified(message) == (False, "completed")
+    assert _classified(message) == ("executed", "completed")
 
 
 WRAPPED_DENIAL = ("User rejected the tool call for `{tool}` with reason: [DENIED by operator] issue_task was not "
                   "executed.")
 
 NEAR_MATCHES = [
-    # (id, content, tool name, status, step rejected, handed status) -- synthetic
-    ("unrelated-tool-error", "Mythic task 12 failed: access is denied", "issue_task", "error", False, "error"),
+    # (id, content, tool name, status, how the step counts it, handed status) -- synthetic
+    ("unrelated-tool-error", "Mythic task 12 failed: access is denied", "issue_task", "error", "executed", "error"),
     ("quoted-marker", 'Command output: "[DENIED by operator] issue_task was not executed."', "issue_task", "error",
-     False, "error"),
+     "executed", "error"),
     # An envelope naming another tool is not unwrapped; the handed record keeps its reasonless-rejection rule.
-    ("other-tools-envelope", WRAPPED_DENIAL.format(tool="execute_capability"), "issue_task", "error", False,
+    ("other-tools-envelope", WRAPPED_DENIAL.format(tool="execute_capability"), "issue_task", "error", "executed",
      "denied_by_operator"),
-    ("success-carrying-envelope", WRAPPED_DENIAL.format(tool="issue_task"), "issue_task", "success", False,
+    ("success-carrying-envelope", WRAPPED_DENIAL.format(tool="issue_task"), "issue_task", "success", "executed",
      "completed"),
 ]
 

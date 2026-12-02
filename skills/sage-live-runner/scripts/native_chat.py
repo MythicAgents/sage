@@ -1278,8 +1278,9 @@ async def _respond_to_pending_input_card(
     """Submit ONE explicit Mythic decision to exactly one unresolved approval card.
 
     Shared by `approve-pending` (action="accept") and `reject-pending` (action="reject"). Mythic's
-    own mapping is authoritative for the action strings: `sage_chat/hitl.py:467` maps
-    "accept"->"accepted" and "reject"->"rejected", and :572 maps accept->approve, else->deny.
+    own mapping is authoritative for the action strings: `sage_chat/hitl.py`'s
+    `approval_response_matches` maps "accept"->"accepted" and "reject"->"rejected", and
+    `resolve_approval_decision` approves only an exact accept; everything else denies.
 
     This does NOT bypass HITL for either decision — it submits the same mutation the Mythic UI
     submits. Every fail-closed precondition is identical for accept and reject on purpose: an active
@@ -1345,11 +1346,11 @@ async def reject_pending_input_card(
     """Deny exactly one unresolved approval card, optionally with steering guidance.
 
     The Mythic action depends on whether there is text, and this is NOT cosmetic. Sage reads the
-    operator's words only on `respond`/`select`:
+    operator's words only on `respond`:
 
-        resume_steer_message_for_request (sage_chat/hitl.py)
-            if action in ("respond", "select"): return InputResponse.Response
-            return ""                                  # <- accept/reject drop the text
+        resolve_approval_decision (sage_chat/hitl.py)
+            respond with text -> Respond (guidance reaches the worker/Supervisor or the controller policy)
+            anything else     -> Reject or Accept; the text is dropped
 
     So sending `action="reject"` WITH text silently discards it: the agent receives only the default
     `[DENIED by operator] <tool> was not executed.` and never sees the guidance. The first cut of this

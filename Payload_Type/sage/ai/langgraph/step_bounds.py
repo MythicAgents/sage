@@ -248,6 +248,15 @@ def operator_reason(message: Any) -> str:
     return text
 
 
+def _rejected_by_middleware(message: Any) -> bool:
+    """Whether a tool result is the approval middleware's rejection of that call (any reason)."""
+    name = str(getattr(message, "name", "") or "")
+    text = _text(getattr(message, "content", "")).lstrip()
+    # Both middleware forms: "... `<tool>` with reason: <reason>" and the reasonless "... `<tool>` with id ...".
+    return bool(name) and getattr(message, "status", "") == "error" and text.startswith(
+        f"User rejected the tool call for `{name}` with ")
+
+
 def is_operator_denial(message: Any) -> bool:
     """Whether a tool result is the operator's denial of that call, as Sage's reject message states it."""
     return operator_reason(message).startswith(DENIED_PREFIX)
@@ -287,8 +296,14 @@ def step_activity(messages: Iterable[Any], guarded: frozenset[str],
                 results.append((name, True))
             elif decision == DECISION_ACCEPTED:
                 results.append((name, False))
+            elif is_operator_denial(message):
+                results.append((name, True))
+            elif _rejected_by_middleware(message):
+                # No recorded decision, but the approval middleware's own rejection envelope proves the call did not
+                # run: an operator Respond or an unselected pick-one call, never an execution.
+                redirected.append(name)
             else:
-                results.append((name, is_operator_denial(message)))
+                results.append((name, False))
         streak = streak + 1 if getattr(message, "status", "") == "error" else 0
     return StepActivity(tool_calls=tool_calls, guarded=tuple(results), error_streak=streak,
                         redirected=tuple(redirected))

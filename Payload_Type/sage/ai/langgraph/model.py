@@ -9200,9 +9200,6 @@ class Model:
             or len(selected) not in {0, 1}
         ):
             raise ValueError("action selection is not an exact proposal subset")
-        self._last_guarded_decision = {
-            action_id: decision.outcome_for(action_id) for action_id in action_ids
-        }
         self._deny_guarded_actions(
             [action for action, action_id in zip(actions, action_ids) if action_id in decision.denied_action_ids],
             binds_equivalents=decision.binds_equivalents,
