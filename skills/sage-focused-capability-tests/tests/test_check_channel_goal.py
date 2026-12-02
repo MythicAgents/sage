@@ -89,14 +89,17 @@ def test_the_check_finds_the_policy_call_as_phoenix_records_it(tmp_path):
     db = tmp_path / "phoenix.db"
     with sqlite3.connect(db) as connection:
         connection.execute("CREATE TABLE spans (id INTEGER PRIMARY KEY, span_kind TEXT, name TEXT, attributes TEXT, "
-                           "llm_token_count_prompt INTEGER, llm_token_count_completion INTEGER)")
+                           "llm_token_count_prompt INTEGER, llm_token_count_completion INTEGER, start_time TEXT)")
         for span_id, messages in enumerate(sent, start=11):
             attributes = {"metadata": {"thread_id": "7:generation:offline", "ls_provider": "openai"},
                           "llm": {"model_name": "m", "input_messages": [
                               {"message": {"role": "system" if index == 0 else "user", "content": message.content}}
                               for index, message in enumerate(messages)]}}
-            connection.execute("INSERT INTO spans VALUES (?, 'LLM', 'ChatOpenAI', ?, 1, 1)",
-                               (span_id, json.dumps(attributes, separators=(",", ":"))))
-    spans = check._precard().window_spans(db, 0)
+            connection.execute("INSERT INTO spans VALUES (?, 'LLM', 'ChatOpenAI', ?, 1, 1, ?)",
+                               (span_id, json.dumps(attributes, separators=(",", ":")),
+                                f"2026-12-02 05:05:0{span_id - 10}.828813"))  # Phoenix's stored form (UTC)
+    spans = check._shared().spans_with_start(db, 0)  # the capture's reader
     assert [check._policy_input_names_goal(span) for span in spans] == [True, True]
     assert check._llm_after({"spans": spans}, 11) == spans[1:] and check._llm_after({"spans": spans}, None) == []
+    restart = spans[1]["start"]  # a restart between the two calls bounds the window to the first
+    assert check._llm_after({"spans": spans}, 0, restart) == spans[:1]

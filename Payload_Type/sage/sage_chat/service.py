@@ -44,6 +44,7 @@ from ai import phoenix_auth
 from .channel_goal import (
     CONVERSATION_IGNORES_GOAL_NOTICE,
     MIGRATION_NOTICE,
+    PRE_RETIREMENT_FLAGS,
     current_request_goal,
     migrate_legacy_autonomous_solve,
     migrate_pre_retirement_session,
@@ -463,16 +464,28 @@ def _pre_goal_signature(kwargs: dict[str, Any], bloodhound_env: dict[str, str], 
 
 
 def _resigned_record(record: dict[str, Any], signature: str, core_signature: str) -> dict[str, Any]:
-    """A pre-retirement record under the current identity: same generation, override and pending state."""
+    """A pre-retirement record under the current identity: same generation, override and pending state.
+
+    Its Autonomous Solve flags stay until a restore has recorded what they meant (`_forget_pre_retirement_flags`),
+    so a restore that fails after this save still migrates the channel on the next one.
+    """
     resigned = dict(record)
     old = resigned.get("config_signature")
     if resigned.get("mode_override_base_signature") == old:
         resigned["mode_override_base_signature"] = signature
     resigned["config_signature"] = signature
     resigned["core_signature"] = core_signature
-    for key in ("base_autonomous_solve", "mode_override_base_autonomous_solve"):
-        resigned.pop(key, None)
     return resigned
+
+
+async def _forget_pre_retirement_flags(request: ChatRequest, thread_id: str) -> None:
+    """Drop a restored record's Autonomous Solve flags once the channel goal holds what they meant."""
+    stored = await load_channel_session_record(int(request.OperationID), int(request.ChannelID))
+    if stored is None or stored.get("thread_id") != thread_id:
+        return
+    if any(flag in stored for flag in PRE_RETIREMENT_FLAGS):
+        await save_channel_session_record({key: value for key, value in stored.items()
+                                           if key not in PRE_RETIREMENT_FLAGS})
 
 
 def _build_request_contract(
@@ -1782,7 +1795,7 @@ class SageChat(Chat):
             return None, changed_refusal("Mythic identity"), []
         settings_changed = False
         previous_model = str(record.get("model") or kwargs.get("model") or "")
-        saved_record = record  # as loaded: a pre-retirement record's flags, before the re-sign drops them
+        saved_record = record  # as loaded: a pre-retirement record carries its Autonomous Solve flags
         legacy_signature = _pre_goal_signature(kwargs, bloodhound_env, request)
         if record.get("config_signature") == legacy_signature != signature:
             # Saved before Autonomous Solve retired: the same configuration under its old identity. The channel
@@ -1841,11 +1854,14 @@ class SageChat(Chat):
             return None, unreadable_refusal(
                 f"its saved conversation is unreadable ({type(exc).__name__})"
             ), []
-        await put_channel_session(request, model)
         if migrate_pre_retirement_session(request, saved_record):
             # Saved before Autonomous Solve retired by a session that pursued objectives (an Autonomous channel
             # under `/mode supervised`, for example): it keeps pursuing each prompt, and says so once.
             notices.append(MIGRATION_NOTICE)
+        if any(flag in saved_record for flag in PRE_RETIREMENT_FLAGS):
+            # Only now, with the goal recorded: a restore that failed earlier kept them for the next one.
+            await _forget_pre_retirement_flags(request, thread_id)
+        await put_channel_session(request, model)
         if REASONING_EFFORT_FIELD not in record:
             # Saved before the model or reasoning effort joined the continuable settings: record them and the
             # current core signature now, so later changes compare like with like.

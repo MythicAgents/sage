@@ -538,6 +538,63 @@ def test_a_pre_retirement_session_that_solved_objectives_keeps_each_prompt_as_it
     assert "base_autonomous_solve" not in after and "mode_override_base_autonomous_solve" not in after
 
 
+@pytest.mark.parametrize("failure", ["bloodhound", "goal_store"])
+def test_a_restore_that_fails_before_the_migration_still_migrates_on_the_next_one(controller_runs, failure):
+    """The cold review's counterexample and its sibling: the first restore after the change re-signs the record and
+    then fails, in the build (BloodHound is not connected yet: the real fail-closed check of an objective build) or
+    in the goal write itself. The operator resends in the same process: that restore must record the each-prompt
+    goal, so the channel pursues the prompt. Stand-ins: the external BloodHound connect reports "not connected", or
+    the migration raises, for that one request."""
+    import ai.bloodhound_config as bloodhound_config
+
+    auto = {"mode": "auto"}
+
+    async def _down(env=None):
+        return False, "BloodHound MCP connection refused"
+
+    def _unavailable(*_args, **_kwargs):
+        raise RuntimeError("the goal store is unavailable")
+
+    async def scenario():
+        first = _goal_process()
+        recorded, service.record_auto_goal = service.record_auto_goal, lambda *_args, **_kwargs: None
+        try:
+            await first.chat.chat(_chat_request("Take north.", 1, auto))
+        finally:
+            service.record_auto_goal = recorded
+        await first.chat.chat(_slash_request("mode", "supervised", 2, auto))
+        await _as_saved_before_the_retirement(auto, solving=True)
+        await _restart(first)
+        second = _goal_process()
+        connect, migrate = bloodhound_config.ensure_bloodhound_connected, service.migrate_pre_retirement_session
+        ensure = second.chat._ensure_bloodhound_connected
+        if failure == "bloodhound":
+            second.chat._ensure_bloodhound_connected = service.SageChat._ensure_bloodhound_connected.__get__(
+                second.chat)
+            bloodhound_config.ensure_bloodhound_connected = _down
+        else:
+            service.migrate_pre_retirement_session = _unavailable
+        try:
+            await second.chat.chat(_chat_request(P, 3, auto))
+        except Exception:  # the request fails; only the stored record and what follows matter here
+            pass
+        finally:
+            bloodhound_config.ensure_bloodhound_connected = connect
+            service.migrate_pre_retirement_session = migrate
+            second.chat._ensure_bloodhound_connected = ensure
+        between = await load_channel_session_record(OPERATION, CHANNEL)
+        await second.chat.chat(_chat_request("Now take essos.", 4, auto))
+        return between, second
+
+    between, second = asyncio.run(scenario())
+    assert between["base_autonomous_solve"] is True  # re-signed, flags kept for the restore that succeeds
+    assert [(entry.kind, entry.source) for entry in channel_goal.goal_store().channel_goal_history(
+        OPERATION, CHANNEL)] == [("each_prompt", "migrated")]
+    assert _notices(second.chat, "Autonomous Solve is retired") == 1
+    assert [run["objective"] for run in controller_runs[1:]] == ["Now take essos."]
+    assert controller_runs[-1]["stop"].value.startswith("each-prompt:")
+
+
 def test_a_pre_retirement_session_that_never_solved_objectives_records_no_goal(controller_runs):
     """The recorded shape of `approval_reask_cards.json` row 5: Conversation config, `/mode supervised`, both base
     flags false. It restores supervised with no goal and stops when its actions finish."""
