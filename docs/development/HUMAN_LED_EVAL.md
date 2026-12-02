@@ -186,7 +186,7 @@ Three development helpers isolate different questions. None is a production repo
 
 | Helper under `skills/sage-focused-capability-tests/scripts/` | Boundary exercised | What its results do not establish |
 | --- | --- | --- |
-| `run_operator_prompt_matrix.py` | Native headless chat and the assembled Supervised graph with Hybrid policy, Autonomous Solve off, synthetic callback/task records, and inert accept/reject decisions | Live target effects, reproduction on another model/deployment, or factual quality from structural completion alone |
+| `run_operator_prompt_matrix.py` | Native headless chat and the assembled Supervised graph with Hybrid policy, no channel goal, synthetic callback/task records, and inert accept/reject decisions | Live target effects, reproduction on another model/deployment, or factual quality from structural completion alone |
 | `compare_reporting_context.py` | Paired report-only model requests from a supplied plan, with full versus reduced context and shared observations | Unchanged production behavior, action safety, or a causal explanation for any one context component |
 | `verify_report_claims.py` | Experimental model judgments on supplied claims, deterministic source/quote/declared-scope checks, then dependent report repair | Automatic claim-extraction completeness, semantic truth from valid citations, or production-ready verification |
 
@@ -227,11 +227,13 @@ For a later separately authorized human-operated Sage session, bind the exact pr
 
 The command creates no prompt or task. It must fail before channel creation when local configuration differs from the contract or the name is too generic or already used, and fail closed if Mythic stores a different name, route, mode, or nonempty history. Record the returned channel ID and name, then open that **name** in normal Mythic Chat and confirm it before sending the prompt. Mythic may hide the numeric ID until after the first turn. If the UI name differs, stop and preserve the setup result; do not make a second channel or prompt under a one-attempt contract. `native_chat.py prepare` still prepares an **Auto** channel and is not the human-led setup command.
 
-The default `prepare-supervised` channel has `mode=supervised` and `autonomous_solve=false`: it uses the
+The default `prepare-supervised` channel has `mode=supervised` and no channel goal: it uses the
 ordinary LangGraph consultation path, with approval cards for guarded tools. For an objective that Sage
 should carry across successive decisions, append `--objective-led` to the same preparation command.
-This sets `mode=supervised` and `autonomous_solve=true`, selects the controller route, and verifies both
-stored values after channel creation. It does not submit an objective or accept any card. Send the declared
+This stores `mode=supervised` with the retired `autonomous_solve=true` setting, which Sage migrates on the
+channel's first request to an "each prompt is the goal" entry (the controller route), and verifies both
+stored values after channel creation. A fixed goal can instead be set with `/goal <text>` before the first
+prompt. It does not submit an objective or accept any card. Send the declared
 objective as the first normal chat prompt. Each controller move still needs its own native approval.
 
 Use Hybrid or LLM policy for Respond guidance: Hybrid consults its model even for a singleton after

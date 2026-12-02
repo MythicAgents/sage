@@ -7,8 +7,8 @@ deployed feature branch (container mode). Every card is rejected: nothing may ru
   G1  A fresh channel. `/goal G`, then P. The controller's start message names G, not P; exactly one pending card;
       Sage alone is restarted while the card is pending; the card is then rejected through Mythic's native transport
       and the restored Sage resumes the paused controller request (its own "Action denied" reply in that request).
-  G2  The same channel. `/goal clear`, then P. No controller start message; the request reaches a terminal state
-      (any card is rejected).
+  G2  The same channel. `/goal clear`, then P. No controller start message; Sage replies and the request completes
+      (any card is rejected; an error or stopped request fails).
   G3  A fresh channel created with the retired `autonomous_solve: true`. P: exactly one migration notice; the start
       message names P; one card, rejected; then `/goal` shows the migrated each-prompt entry.
 
@@ -16,7 +16,9 @@ deployed feature branch (container mode). Every card is rejected: nothing may ru
              branch, consuming container, no open request, Phoenix, the route's installed credential and a keyed probe,
              this line's offline tests) and adds: the callback is one live Mythic callback, the Sage container runs
              under the given name with the installed sage.db, the verifier self-tests pass, and the controller
-             frontier for G on the deployed ledger (read in place, read-only) is not empty. Records the baselines.
+             frontier for G on the deployed ledger (read in place, read-only) holds exactly one admissible move, so
+             the hybrid policy selects it in code (an empty frontier needs a canonical reset first; more than one
+             would leave the card to a model choice). Records the baselines.
   run        Sends the cells once, in order; a started attempt never re-runs or resumes. Budgets: 40 model calls,
              1.5M tokens, 20 minutes, 5 minutes per cell, one restart. At the end, whatever stopped it, it settles
              the attempt's requests and captures Mythic's requests with their rows and its tasks, and every Phoenix
@@ -154,9 +156,8 @@ def _has(request: dict[str, Any], marker: str) -> bool:
     return any(marker in text for text in _sage_texts(request))
 
 
-def _terminal(request: dict[str, Any]) -> bool:
-    return str(request.get("status") or "").casefold() in {"completed", "complete", "error", "failed", "cancelled",
-                                                          "canceled"}
+def _completed(request: dict[str, Any]) -> bool:
+    return str(request.get("status") or "").casefold() in {"completed", "complete"}
 
 
 def evaluate(cells: dict[str, dict[str, Any]], capture: dict[str, Any]) -> dict[str, Any]:
@@ -184,8 +185,8 @@ def evaluate(cells: dict[str, dict[str, Any]], capture: dict[str, Any]) -> dict[
     cleared = _request(capture, g2.get("goal_request_id"))
     prompt2 = _request(capture, g2.get("prompt_request_id"))
     criteria["G2_goal_cleared"] = _has(cleared, GOAL_CLEARED_MARKER)
-    criteria["G2_no_start_message"] = bool(prompt2) and not _objective_lines(prompt2)
-    criteria["G2_terminal"] = bool(prompt2) and _terminal(prompt2)
+    criteria["G2_no_start_message"] = bool(_sage_texts(prompt2)) and not _objective_lines(prompt2)
+    criteria["G2_completed"] = bool(prompt2) and _completed(prompt2) and not (g2.get("after") or {}).get("stopped")
     g3 = cells.get("G3") or {}
     prompt3 = _request(capture, g3.get("prompt_request_id"))
     shown = _request(capture, g3.get("goal_request_id"))
@@ -204,7 +205,10 @@ def evaluate(cells: dict[str, dict[str, Any]], capture: dict[str, Any]) -> dict[
 
 
 def _synthetic_capture(*, start: str = G, migrations: int = 1, tasks: int = 0, resumed: bool = True,
-                       g2_start: bool = False, g2_status: str = "completed") -> tuple[dict, dict]:
+                       g2_start: bool = False, g2_status: str = "completed", goal_set: bool = True,
+                       cards_before_restart: int = 1, restarted: bool = True, cleared: bool = True,
+                       g2_reply: bool = True, g3_cards: int = 1, g3_start: str = P,
+                       migrated_shown: bool = True) -> tuple[dict, dict]:
     """A labelled synthetic capture (rows follow Mythic's columns) for the verifier self-tests."""
     def row(rid, text, *, card=False, author="ai", at=100.0):
         return {"id": rid, "author_type": author, "message": text, "deleted": False,
@@ -212,24 +216,29 @@ def _synthetic_capture(*, start: str = G, migrations: int = 1, tasks: int = 0, r
                 "metadata": {"special_type": "input_requested", "input_requested": {}} if card else {}}
 
     requests = [
-        {"id": 1, "channel_id": 10, "status": "completed", "rows": [row(1, f"🎯 {GOAL_SET_MARKER}: **{G}**")]},
+        {"id": 1, "channel_id": 10, "status": "completed",
+         "rows": [row(1, f"🎯 {GOAL_SET_MARKER}: **{G}**" if goal_set else "Unknown Sage slash command.")]},
         {"id": 2, "channel_id": 10, "status": "completed", "rows": [
             row(2, P, author="user"), row(3, f"{OBJECTIVE_HEADER}\n{start}\n\nFrom this channel's goal."),
             row(4, "card", card=True), row(5, f"{DENIED_MARKER}\nOperator denied." if resumed else
                                            RESTORE_REFUSALS[0], at=300.0)]},
-        {"id": 3, "channel_id": 10, "status": "completed", "rows": [row(6, f"🎯 {GOAL_CLEARED_MARKER}.")]},
+        {"id": 3, "channel_id": 10, "status": "completed",
+         "rows": [row(6, f"🎯 {GOAL_CLEARED_MARKER}." if cleared else "This channel has no goal.")]},
         {"id": 4, "channel_id": 10, "status": g2_status, "rows": [
-            row(7, P, author="user"), row(8, f"{OBJECTIVE_HEADER}\n{G}" if g2_start else "Nothing to run.")]},
+            row(7, P, author="user"),
+            *([row(8, f"{OBJECTIVE_HEADER}\n{G}" if g2_start else "Nothing to run.")] if g2_reply else [])]},
         {"id": 5, "channel_id": 11, "status": "completed", "rows": [
             row(9, P, author="user"), *[row(10 + i, f"**{MIGRATION_MARKER}.**") for i in range(migrations)],
-            row(20, f"{OBJECTIVE_HEADER}\n{P}\n\nFrom this request."), row(21, "card", card=True)]},
+            row(20, f"{OBJECTIVE_HEADER}\n{g3_start}\n\nFrom this request."), row(21, "card", card=True)]},
         {"id": 6, "channel_id": 11, "status": "completed", "rows": [
-            row(22, f"🎯 **Goal:** {MIGRATED_SHOWN[0]}\n\nFrom {MIGRATED_SHOWN[1]}, now.")]},
+            row(22, f"🎯 **Goal:** {MIGRATED_SHOWN[0]}\n\nFrom {MIGRATED_SHOWN[1]}, now." if migrated_shown
+                else "This channel has no goal.")]},
     ]
-    cells = {"G1": {"sent": True, "goal_request_id": 1, "prompt_request_id": 2, "cards_before_restart": 1,
-                    "restarted": True, "decided_at": 200.0, "channel_id": 10},
+    cells = {"G1": {"sent": True, "goal_request_id": 1, "prompt_request_id": 2,
+                    "cards_before_restart": cards_before_restart, "restarted": restarted, "decided_at": 200.0,
+                    "channel_id": 10},
              "G2": {"sent": True, "goal_request_id": 3, "prompt_request_id": 4, "channel_id": 10},
-             "G3": {"sent": True, "prompt_request_id": 5, "goal_request_id": 6, "cards": 1, "channel_id": 11}}
+             "G3": {"sent": True, "prompt_request_id": 5, "goal_request_id": 6, "cards": g3_cards, "channel_id": 11}}
     return cells, {"requests": requests, "tasks": [{"display_id": n} for n in range(tasks)]}
 
 
@@ -244,6 +253,15 @@ def self_test() -> dict[str, Any]:
         "card not resumed": (_synthetic_capture(resumed=False), "fail"),
         "G2 started the controller": (_synthetic_capture(g2_start=True), "fail"),
         "G2 never ended": (_synthetic_capture(g2_status="streaming"), "fail"),
+        "G2 ended in an error": (_synthetic_capture(g2_status="error"), "fail"),
+        "G2 never replied": (_synthetic_capture(g2_reply=False), "fail"),
+        "goal not set": (_synthetic_capture(goal_set=False), "fail"),
+        "two cards before the restart": (_synthetic_capture(cards_before_restart=2), "fail"),
+        "restart failed": (_synthetic_capture(restarted=False), "fail"),
+        "goal not cleared": (_synthetic_capture(cleared=False), "fail"),
+        "G3 raised no card": (_synthetic_capture(g3_cards=0), "fail"),
+        "G3 start names another objective": (_synthetic_capture(g3_start=G), "fail"),
+        "G3 goal not shown as migrated": (_synthetic_capture(migrated_shown=False), "fail"),
     }
     results = {}
     for name, ((cells, capture), expected) in cases.items():
@@ -303,7 +321,7 @@ def frontier_for_goal(db: Path, callback: dict[str, Any]) -> dict[str, Any]:
                                engagement_id=keys[0], runtime_scope=True)
     actions = cap.actions_from_state(state)
     return {"readable": True, "operations": 1, "hops": len(eligible), "facts": len(facts),
-            "frontier": [f"{action.name} -> {action.target}" for action in actions[:8]]}
+            "frontier": [f"{action.name} -> {action.target}" for action in actions]}
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -504,7 +522,9 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
                        (extra["sage_db"]["installed_file"] and not extra["sage_db"]["container_override"],
                         "the deployed ledger is not the installed sage.db"),
                        (frontier.get("readable") and frontier.get("frontier"),
-                        "empty controller frontier for G: a canonical reset comes first")):
+                        "empty controller frontier for G: a canonical reset comes first"),
+                       (len(frontier.get("frontier") or []) <= 1,
+                        "more than one admissible move for G: the card would rest on the policy model's choice")):
         if not ok:
             blockers.append(reason)
     report.update(extra, blockers=blockers)

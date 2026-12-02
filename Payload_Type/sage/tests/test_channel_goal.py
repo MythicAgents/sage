@@ -40,6 +40,13 @@ from sage_chat.headless import build_chat_request
 from sage_chat.models import _CONFIG_OPTIONS
 from sage_chat.session import load_channel_session_record, save_channel_session_record
 from sage_chat.slash import SAGE_SLASH_COMMANDS, handle_slash
+from tests.test_shared_guarded_approval import (  # noqa: F401 - the real-controller restart harness and its fixture
+    CONTROLLER_CHANNEL,
+    _ControllerProcess,
+    _process_death,
+    controller_world,
+    driver,
+)
 from tests.test_chat_session_restoration import (  # noqa: F401 - its autouse fixtures close each process
     CHANNEL,
     OPERATION,
@@ -477,3 +484,44 @@ def test_the_goal_chip_replaces_the_autonomous_chip():
         assert "cfg_autonomous" not in items
         assert items["cfg_goal"]["value"] == shown and items["cfg_goal"]["click"] == "/goal"
     json.dumps(items)
+
+
+@pytest.mark.parametrize("decision", ["reject", "accept"])
+def test_a_goal_channels_card_resumes_after_a_restart_under_its_goal(controller_world, decision):
+    """The real controller raises a card in a goal channel; Sage dies; the decision reaches a new process. The
+    paused request keeps its goal entry (its contract digest) and pursues the goal's text again, never the prompt.
+    Stand-ins are those of the shared approval harness (scripted policy model, Mythic sink); the controller is real."""
+    config = {"mode": "supervised", "policy_mode": "hybrid"}
+    channel_goal.goal_store().record_channel_goal(OPERATION, CONTROLLER_CHANNEL, kind="text", text=G,
+                                                  source="operator")
+    seen: dict = {}
+
+    def request(request_id, prompt="", card=None):
+        value = build_chat_request(prompt, channel_id=CONTROLLER_CHANNEL, operation_id=OPERATION,
+                                   request_id=request_id, config=config)
+        if card is not None:
+            value.InputResponse = driver.input_response(decision, card)
+        return value
+
+    async def scenario():
+        first = _ControllerProcess(controller_world)
+        await first.chat.chat(request(1, P))
+        before = first.models[-1]
+        seen["stop"] = before._request_contract.stop_condition.value
+        seen["goal_before"] = before.mythic_client._request_goal_objective
+        seen["started"] = [str(e.get("content") or "") for e in first.chat.emissions]
+        card = first.cards()[0]
+        await _process_death(first)
+        second = _ControllerProcess(controller_world)
+        await second.chat.chat(request(1, card=card))
+        after = second.models[-1]
+        seen["stop_after"] = after._request_contract.stop_condition.value
+        seen["goal_after"] = after.mythic_client._request_goal_objective
+        seen["texts"] = [str(e.get("content") or "") for e in second.chat.emissions]
+
+    asyncio.run(scenario())
+    assert seen["stop"].startswith("goal:") and seen["stop_after"] == seen["stop"]
+    assert seen["goal_before"] == G and seen["goal_after"] == G
+    assert sum(text.startswith(f"**Objective**\n{G}\n") for text in seen["started"]) == 1
+    assert any("**Action denied**" in text for text in seen["texts"]) is (decision == "reject")
+    assert not any("not restored" in text or "no longer active" in text for text in seen["texts"])
