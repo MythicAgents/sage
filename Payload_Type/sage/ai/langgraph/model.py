@@ -4052,10 +4052,12 @@ def _strip_tool_calls(message: AIMessage) -> None:
     message.additional_kwargs.pop("function_call", None)
 
 
-def _turn_ending(message: Any) -> tuple[str, str, str] | None:
+def _turn_ending(message: Any, *, completed: bool = False) -> tuple[str, str, str] | None:
     """(kind, declared outcome, text) of a model response that would end the Supervisor's turn to ask first: a
-    plain-text answer, or one lone `respond_to_user` call whose outcome is `checkpoint` or omitted. None for anything
-    else: another call or several, `completed`/`blocked` or an invalid outcome, and a Sage-authored message."""
+    plain-text answer, or one lone `respond_to_user` call whose outcome is `checkpoint` or omitted, and with
+    `completed`, also one whose outcome is `completed` (a request whose control evidence is incomplete,
+    `Model._control_completion_gap`). None for anything else: another call or several, `blocked` or an invalid outcome,
+    and a Sage-authored message."""
     if not isinstance(message, AIMessage) or message.additional_kwargs.get("_sage_generated") or (
             message.invalid_tool_calls):
         return None
@@ -4065,7 +4067,8 @@ def _turn_ending(message: Any) -> tuple[str, str, str] | None:
         return ("plain_text", "", text) if text else None
     args = calls[0].get("args") if isinstance(calls[0].get("args"), dict) else {}
     outcome = str(args.get("outcome") or "").strip()
-    if len(calls) != 1 or calls[0].get("name") != "respond_to_user" or outcome not in {"", _TURN_OUTCOME_CHECKPOINT}:
+    allowed = {"", _TURN_OUTCOME_CHECKPOINT} | ({_TURN_OUTCOME_COMPLETED} if completed else set())
+    if len(calls) != 1 or calls[0].get("name") != "respond_to_user" or outcome not in allowed:
         return None
     return "respond_to_user", outcome, str(args.get("final_response") or "")
 
@@ -8447,10 +8450,14 @@ class Model:
         if goal is not None:
             # The opening input is revision 0; an operator steer in this request raises it (`_foreign_route_step`).
             held = previous.get("deferred", "") if goal is inherited else ""
+            # `tasks`: what the requests this one continues issued toward the same objective (`_control_evidence`).
+            carried = (frozenset(previous.get("tasks") or ()) | self._request_tasks(previous["request_id"])
+                       if goal is inherited else frozenset())
             # `opening`: the request's own input stated the objective (not inherited by a bare continuation).
             self._foreign_route = {"request_id": str(getattr(request_contract, "request_id", "") or ""),
                                    "objective": goal, "domain": goal.domain, "revision": 0, "pending": "",
-                                   "rejected": "", "deferred": held, "opening": goal is not inherited}
+                                   "rejected": "", "deferred": held, "opening": goal is not inherited,
+                                   "tasks": carried}
 
     def _foreign_route_goal(self, text: Any, inherited: Any) -> Any:
         """The objective `text` states (`foreign_route.objective`), else `inherited` for a bare, non-advisory
@@ -8522,13 +8529,23 @@ class Model:
         observed = {_foreign_route._norm(item) for item in known} | {
             domain for item in (*facts, *(effect for candidate in found for effect in candidate.effects))
             if _foreign_route._effect_in(item, domain)}
-        if domain not in observed or _foreign_route.satisfied(goal, achieved, admin):
+        requirements, proved, callbacks = self._control_evidence(state, goal, achieved, live, facts)
+        if domain not in observed or _foreign_route.satisfied(goal, achieved, admin, requirements, proved, callbacks):
             return None
         if plan["rejected"]:
             return ("return", f"The operator rejected Sage's `{plan['rejected']}` step toward {domain}; Sage does not "
                               "choose another step in its place.")
+        earlier = [(item, task) for item, task in self._control_gap(state, requirements, achieved, proved, callbacks)
+                   if task]
+        if earlier:
+            # Proved only by an earlier request's task: the catalog does not offer that step again, and this request
+            # cannot complete on it (`_control_gap`).
+            return ("return", "Control evidence this request needs was proved in an earlier request ("
+                    + "; ".join(f"`{item.split(':', 1)[0]}` " + (f"by task {task}" if task != "-" else "with no task")
+                                for item, task in earlier)
+                    + "), so Sage does not repeat that step, and this request does not complete on it.")
         accounts = capabilities.route_accounts_into(state, domain)
-        candidates = _foreign_route.objective_route(found, goal, accounts, achieved, known)
+        candidates = _foreign_route.objective_route(found, goal, accounts, achieved, known, requirements)
         if f"domain-collected:{domain}" not in facts:
             held = ""
             if goal.ordered:
@@ -8575,6 +8592,72 @@ class Model:
         return ("replace", substitute, f"the catalog step `{chosen.procedure}` ({chosen.target}) on the route into "
                 f"{domain}", f"Run the catalog procedure `{chosen.procedure}` on callback {chosen.callback} "
                 f"({chosen.target}), then report its result.")
+
+    def _control_evidence(self, state: Any, goal: Any, achieved: set[str], live: set[str],
+                          facts: set[str]) -> tuple[tuple[str, ...], set[str], set[str]]:
+        """The armed goal's control requirements beyond membership (`foreign_route.control_requirements`), the
+        achieved effects the objective's own tasks proved (an admitted hop whose task this request's step outcomes
+        issued, or the requests it continues as a bare continuation: the plan's `tasks`), and the live callbacks; empty
+        for a goal with no requirements."""
+        from . import capabilities, engagement_state
+        requirements = _foreign_route.control_requirements(goal, live, facts)
+        if not requirements:
+            return (), set(), set()
+        request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
+        plan = getattr(self, "_foreign_route", None)
+        tasks = self._request_tasks(request_id) | (plan.get("tasks") or frozenset() if isinstance(plan, dict)
+                                                   else frozenset())
+        proved = {effect for effect in achieved
+                  if engagement_state._hop_task_id(engagement_state._effect_hop(state, effect)) in tasks}
+        return requirements, proved, capabilities._live_callback_ids(state)
+
+    def _request_tasks(self, request_id: str) -> frozenset[str]:
+        """The Mythic task ids this request's step outcomes issued."""
+        return frozenset(str(task) for rid, outcome in getattr(self, "_request_step_outcomes", []) or []
+                         if request_id and rid == request_id for task in outcome.get("tasks_issued") or [])
+
+    @staticmethod
+    def _control_gap(state: Any, requirements: Iterable[str], achieved: set[str], proved: set[str],
+                     callbacks: set[str]) -> list[tuple[str, str]]:
+        """Each control requirement this request's own tasks have not proved, with the task of the earlier evidence
+        that meets it ("-" when that evidence names no task), else ""."""
+        from . import engagement_state
+        gap = []
+        for item in requirements:
+            if _foreign_route.requirement_met(item, proved, callbacks):
+                continue
+            effect = next((effect for effect in sorted(achieved)
+                           if _foreign_route.requirement_met(item, {effect}, callbacks)), "")
+            earlier = (engagement_state._hop_task_id(engagement_state._effect_hop(state, effect)) or "-") if effect else ""
+            gap.append((item, earlier))
+        return gap
+
+    def _control_completion_gap(self) -> tuple[str, list[tuple[str, str]], str] | None:
+        """For the current request armed for control of a domain Sage's foothold sits in: (domain, what it still lacks
+        from its own tasks, the task that recorded Domain Admins membership), while anything is missing; None when the
+        request is not armed that way, its evidence is complete, or the ledger cannot be read."""
+        plan = getattr(self, "_foreign_route", None)
+        request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
+        if not isinstance(plan, dict) or plan.get("request_id") != request_id or not plan["objective"].control:
+            return None
+        state, _reason = _catalog_engagement_state(
+            getattr(self, "mythic_client", None), None, getattr(self, "_catalog_foothold_error", ""))
+        if state is None:
+            return None
+        from . import capabilities, engagement_state
+        goal, achieved = plan["objective"], capabilities._achieved_effects(state)
+        facts, live = capabilities._graph_fact_predicates(state), capabilities._live_foothold_domains(state)
+        requirements, proved, callbacks = self._control_evidence(state, goal, achieved, live, facts)
+        if not requirements:
+            return None
+        admin = capabilities._admin_domain_effects(achieved, live)
+        missing = ([] if goal.domain in admin else [(f"da:{goal.domain}", "")]) + self._control_gap(
+            state, requirements, achieved, proved, callbacks)
+        if not missing:
+            return None
+        membership = engagement_state._hop_task_id(engagement_state._effect_hop(state, admin[goal.domain])) if (
+            goal.domain in admin) else ""
+        return goal.domain, missing, membership
 
     def _foreign_route_replace(self, supervisor: tuple, substitute: Any, what: str, assignment: str) -> tuple:
         worker, _brief, title, _instruction = supervisor
@@ -8873,7 +8956,8 @@ class Model:
                 or plan["revision"] != 0 or self._current_operator_input_revision() != 0
                 or not self._explicit_collection_route_eligible()):
             return None
-        ending = _turn_ending(_response_message(response))
+        gap = self._control_completion_gap()
+        ending = _turn_ending(_response_message(response), completed=gap is not None)
         outcomes = [outcome for rid, outcome in getattr(self, "_request_step_outcomes", []) or [] if rid == request_id]
         if (ending is None or (outcomes and not _step_bounds.step_completed(outcomes[-1]))
                 or _refused_since_latest_step(messages, request_id)):
@@ -8895,6 +8979,9 @@ class Model:
                                    supervisor_ending=kind, supervisor_outcome=outcome, supervisor_response=text[:2000])
         logger.info(f"🧭 [foreign-route] the Supervisor's {kind} ending replaced by {what}")
         number = len(self._ensure_request_event_ledger(request_id).actual_events(kind="foreign_route"))
+        if outcome == _TURN_OUTCOME_COMPLETED and gap is not None:
+            # A completion claim the evidence does not support is not shown; the `turn_end` event keeps it.
+            text = _foreign_route.control_gap_text(*gap)
         return _route_message(handoff, args, _route_call_id(request_id, f"turn_end_{number}"), "turn_end",
                               source="foreign_route"), text
 
@@ -12157,8 +12244,20 @@ class Model:
 
         An ordinary supervised request with no step outcome from Sage's step owner (kept for this request, else
         persisted in its checkpoint) gets `_ZERO_STEP_NOTICE` instead of the model's text, whatever outcome the model
-        declared, and the turn ends `blocked`. An unreadable checkpoint counts as no outcome: unverified."""
+        declared, and the turn ends `blocked`. An unreadable checkpoint counts as no outcome: unverified.
+
+        A `completed` closing of a request armed for control of a domain whose control evidence its own tasks have not
+        all proved (`_control_completion_gap`) ends `checkpoint` instead, led by Sage's line naming what is missing
+        (`foreign_route.control_gap_text`)."""
         request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
+        if message.additional_kwargs.get("_turn_outcome") == _TURN_OUTCOME_COMPLETED:
+            gap = self._control_completion_gap()
+            if gap is not None:
+                text = _message_content_as_text(message.content).strip()
+                message = message.model_copy(update={
+                    "content": _foreign_route.control_gap_text(*gap) + "\n\n" + text,
+                    "additional_kwargs": {**message.additional_kwargs, "_turn_outcome": _TURN_OUTCOME_CHECKPOINT,
+                                          "_completion_withheld": True}})
         outcomes = [outcome for rid, outcome in getattr(self, "_request_step_outcomes", [])
                     if request_id and rid == request_id]
         if not outcomes and self._ordinary_supervised_request():

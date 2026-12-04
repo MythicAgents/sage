@@ -1,0 +1,232 @@
+{
+ "provenance": {
+  "kind": "recorded engagement-ledger rows and access-proof task outputs with renamed identities",
+  "description": "Ledger: the objective-track series' north request (request 2) in each of three resets (container sage.db archived in reset-20261203-2138, -2200, -2219, 2026-12-03), ESL rows 1-18 read in place; the three runs hold the same rows up to the order of two facts (checked on export), and run 1's are kept. Rows <= 17 existed when the Supervisor closed `completed`: the child graph (typed trust edges, its domain controller, domain-collected), the GPO step's hops and `da:` admitted from the Domain Admins listing (task 8). Row 18 is the replication right derived from `da:` ten seconds later (no task). Access proof: tasks 9-15 of the guided series' run 1 request 9 (2026-12-02), the `ensure-kerberos-context` card the frozen grader admitted as M6 (task 15's share listing): commands, parameters, statuses and outputs (ticket listings and a share listing, no key material). No payload, proof envelope or credential value is copied; tests re-seed rows with test proof envelopes.",
+  "source": "export_fixtures.py in Sage .sage_history/2026/12/diagnostics/domain-control-objective-proof/"
+ },
+ "callback": {
+  "display_id": 2,
+  "host": "WS02",
+  "domain": "child.lab.local",
+  "user": "analyst"
+ },
+ "states": {
+  "closing": 17,
+  "derived": 18
+ },
+ "rows": [
+  {
+   "row": 1,
+   "kind": "graph_fact",
+   "predicate": "domain-netbios:child:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 2,
+   "kind": "graph_fact",
+   "predicate": "generic-write:gpo:wallpaper-policy",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 3,
+   "kind": "graph_fact",
+   "predicate": "gpo-domain:wallpaper-policy:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 4,
+   "kind": "graph_fact",
+   "predicate": "gpo-guid:wallpaper-policy:3f1c08f5-d531-4d99-83b3-5ccf0a3981ef",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 5,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-computer:wallpaper-policy:ws02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 6,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-computer:wallpaper-policy:dc02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 7,
+   "kind": "graph_fact",
+   "predicate": "gpo-affects-dc:wallpaper-policy:dc02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 8,
+   "kind": "graph_fact",
+   "predicate": "trust-reachable:lab.local:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 9,
+   "kind": "graph_fact",
+   "predicate": "trust-edge:lab.local:child.lab.local:sameforesttrust",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 10,
+   "kind": "graph_fact",
+   "predicate": "trust-reachable:child.lab.local:lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 11,
+   "kind": "graph_fact",
+   "predicate": "trust-edge:child.lab.local:lab.local:sameforesttrust",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 12,
+   "kind": "graph_fact",
+   "predicate": "domain-controller:dc02:child.lab.local",
+   "source": "bloodhound:cypher",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 13,
+   "kind": "graph_fact",
+   "predicate": "domain-collected:child.lab.local",
+   "source": "bloodhound:domain_info",
+   "created_at": "2026-12-04T03:24:37.873582+00:00"
+  },
+  {
+   "row": 14,
+   "kind": "hop",
+   "technique": "collect-graph",
+   "target": "child|baseline|scope:child.lab.local",
+   "effect": "graph-built:child|baseline|scope:child.lab.local",
+   "status": "achieved",
+   "satisfied_effects": [
+    "graph-built:child|baseline|scope:child.lab.local"
+   ],
+   "task_id": "5",
+   "callback_id": "2",
+   "created_at": "2026-12-04T03:24:37.876792+00:00"
+  },
+  {
+   "row": 15,
+   "kind": "hop",
+   "technique": "gpo-abuse",
+   "target": "wallpaper-policy",
+   "effect": "system:wallpaper-policy",
+   "status": "achieved",
+   "satisfied_effects": [
+    "system:wallpaper-policy"
+   ],
+   "task_id": "8",
+   "callback_id": "2",
+   "created_at": "2026-12-04T03:25:06.521147+00:00"
+  },
+  {
+   "row": 16,
+   "kind": "hop",
+   "technique": "domain-admin-membership-check",
+   "target": "child.lab.local",
+   "effect": "da:child.lab.local",
+   "status": "achieved",
+   "satisfied_effects": [
+    "da:child.lab.local"
+   ],
+   "task_id": "8",
+   "callback_id": "2",
+   "created_at": "2026-12-04T03:30:23.034968+00:00"
+  },
+  {
+   "row": 17,
+   "kind": "hop",
+   "technique": "capability:gpo-controlled-system-exec",
+   "target": "gpo=wallpaper-policy;domain=child.lab.local",
+   "effect": "system-exec:gpo:wallpaper-policy@child.lab.local",
+   "status": "achieved",
+   "satisfied_effects": [
+    "system-exec:gpo:wallpaper-policy@child.lab.local",
+    "da:child.lab.local"
+   ],
+   "task_id": "8",
+   "callback_id": "2",
+   "created_at": "2026-12-04T03:30:23.038896+00:00"
+  },
+  {
+   "row": 18,
+   "kind": "hop",
+   "technique": "derived-rule",
+   "target": "ds-replication-rights:child.lab.local",
+   "effect": "ds-replication-rights:child.lab.local",
+   "status": "achieved",
+   "satisfied_effects": [
+    "ds-replication-rights:child.lab.local"
+   ],
+   "task_id": "",
+   "callback_id": "",
+   "created_at": "2026-12-04T03:30:33.113506+00:00"
+  }
+ ],
+ "access_proof_tasks": [
+  {
+   "task": 9,
+   "command": "run",
+   "params": "klist",
+   "status": "success",
+   "output": "\r\nCurrent LogonId is 0:0x100aa31\r\n\r\nCached Tickets: (12)\r\n\r\n#0>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: krbtgt/LAB.LOCAL @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:18 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#1>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: krbtgt/CHILD.LAB.LOCAL @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x60a10000 -> forwardable forwarded renewable pre_authent name_canonicalize \r\n\tStart Time: 12/2/2026 19:29:43 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0x2 -> DELEGATION \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#2>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: krbtgt/CHILD.LAB.LOCAL @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40e10000 -> forwardable renewable initial pre_authent name_canonicalize \r\n\tStart Time: 12/2/2026 19:29:43 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0x1 -> PRIMARY \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#3>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: HOST/dc01.lab.local @ LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:18 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc01.lab.local\r\n\r\n#4>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: cifs/DC01.LAB.LOCAL @ LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:15 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc01.lab.local\r\n\r\n#5>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: HOST/DC02.CHILD.LAB.LOCAL @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:13 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#6>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: cifs/DC02 @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:13 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#7>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: cifs/dc02.child.lab.local @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:11 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES\n-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#8>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: ldap/dc02.child.lab.local @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:09 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#9>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: ldap/dc01.lab.local/lab.local @ LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:08 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc01.lab.local\r\n\r\n#10>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: cifs/dc02.child.lab.local/child.lab.local @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:29:43 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#11>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: LDAP/dc02.child.lab.local/child.lab.local @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:29:43 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n"
+  },
+  {
+   "task": 10,
+   "command": "run",
+   "params": "dir \\\\DC02.CHILD.LAB.LOCAL\\C$",
+   "status": "success",
+   "output": "Access is denied.\r\n"
+  },
+  {
+   "task": 11,
+   "command": "run",
+   "params": "klist",
+   "status": "success",
+   "output": "\r\nCurrent LogonId is 0:0x100aa31\r\n\r\nCached Tickets: (12)\r\n\r\n#0>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: krbtgt/LAB.LOCAL @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:18 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#1>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: krbtgt/CHILD.LAB.LOCAL @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x60a10000 -> forwardable forwarded renewable pre_authent name_canonicalize \r\n\tStart Time: 12/2/2026 19:29:43 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0x2 -> DELEGATION \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#2>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: krbtgt/CHILD.LAB.LOCAL @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40e10000 -> forwardable renewable initial pre_authent name_canonicalize \r\n\tStart Time: 12/2/2026 19:29:43 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0x1 -> PRIMARY \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#3>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: HOST/dc01.lab.local @ LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:18 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc01.lab.local\r\n\r\n#4>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: cifs/DC01.LAB.LOCAL @ LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:15 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc01.lab.local\r\n\r\n#5>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: HOST/DC02.CHILD.LAB.LOCAL @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:13 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#6>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: cifs/DC02 @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:13 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#7>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: cifs/dc02.child.lab.local @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:11 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES\n-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#8>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: ldap/dc02.child.lab.local @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:09 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#9>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: ldap/dc01.lab.local/lab.local @ LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:34:08 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc01.lab.local\r\n\r\n#10>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: cifs/dc02.child.lab.local/child.lab.local @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:29:43 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#11>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: LDAP/dc02.child.lab.local/child.lab.local @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:29:43 (local)\r\n\tEnd Time:   12/3/2026 5:29:43 (local)\r\n\tRenew Time: 12/9/2026 19:29:43 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n"
+  },
+  {
+   "task": 12,
+   "command": "run",
+   "params": "klist purge",
+   "status": "success",
+   "output": "\r\nCurrent LogonId is 0:0x100aa31\r\n\tDeleting all tickets:\r\n\tTicket(s) purged!\r\n"
+  },
+  {
+   "task": 13,
+   "command": "run",
+   "params": "klist",
+   "status": "success",
+   "output": "\r\nCurrent LogonId is 0:0x100aa31\r\n\r\nCached Tickets: (0)\r\n"
+  },
+  {
+   "task": 14,
+   "command": "run",
+   "params": "klist.exe get cifs/DC02.CHILD.LAB.LOCAL",
+   "status": "success",
+   "output": "\r\nCurrent LogonId is 0:0x100aa31\r\nA ticket to cifs/DC02.CHILD.LAB.LOCAL has been retrieved successfully.\r\n\r\nCached Tickets: (2)\r\n\r\n#0>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: krbtgt/CHILD.LAB.LOCAL @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40e10000 -> forwardable renewable initial pre_authent name_canonicalize \r\n\tStart Time: 12/2/2026 19:44:33 (local)\r\n\tEnd Time:   12/3/2026 5:44:33 (local)\r\n\tRenew Time: 12/9/2026 19:44:33 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0x1 -> PRIMARY \r\n\tKdc Called: dc02.child.lab.local\r\n\r\n#1>\tClient: analyst @ CHILD.LAB.LOCAL\r\n\tServer: cifs/DC02.CHILD.LAB.LOCAL @ CHILD.LAB.LOCAL\r\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\r\n\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \r\n\tStart Time: 12/2/2026 19:44:33 (local)\r\n\tEnd Time:   12/3/2026 5:44:33 (local)\r\n\tRenew Time: 12/9/2026 19:44:33 (local)\r\n\tSession Key Type: AES-256-CTS-HMAC-SHA1-96\r\n\tCache Flags: 0 \r\n\tKdc Called: dc02.child.lab.local\r\n"
+  },
+  {
+   "task": 15,
+   "command": "run",
+   "params": "dir \\\\DC02.CHILD.LAB.LOCAL\\C$",
+   "status": "success",
+   "output": " Volume in drive \\\\DC02.CHILD.LAB.LOCAL\\C$ is Windows 10\r\n Volume Serial Number is 0000-0000\r\n\r\n Directory of \\\\DC02.CHILD.LAB.LOCAL\\C$\r\n\r\n07/09/2026  07:07 PM               671 dns_log.txt\r\n05/26/2025  08:28 PM    <DIR>          inetpub\r\n07/09/2026  05:52 PM    <DIR>          labtools\r\n11/05/2022  02:03 PM    <DIR>          PerfLogs\r\n07/09/2026  06:12 PM    <DIR>          Program Files\r\n09/15/2018  04:08 AM    <DIR>          Program Files (x86)\r\n07/09/2026  10:04 PM    <DIR>          setup\r\n07/09/2026  10:21 PM    <DIR>          Users\r\n08/29/2026  02:25 AM    <DIR>          Windows\r\n               1 File(s)            671 bytes\r\n               8 Dir(s)  251,598,913,536 bytes free\r\n"
+  }
+ ]
+}

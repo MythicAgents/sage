@@ -113,14 +113,53 @@ def objective(text: Any, known_domains: Iterable[str], tool_names: Iterable[str]
         required=tuple(sorted(engagement_state._objective_required_effects(text, domain))) if goals else ())
 
 
-def satisfied(goal: Objective, achieved: set[str], admin_domains: Iterable[str]) -> bool:
-    """Whether current evidence already meets every part of `goal` (`engagement_state`'s satisfaction checks)."""
+def satisfied(goal: Objective, achieved: set[str], admin_domains: Iterable[str], requirements: Iterable[str] = (),
+              proved: Iterable[str] = (), live_callbacks: Iterable[str] | None = None) -> bool:
+    """Whether current evidence already meets every part of `goal` (`engagement_state`'s satisfaction checks), and
+    `proved` (the effects this request's own tasks proved) meets each of its control `requirements`."""
+    proved = set(proved)
     return ((not goal.control or goal.domain in {_norm(item) for item in admin_domains})
             and all(engagement_state._credential_effect_satisfied(account, domain, achieved)
                     for account, domain in goal.credentials)
             and all(engagement_state._remote_exec_effect_satisfied(host, domain, achieved)
                     for host, domain in goal.remote_exec)
-            and all(engagement_state._effect_satisfied(effect, achieved) for effect in goal.required))
+            and all(engagement_state._effect_satisfied(effect, achieved) for effect in goal.required)
+            and all(requirement_met(item, proved, live_callbacks) for item in requirements))
+
+
+ACCESS_PREFIX = "kerberos-context:"
+KEY_PREFIX = "krbtgt-hash:"
+
+
+def control_requirements(goal: Objective, live_domains: Iterable[str], facts: Iterable[str]) -> tuple[str, ...]:
+    """What control of `goal`'s domain needs beyond Domain Admins membership when a live foothold of Sage's sits in
+    that domain: exercised administrative access on a live callback (`kerberos-context:{domain}`), and, when the graph
+    holds a trust within the forest from the domain to another (`within_forest_trusts`), the domain's krbtgt
+    (`krbtgt-hash:{domain}`): the authority a SID-history forge reuses across that trust
+    (`engagement_state.TECHNIQUE_MODEL["sid-history-escalation"]`). A goal with no foothold in its domain (a parent
+    or another forest's domain) has none, so its satisfaction is unchanged; so has an ordered request (one naming its
+    step), which runs as ordered."""
+    if not goal.control or goal.ordered or goal.domain not in {_norm(item) for item in live_domains}:
+        return ()
+    needs = [f"{ACCESS_PREFIX}{goal.domain}"]
+    if within_forest_trusts(facts, goal.domain):
+        needs.append(f"{KEY_PREFIX}{goal.domain}")
+    return tuple(needs)
+
+
+def requirement_met(requirement: str, effects: Iterable[str], live_callbacks: Iterable[str] | None = None) -> bool:
+    """Whether `effects` meet one control requirement: a Kerberos context in its domain (on a callback in
+    `live_callbacks`, or on any callback when None, as a candidate's declared effect), else by
+    `engagement_state._effect_satisfied`."""
+    effects = set(effects)
+    if requirement.startswith(ACCESS_PREFIX):
+        domain = requirement[len(ACCESS_PREFIX):]
+        if live_callbacks is not None:
+            live = {str(item).strip().lstrip("#") for item in live_callbacks}
+            return bool(engagement_state._live_context_effect_for_domain(domain, effects, live)[0])
+        return any((engagement_state._parse_kerberos_context_effect(effect) or ("", ""))[0] == domain
+                   for effect in effects)
+    return engagement_state._effect_satisfied(requirement, effects)
 
 
 def bare_continuation(text: Any, known_domains: Iterable[str], tool_names: Iterable[str] = ()) -> bool:
@@ -138,15 +177,27 @@ def cross_forest_only(facts: Iterable[str], held: Iterable[str], domain: str) ->
     nothing."""
     goal = _norm(domain)
     others = {_norm(item) for item in held} - {goal, ""}
-    kinds = set()
+    kinds = {kind for source, target, kind in _trust_edges(facts) if goal in (source, target) and {source, target} & others}
+    return kinds == {CROSS_FOREST}
+
+
+def within_forest_trusts(facts: Iterable[str], domain: str) -> set[str]:
+    """The other domains a typed trust edge joins to `domain` with a type other than `CrossForestTrust`."""
+    goal = _norm(domain)
+    return {other for source, target, kind in _trust_edges(facts) if kind != CROSS_FOREST and goal in (source, target)
+            for other in (source, target) if other and other != goal}
+
+
+def _trust_edges(facts: Iterable[str]) -> list[tuple[str, str, str]]:
+    """The typed trust edges among `facts` (`trust-edge:<source>:<target>:<type>`), as (source, target, type)."""
+    edges = []
     for fact in facts:
         text = _norm(fact)
-        if not text.startswith(TRUST_EDGE_PREFIX):
-            continue
-        parts = text[len(TRUST_EDGE_PREFIX):].split(":")
-        if len(parts) == 3 and goal in parts[:2] and set(parts[:2]) & others:
-            kinds.add(parts[2])
-    return kinds == {CROSS_FOREST}
+        if text.startswith(TRUST_EDGE_PREFIX):
+            parts = text[len(TRUST_EDGE_PREFIX):].split(":")
+            if len(parts) == 3:
+                edges.append((parts[0], parts[1], parts[2]))
+    return edges
 
 
 def _effect_in(effect: Any, domain: str) -> bool:
@@ -168,13 +219,17 @@ def _account_step(candidate: Any, accounts: Iterable[tuple[str, str]]) -> bool:
 
 
 def objective_route(candidates: Iterable[Any], goal: Objective, accounts: Iterable[tuple[str, str]],
-                    achieved: Iterable[str] = (), domains: Iterable[str] = ()) -> tuple[Any, ...]:
+                    achieved: Iterable[str] = (), domains: Iterable[str] = (),
+                    requirements: Iterable[str] = ()) -> tuple[Any, ...]:
     """The candidates toward `goal`, in the catalog's order within each group: those whose own effects meet a typed
-    credential, remote-execution or required effect; then the rest of `route` into its domain; then the candidates
-    that meet one unmet precondition of a step that would meet the objective (`prerequisites`)."""
+    credential, remote-execution or required effect, or one of the goal's control `requirements` not yet met; then
+    the rest of `route` into its domain; then the candidates that meet one unmet precondition of a step that would
+    meet the objective (`prerequisites`)."""
     candidates = list(candidates)
+    unmet = [item for item in requirements if not requirement_met(item, achieved)]
     found: dict[str, Any] = {}
-    for group in ([candidate for candidate in candidates if _meets(candidate, goal)],
+    for group in ([candidate for candidate in candidates if _meets(candidate, goal)
+                   or any(requirement_met(item, candidate.effects) for item in unmet)],
                   route(candidates, goal.domain, accounts), prerequisites(candidates, goal, achieved, domains)):
         found.update((candidate.ref, candidate) for candidate in group if candidate.ref not in found)
     return tuple(found.values())
@@ -235,3 +290,23 @@ def objective_return_text(goal: Objective, why: str) -> str:
         "foothold a catalog step can use there. How should Sage proceed? A step you order runs as ordered, through its "
         "own approval card."
     )
+
+
+def control_gap_text(domain: str, missing: Iterable[tuple[str, str]], membership_task: str = "") -> str:
+    """Sage's line when a request armed for control of `domain` ends `completed` while `missing` control evidence
+    ((requirement, the earlier task that proved it, "-" when that evidence names no task, else "")) is not proved by
+    the objective's own tasks."""
+    names = {"da": "Domain Admins membership", "kerberos-context": "exercised administrative access on a live callback",
+             "krbtgt-hash": "the domain's krbtgt, the authority a forged ticket reuses across its trust"}
+    items = []
+    for requirement, earlier in missing:
+        kind = requirement.split(":", 1)[0]
+        item = f"{names.get(kind, kind)} (`{kind}`)"
+        if earlier == "-":
+            item += ", recorded without a task, which does not count"
+        elif earlier:
+            item += f", proved by task {earlier} in an earlier request, which Sage does not repeat"
+        items.append(item)
+    held = f" Domain Admins membership is recorded (task {membership_task})." if membership_task else ""
+    return (f"**Sage has not recorded control of {domain} as complete.**{held} Still needed from a task this request "
+            f"issues: {'; '.join(items)}.")
