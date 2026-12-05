@@ -58,6 +58,8 @@ def _model(chat: _Chat) -> Model:
     model._request_event_ledger = RequestEventLedger(REQUEST)
     model._response_emitter = ChatStreamEmitter(chat, build_chat_request("approved task", channel_id=5, request_id=7))
     model._active_delegations = {}
+    # The request the card and saved event belong to (the ledger binds to the request contract's id).
+    model._request_contract = SimpleNamespace(request_id=REQUEST, lane="supervised_workflow", digest="digest-one")
     return model
 
 
@@ -125,6 +127,7 @@ def _saved_terminal_phase(run, recorded: dict, state_dir: Path, monkeypatch) -> 
     record_path = seal_request_decision_record(run.model._request_event_ledger)
     assert record_path is not None
     assert Path(record_path).parent.parent == state_dir, record_path
+    assert Path(record_path).name == "chat_5_request_7.jsonl", record_path
     tool_call_id = f"mythic-task:{recorded['callback_display_id']}:{recorded['display_id']}"
     phases = [
         row["event"]["phase"]
