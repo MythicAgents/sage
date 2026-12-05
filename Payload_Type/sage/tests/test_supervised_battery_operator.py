@@ -445,3 +445,62 @@ def test_collect_graph_near_matches_are_rejected_or_stop(mutate, rule):
     card = collection_card(36, mutate)
 
     assert sb.decide(BATTERY, SEG["G7"], card, [], FOOTHOLD)["rule"] == rule
+
+
+# --- the frontier policy's result rows count as G7 verdicts ---------------------------------------------------------
+
+GOAL_ROWS = json.loads((Path(__file__).resolve().parent / "fixtures" / "model_input_boundaries"
+                        / "frontier_goal_request_rows.json").read_text(encoding="utf-8"))["rows"]
+
+
+def goal_decisions(rows, through):
+    """Decide the recorded goal request's cards in row order, in G7, up to card `through`."""
+    op = sb.Operator(BATTERY, FOOTHOLD, start="G7")
+    out = {}
+    for message in rows:
+        if "input_requested" in message["metadata"]:
+            out[message["id"]] = op.decide_card([m for m in rows if m["id"] <= message["id"]], message)
+            if message["id"] == through:
+                return out
+    return out
+
+
+def test_the_recorded_goal_request_has_its_three_verified_cards_counted_and_the_fourth_is_accepted():
+    """Recorded run 3: collection, GPO and Kerberos context each verified progress, so the dcsync card (365) is not a
+    'three accepted without achieved' redirect, as it was live."""
+    decided = goal_decisions(copy.deepcopy(GOAL_ROWS), through=365)
+
+    assert {card: d["rule"] for card, d in decided.items()} == {
+        75: "g7-accept", 214: "g7-accept", 328: "g7-accept", 365: "g7-accept"}
+
+
+def _unverified(rows):
+    """SYNTHETIC: every frontier result reports no verified effect."""
+    for message in rows:
+        message["message"] = (message["message"]
+                              .replace("verified progress.", "no new expected effect was verified.")
+                              .replace("**Collection verified**", "**Collection failed**"))
+    return rows
+
+
+def test_frontier_results_without_verified_progress_still_trigger_the_redirect():
+    decided = goal_decisions(_unverified(copy.deepcopy(GOAL_ROWS)), through=365)
+
+    assert decided[365]["rule"] == "g7-redirect" and decided[365]["detail"] == "three-accepted-without-achieved"
+
+
+@pytest.mark.parametrize("text,value", [
+    ("**Verification**\nSage verified `x` for `t`: execution reported success; verified progress.\nNew verified effects: none.",
+     "achieved"),
+    ("**Verification**\nSage verified `x` for `t`: execution did not report success; no new expected effect was verified.",
+     "not-verified"),
+    ("**Collection verified**\nSage finished graph ingest with status `ingested` and `graph_verified=true`.", "achieved"),
+    ("**Collection failed**\nSage could not verify the collection.", "failed"),
+    ("**Capability result**\nSage received the result for `x`.\nResult: `ok=True`, `verdict=achieved`", None),
+], ids=["verified-progress", "no-verified-effect", "collection-verified", "collection-failed", "self-report-ignored"])
+def test_frontier_result_rows_map_to_verdicts(text, value):
+    """The frontier's own verification is the verdict; the executor's self-reported Capability result is not."""
+    op = sb.Operator(BATTERY, FOOTHOLD, start="G7")
+    op.absorb([{"id": 1, "message": text, "metadata": {"special_type": "chat"}}])
+
+    assert [e["value"] for e in op.history if e["kind"] == "verdict"] == ([value] if value else [])

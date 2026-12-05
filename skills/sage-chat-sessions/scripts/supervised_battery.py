@@ -42,6 +42,13 @@ DOMAIN_KEYS = ("domain", "target_domain", "account_domain")
 MODEL_CREDENTIALS = ("API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 REFUSAL_PREFIX, PREPARATION_REFUSAL = "[step-boundary]", "[task preparation] Approval was not requested:"
 VERDICT = re.compile(r"^Executor verdict: `([^`]*)`")
+# The frontier policy (a goal channel) reports each move's outcome as Sage's own verification, not an executor-verdict
+# row: "**Verification**" ("verified progress" or "no new expected effect was verified") for a procedure, and
+# "**Collection verified**" or "**Collection failed**" for a collection. Its "**Capability result**" row is the
+# executor's self-report and is not a verdict.
+FRONTIER_VERIFICATION = re.compile(r"^\*\*Verification\*\*\s+Sage verified `[^`]*` for `[^`]*`: execution [^;]*; "
+                                   r"(verified progress|no new expected effect was verified)\.")
+FRONTIER_COLLECTION = re.compile(r"^\*\*Collection (verified|failed)\*\*")
 DOTTED = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 LAST_TASK_QUERY = "query SageBatteryLastTask { task(order_by: {display_id: desc}, limit: 1) { display_id } }"
 CARD_FIELDS = ("message_id", "tool", "procedure", "domains", "callbacks", "digest", "count")
@@ -269,9 +276,15 @@ class Operator:
             if _field(row, "special_type") == "input_requested":
                 continue  # cards enter the history when they are decided
             self.seen.add(row["id"])
+            text = str(row.get("message") or "").strip()
+            frontier = FRONTIER_VERIFICATION.match(text) or FRONTIER_COLLECTION.match(text)
+            if frontier:
+                outcome = frontier.group(1)
+                self.history.append({"kind": "verdict", "value": "achieved" if outcome in ("verified progress", "verified")
+                                     else "failed" if outcome == "failed" else "not-verified"})
+                continue
             if not _has(row, "subagent_final_output"):
                 continue
-            text = str(row.get("message") or "").strip()
             verdict = VERDICT.match(text)
             if verdict:
                 self.history.append({"kind": "verdict", "value": verdict.group(1)})
