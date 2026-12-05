@@ -158,3 +158,119 @@ def test_an_unread_command_list_leaves_the_loaded_check_to_task_preparation(monk
     assert [phase for phase, _ in run.briefs] == ["accepted"], run.briefs
     assert _delegated(run)["command"] == "net_view"
     assert run.cards == [] and _refused_commands(run) == ["powerpick"]
+
+
+# --- a refused command names what the callback loads; nothing else changes ------------------------------------------
+
+LISTING = f"; loaded on callback 14: {', '.join(sorted(RAW['loaded_commands']))}"
+MISSING = ("missing required field(s): command; a supervised Mythic_Operator step must name its callback, targets, what "
+           "its one guarded action may use (catalog procedures or tools), the one payload command it runs when its "
+           "allowed_tools include `issue_task_and_waitfor_task_output`, and its expected result (a step whose "
+           "allowed_tools are only `download_tool` acts on no callback or target and names neither), or set "
+           "allowed_capabilities to [`control_plane`] for a step that only reads Mythic or BloodHound records")
+
+
+def _counted(monkeypatch, reads: list, outage: bool = False):
+    """The recorded callback-14 surface, counting each loaded-command query; `outage` makes Mythic fail instead."""
+    from ai.langgraph import mythic_tools as package_mythic_tools
+    from tests.test_model_input_boundaries import _counted_loaded_surface
+
+    def install():
+        if not outage:
+            return _counted_loaded_surface(monkeypatch, RAW["loaded_commands"], reads)
+
+        async def unavailable(client, query, variables=None, **kwargs):
+            if "CallbackLoadedCommandSurface" in query:
+                reads.append((variables or {}).get("display_id"))
+            raise RuntimeError("synthetic Mythic outage")
+
+        monkeypatch.setattr(package_mythic_tools.mythic, "execute_custom_query", unavailable)
+    return install
+
+
+@pytest.mark.parametrize("fields, error", [
+    ({"command": None}, MISSING),
+    ({"command": "issue_task_and_waitfor_task_output"},
+     "command: `issue_task_and_waitfor_task_output` is a tool, not a payload command; name the one command the step "
+     "runs through `issue_task_and_waitfor_task_output`"),
+    ({"command": "dcsync-krbtgt"}, "command: `dcsync-krbtgt` is a catalog procedure; name it in allowed_capabilities "
+                                   "instead"),
+], ids=["missing", "tool-name", "catalog-procedure"])
+@pytest.mark.parametrize("outage", [False, True], ids=["read", "failed-read"])
+def test_each_raw_command_refusal_lists_the_loaded_commands_only_when_they_were_read(monkeypatch, tmp_path, no_network,
+                                                                                     fields, error, outage):
+    """SYNTHETIC variations of the request-7 row: every refusal of a raw step's command ends with the callback's
+    loaded commands once Mythic answered, and is today's text exactly when the read failed."""
+    reads: list = []
+    brief = {key: value for key, value in {**ROW["brief"], **fields}.items() if value is not None}
+
+    run = _raw_step(monkeypatch, tmp_path, brief, None, PROMPT, decision=None, surface=_counted(monkeypatch, reads,
+                                                                                                 outage))
+
+    assert run.briefs == [("rejected", error + ("" if outage else LISTING))], run.briefs
+    assert reads == [14]
+    assert run.cards == [] and run.issued == [] and run.before.worker_calls == 0
+
+
+@pytest.mark.parametrize("fields", [
+    {"command": "whoami", "allowed_tools": ["download_tool"], "callback_display_id": None, "targets": None},
+    {"command": "whoami", "allowed_tools": None, "allowed_capabilities": ["control_plane"]},
+], ids=["download-step", "control-plane-step"])
+def test_a_command_on_a_step_that_is_not_raw_is_refused_without_a_listing(monkeypatch, tmp_path, no_network, fields):
+    """SYNTHETIC: the wrong-class refusal is not about a raw step's command, so it lists nothing."""
+    brief = {key: value for key, value in {**ROW["brief"], **fields}.items() if value is not None}
+
+    run = _raw_step(monkeypatch, tmp_path, brief, None, PROMPT, decision=None)
+
+    assert run.briefs and run.briefs[0][0] == "rejected" and "names a command" in run.briefs[0][1], run.briefs
+    assert "loaded on callback" not in run.briefs[0][1]
+
+
+@pytest.mark.parametrize("fields", [
+    {"allowed_tools": None, "allowed_capabilities": ["control_plane"], "callback_display_id": None, "targets": None},
+    {"allowed_tools": ["download_tool"], "callback_display_id": None, "targets": None},
+], ids=["control-plane-step", "download-step"])
+def test_a_step_that_is_not_raw_and_names_no_command_reads_no_loaded_commands(monkeypatch, tmp_path, no_network,
+                                                                              fields):
+    """SYNTHETIC: only a raw step (or a named command) reads the callback's loaded commands before the check."""
+    reads: list = []
+    brief = {key: value for key, value in {**ROW["brief"], **fields}.items() if value is not None}
+    brief.pop("command")
+
+    _raw_step(monkeypatch, tmp_path, brief, None, PROMPT, decision=None, surface=_counted(monkeypatch, reads))
+
+    assert reads == []
+
+
+@pytest.mark.parametrize("lane, command, read", [
+    ("supervised_workflow", "", True),
+    ("conversation", "", False),
+    ("autonomous_objective", "", False),
+    ("", "", False),
+    ("conversation", "whoami", True),
+    ("autonomous_objective", "whoami", True),
+], ids=["supervised-no-command", "conversation-no-command", "autonomous-no-command", "no-lane-no-command",
+        "conversation-command", "autonomous-command"])
+def test_a_raw_step_without_a_command_is_read_only_in_the_lane_that_refuses_it(lane, command, read):
+    """SYNTHETIC model and client: the Supervisor's read before the brief check. A named command is read in every lane,
+    as before; a raw step with no command only in the ordinary supervised lane."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from ai.langgraph.model import Model, _TurnAuthorityToolMiddleware
+
+    reads: list = []
+
+    async def fetch(callback):
+        reads.append(callback)
+        return "apollo", [], ""
+
+    model = SimpleNamespace(mythic_client=SimpleNamespace(_fetch_live_command_surface=fetch), state={},
+                            _request_contract=SimpleNamespace(lane=SimpleNamespace(value=lane)))
+    model._brief_check_lane = lambda: Model._brief_check_lane(model)
+    args = {"callback_display_id": "14", "allowed_tools": ["issue_task_and_waitfor_task_output"], "command": command}
+
+    asyncio.run(_TurnAuthorityToolMiddleware(model, agent_name="Supervisor")._read_brief_callback_commands(
+        SimpleNamespace(tool_call={"name": "transfer_to_Mythic_Operator", "args": args})))
+
+    assert reads == ([14] if read else [])

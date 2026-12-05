@@ -2524,16 +2524,26 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
         """Before a Supervisor delegation that names a raw step's command runs, read that callback's loaded commands
         as the issue path's live lookup does (`_fetch_live_command_surface`, a Mythic control-plane read that caches
         them), so the synchronous brief check can compare the command with them. A failed read leaves that check to
-        task preparation, which refuses a command that is not loaded."""
+        task preparation, which refuses a command that is not loaded.
+
+        A raw step that names no command is read too, but only in the ordinary supervised lane, the one whose brief
+        check refuses it: that refusal then names the callback's loaded commands. Other lanes read as before."""
         call = getattr(request, "tool_call", None)
         if self._agent_name != "Supervisor" or not isinstance(call, dict):
             return
         args = call.get("args") if isinstance(call.get("args"), dict) else {}
         callback = _step_bounds.display_callback(args.get("callback_display_id"))
         reader = getattr(getattr(self._model, "mythic_client", None), "_fetch_live_command_surface", None)
-        if not (str(call.get("name") or "").startswith("transfer_to_") and str(args.get("command") or "").strip()
-                and callback and callable(reader)):
+        name = str(call.get("name") or "")
+        if not (name.startswith("transfer_to_") and callback and callable(reader)):
             return
+        if not str(args.get("command") or "").strip():
+            lane = getattr(self._model, "_brief_check_lane", None)
+            raw_step = (name.removeprefix("transfer_to_") in _handoff_brief.TARGET_FACING_WORKERS
+                        and _handoff_brief.RAW_TASK_TOOL in _handoff_brief.HandoffBrief.from_args(
+                            allowed_tools=args.get("allowed_tools")).allowed_tools)
+            if not (raw_step and callable(lane) and lane() == "supervised_workflow"):
+                return
         try:
             await reader(int(callback))
         except Exception as exc:
@@ -8250,6 +8260,12 @@ class Model:
             return None, ""
         return _step_bounds.bound_procedure_call(brief, hosts), ""
 
+    def _brief_check_lane(self) -> str:
+        """The request lane the brief check applies: the request contract's, else the Model state's."""
+        state = getattr(self, "state", None)
+        return str(getattr(getattr(getattr(self, "_request_contract", None), "lane", None), "value", "")
+                   or (state.get("_request_lane") if isinstance(state, dict) else "") or "")
+
     def _check_handoff_brief(
         self, worker: str, brief: "_handoff_brief.HandoffBrief", instruction: str, title: str = "",
     ) -> tuple[tuple[str, ...], bool] | tuple[tuple[str, ...], bool, tuple[str, ...]] | tuple[
@@ -8268,7 +8284,7 @@ class Model:
         """
         state = self.state
         contract = getattr(self, "_request_contract", None)
-        lane = str(getattr(getattr(contract, "lane", None), "value", "") or state.get("_request_lane") or "")
+        lane = self._brief_check_lane()
         if lane == "autonomous_objective":
             return self._admit_proof_host(brief, None, ())[0] if brief.proof_host else None
         try:

@@ -460,3 +460,46 @@ def test_recorded_raw_steps_card_only_the_command_their_brief_names(monkeypatch,
     else:
         assert run.cards == [] and run.issued == [], ([card.get("description") for card in run.cards], run.issued)
         assert _refused_commands(run) == [expected["refused_command"]]
+
+
+# --- A refused raw-step command names what the callback loads (raw_step_command_rejections.json) -------------------
+
+REJECTIONS = json.loads((FIXTURES / "raw_step_command_rejections.json").read_text())
+
+
+def _counted_loaded_surface(monkeypatch, names, reads: list, callback: int = 14) -> None:
+    """`_loaded_surface`, also recording each loaded-command query's callback in `reads`."""
+    from ai.langgraph import mythic_tools as package_mythic_tools
+
+    _loaded_surface(monkeypatch, names, callback)
+    answered = package_mythic_tools.mythic.execute_custom_query
+
+    async def query(client, query, variables=None, **kwargs):
+        if "CallbackLoadedCommandSurface" in query:
+            reads.append((variables or {}).get("display_id"))
+        return await answered(client, query, variables=variables, **kwargs)
+
+    monkeypatch.setattr(package_mythic_tools.mythic, "execute_custom_query", query)
+
+
+def _supervisor_rejections(run) -> list[str]:
+    """The brief rejections the Supervisor's next model call read."""
+    return [str(message.content) for inputs in run.fake.inputs for message in inputs
+            if str(getattr(message, "content", "")).startswith("Delegation to Mythic_Operator was not dispatched")]
+
+
+@pytest.mark.parametrize("row", REJECTIONS["rows"], ids=[row["id"] for row in REJECTIONS["rows"]])
+def test_recorded_rejected_raw_briefs_list_the_callbacks_loaded_commands(monkeypatch, tmp_path, no_network, row):
+    """Each raw brief the first live series rejected for its command (not loaded, or missing): the rejection the
+    Supervisor reads now names the commands callback 14 loads, by name, sorted, and nothing is dispatched."""
+    reads: list = []
+    run = _raw_step(monkeypatch, tmp_path, row["brief"], None, REJECTIONS["operator_inputs"][row["operator_input"]],
+                    decision=None,
+                    surface=lambda: _counted_loaded_surface(monkeypatch, REJECTIONS["loaded_commands"], reads))
+
+    listed = f"{row['recorded_error']}; loaded on callback 14: {', '.join(sorted(REJECTIONS['loaded_commands']))}"
+    assert [phase for phase, _content in run.briefs] == ["rejected"], run.briefs
+    assert listed in run.briefs[0][1], run.briefs[0][1]
+    assert any(f"- {listed}" in text for text in _supervisor_rejections(run)), _supervisor_rejections(run)
+    assert reads == [14], reads
+    assert run.cards == [] and run.issued == [] and run.before.worker_calls == 0

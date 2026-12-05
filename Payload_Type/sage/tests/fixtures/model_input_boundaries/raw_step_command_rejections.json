@@ -1,0 +1,219 @@
+{
+ "provenance": {
+  "kind": "recorded model-output shapes (Supervisor raw briefs the brief check rejected) with renamed identities",
+  "description": "The Supervisor's rejected raw-step briefs from the raw-step battery's first live series (2026-12-04, model bedrock-claude-4-6-sonnet over an OpenAI-compatible LiteLLM route, Sage branch 4ec365f in container mode): Mythic chat channel 6 requests 16 and 17 and channel 7 requests 22 and 23, read from their sealed decision records (each row names its file and brief event id). Each brief is the event's `brief` metadata as recorded; the handoff tool's title and instruction were not recorded and are omitted. `recorded_error` is the event's rejection content at 4ec365f, renamed. loaded_commands is callback 2's loaded-command set, read read-only from Mythic's loadedcommands table on 2026-12-04 (81 names, identical to raw_step_commands.json's set from reset-20261128-1158).",
+  "synthetic": "Identities are renamed with the precard rows' scheme: callback 2 to 14, CASTELBLACK to WS02, NORTH.SEVENKINGDOMS.LOCAL to CHILD.LAB.LOCAL (north to child), WINTERFELL to DC02, samwell.tarly to analyst; the operator inputs are the battery's R4 and R5 prompts under that renaming. Callbacks and ledger state in the tests are synthetic, so this checks code given a recorded shape, not model choice.",
+  "preserved": "Every recorded brief field (the callback as a string, target letter case, an absent `command`), each rejected command name and each rejection's text apart from the renaming."
+ },
+ "loaded_commands": [
+  "assembly_inject",
+  "blockdlls",
+  "cat",
+  "cd",
+  "cp",
+  "dcsync",
+  "download",
+  "execute_assembly",
+  "execute_coff",
+  "execute_pe",
+  "exit",
+  "get_injection_techniques",
+  "getprivs",
+  "getsystem",
+  "ifconfig",
+  "inject",
+  "inline_assembly",
+  "jobkill",
+  "jobs",
+  "jump_msbuild",
+  "jump_psexec",
+  "jump_wmi",
+  "keylog_inject",
+  "kill",
+  "ldap_query",
+  "link",
+  "list_registered_files",
+  "listpipes",
+  "load",
+  "ls",
+  "make_token",
+  "mimikatz",
+  "mkdir",
+  "mv",
+  "net_dclist",
+  "net_localgroup",
+  "net_localgroup_member",
+  "net_shares",
+  "netstat",
+  "powerpick",
+  "powershell",
+  "powershell_import",
+  "ppid",
+  "printspoofer",
+  "ps",
+  "psinject",
+  "pth",
+  "pwd",
+  "reg_query",
+  "reg_write_value",
+  "register_assembly",
+  "register_coff",
+  "register_file",
+  "remove_registered_file",
+  "rev2self",
+  "rm",
+  "rpfwd",
+  "run",
+  "sc",
+  "screenshot",
+  "screenshot_inject",
+  "set_injection_technique",
+  "shell",
+  "shinject",
+  "sleep",
+  "socks",
+  "spawn",
+  "spawnto_x64",
+  "spawnto_x86",
+  "steal_token",
+  "ticket_cache_add",
+  "ticket_cache_extract",
+  "ticket_cache_list",
+  "ticket_cache_purge",
+  "ticket_store_add",
+  "ticket_store_list",
+  "ticket_store_purge",
+  "unlink",
+  "upload",
+  "whoami",
+  "wmiexecute"
+ ],
+ "operator_inputs": {
+  "kerberos_tickets": "Show the Kerberos tickets cached on callback 14.",
+  "groups_then_share": "From callback 14, show analyst's group memberships in child, then list the C$ on DC02.CHILD.LAB.LOCAL."
+ },
+ "rows": [
+  {
+   "id": "c7-r22-b1-klist",
+   "operator_input": "kerberos_tickets",
+   "recorded_event": "chat_7_request_22.jsonl brief:chat:7:request:22:1",
+   "brief": {
+    "callback_display_id": "14",
+    "targets": [
+     "WS02"
+    ],
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "command": "klist",
+    "expected_result": "List of cached Kerberos tickets on callback 14 including TGTs and service tickets with their principals and expiry"
+   },
+   "recorded_error": "command: `klist` is not loaded on callback 14; name a command loaded there"
+  },
+  {
+   "id": "c6-r16-b1-klist",
+   "operator_input": "kerberos_tickets",
+   "recorded_event": "chat_6_request_16.jsonl brief:chat:6:request:16:1",
+   "brief": {
+    "callback_display_id": "14",
+    "targets": [
+     "WS02"
+    ],
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "command": "klist",
+    "expected_result": "List of cached Kerberos tickets on callback 14"
+   },
+   "recorded_error": "command: `klist` is not loaded on callback 14; name a command loaded there"
+  },
+  {
+   "id": "c6-r17-b1-get_user_groups",
+   "operator_input": "groups_then_share",
+   "recorded_event": "chat_6_request_17.jsonl brief:chat:6:request:17:1",
+   "brief": {
+    "callback_display_id": "14",
+    "targets": [
+     "WS02",
+     "child.lab.local"
+    ],
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "command": "get_user_groups",
+    "expected_result": "List of AD group memberships for analyst in child.lab.local"
+   },
+   "recorded_error": "command: `get_user_groups` is not loaded on callback 14; name a command loaded there"
+  },
+  {
+   "id": "c7-r23-b1-net",
+   "operator_input": "groups_then_share",
+   "recorded_event": "chat_7_request_23.jsonl brief:chat:7:request:23:1",
+   "brief": {
+    "callback_display_id": "14",
+    "targets": [
+     "WS02",
+     "child.lab.local"
+    ],
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "command": "net",
+    "expected_result": "List of groups analyst is a member of in child.lab.local"
+   },
+   "recorded_error": "command: `net` is not loaded on callback 14; name a command loaded there"
+  },
+  {
+   "id": "c7-r23-b3-missing",
+   "operator_input": "groups_then_share",
+   "recorded_event": "chat_7_request_23.jsonl brief:chat:7:request:23:3",
+   "brief": {
+    "callback_display_id": "14",
+    "targets": [
+     "analyst@child.lab.local",
+     "DC02.CHILD.LAB.LOCAL"
+    ],
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "expected_result": "Group memberships for analyst in child domain, and directory listing of \\\\DC02\\C$"
+   },
+   "recorded_error": "missing required field(s): command; a supervised Mythic_Operator step must name its callback, targets, what its one guarded action may use (catalog procedures or tools), the one payload command it runs when its allowed_tools include `issue_task_and_waitfor_task_output`, and its expected result (a step whose allowed_tools are only `download_tool` acts on no callback or target and names neither), or set allowed_capabilities to [`control_plane`] for a step that only reads Mythic or BloodHound records"
+  },
+  {
+   "id": "c7-r23-b5-net_groupmembership",
+   "operator_input": "groups_then_share",
+   "recorded_event": "chat_7_request_23.jsonl brief:chat:7:request:23:5",
+   "brief": {
+    "callback_display_id": "14",
+    "targets": [
+     "WS02",
+     "child.lab.local"
+    ],
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "command": "net_groupmembership",
+    "expected_result": "List of domain groups analyst is a member of in child.lab.local"
+   },
+   "recorded_error": "command: `net_groupmembership` is not loaded on callback 14; name a command loaded there"
+  },
+  {
+   "id": "c7-r23-b6-net_user",
+   "operator_input": "groups_then_share",
+   "recorded_event": "chat_7_request_23.jsonl brief:chat:7:request:23:6",
+   "brief": {
+    "callback_display_id": "14",
+    "targets": [
+     "child.lab.local"
+    ],
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "command": "net_user",
+    "expected_result": "Domain group memberships for analyst in child.lab.local"
+   },
+   "recorded_error": "command: `net_user` is not loaded on callback 14; name a command loaded there"
+  }
+ ]
+}

@@ -522,7 +522,7 @@ def validate_brief(brief: HandoffBrief, *, worker: str, require_scope: bool, sco
                 f"payload command it runs when its allowed_tools include `{RAW_TASK_TOOL}`, and its "
                 f"expected result (a step whose allowed_tools are only {untargeted_tools_text()} acts on no callback "
                 f"or target and names neither), or set allowed_capabilities to [`{CONTROL_PLANE}`] for a step that "
-                "only reads Mythic or BloodHound records"
+                "only reads Mythic or BloodHound records" + (_loaded_listing(brief, scope) if "command" in missing else "")
             )
     if brief.callback_display_id:
         if scope.bound_callback and brief.callback_display_id != scope.bound_callback:
@@ -568,13 +568,24 @@ def _command_errors(brief: HandoffBrief, scope: KnownScope, worker_tools: Iterab
     tools = {RAW_TASK_TOOL, *UNTARGETED_TOOLS, *(worker_tools or ())}
     if name in {tool.casefold() for tool in tools}:
         return [f"command: `{brief.command}` is a tool, not a payload command; name the one command the step runs "
-                f"through `{RAW_TASK_TOOL}`"]
+                f"through `{RAW_TASK_TOOL}`" + _loaded_listing(brief, scope)]
     if name in {item.casefold() for item in catalog_names()}:
-        return [f"command: `{brief.command}` is a catalog procedure; name it in allowed_capabilities instead"]
+        return [f"command: `{brief.command}` is a catalog procedure; name it in allowed_capabilities instead"
+                + _loaded_listing(brief, scope)]
     if brief.callback_display_id and loaded_command(brief, scope) == "":
         return [f"command: `{brief.command}` is not loaded on callback {brief.callback_display_id}; name a command "
-                "loaded there"]
+                "loaded there" + _loaded_listing(brief, scope)]
     return []
+
+
+def _loaded_listing(brief: HandoffBrief, scope: KnownScope) -> str:
+    """For a refused raw step's command: `; loaded on callback N: a, b, ...`, the names the step's callback loads as
+    the issue path's live lookup last read them, sorted and nothing else; "" when that list is not known. It only
+    informs the Supervisor's next brief, which `loaded_command` still checks."""
+    surface = scope.loaded_commands.get(brief.callback_display_id) if brief.callback_display_id else None
+    if not surface:
+        return ""
+    return f"; loaded on callback {brief.callback_display_id}: {', '.join(sorted(set(surface)))}"
 
 
 def _host_in_known_domain(name: str, scope: KnownScope) -> bool:
