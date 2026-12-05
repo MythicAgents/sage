@@ -1,0 +1,137 @@
+{
+ "provenance": {
+  "kind": "recorded frontier-policy collect_graph approval cards with renamed identities",
+  "description": "Four collect_graph cards the frontier policy surfaced in supervised goal channels: Mythic channel 3 message 36 of the 2026-12-04 /goal diagnostic (read read-only from Mythic), and three cards of the channel-goal live check, attempt 1 (Sage .sage_history/2026/12/diagnostics/channel-goal/attempt-1/run.json, sha256 7381461e17b78347bbf9941e1e96c4fcae25a3e487df5f82c2d9a104e59044fd). Kept: tool_name, display_name, guarded_action_count, action_digest and the collection arguments the operator reads (host, agent, reason, support, identity, callback_id, scope_domain, collection_key). Dropped: policy_decision (the policy model's decision record) and approval-context fields. Status set to pending as a card is when the operator decides it.",
+  "synthetic": "Identities renamed with supervised_battery_cards.json's scheme: north.sevenkingdoms.local to child.lab.local (its label north to child), sevenkingdoms.local to lab.local, essos.local to foreign.test, callback 2 to 14, CASTELBLACK to WS02, samwell.tarly to analyst."
+ },
+ "cards": [
+  {
+   "source": "Mythic channel 3 message 36, 2026-12-04 /goal diagnostic run 1 (Sage dev 4c5591f); baseline collection, empty scope, label key",
+   "row": {
+    "id": 36,
+    "chat_request_id": 3,
+    "channel_id": 3,
+    "author_type": "ai",
+    "deleted": false,
+    "message": "Sage wants to run the guarded action collect_graph. Accept approves; Reject denies without any reply; Respond denies the action and sends your typed text to Sage as steering guidance.",
+    "metadata": {
+     "input_requested": {
+      "status": "pending",
+      "data": {
+       "tool_name": "collect_graph",
+       "display_name": "collect_graph",
+       "arguments": {
+        "host": "WS02",
+        "agent": "apollo",
+        "reason": "baseline",
+        "support": "no verified collection exists for child",
+        "identity": "analyst",
+        "callback_id": "14",
+        "scope_domain": "",
+        "collection_key": "child|baseline"
+       },
+       "guarded_action_count": 1,
+       "action_digest": "a9b9257cac72b8add1bc98c5028f949cd923f144b3ee30c84e25b4e2f9ad77c8"
+      }
+     }
+    }
+   }
+  },
+  {
+   "source": "channel-goal live check attempt 1 (2026-12-02, Sage feature/channel-goal 528e9f6), capture.requests[1].rows[25]: trusted-scope expansion",
+   "row": {
+    "id": 167,
+    "chat_request_id": 0,
+    "channel_id": 3,
+    "author_type": "ai",
+    "deleted": false,
+    "message": "Sage wants to run the guarded action collect_graph. Accept approves; Reject denies without any reply; Respond denies the action and sends your typed text to Sage as steering guidance.",
+    "metadata": {
+     "input_requested": {
+      "status": "pending",
+      "data": {
+       "tool_name": "collect_graph",
+       "display_name": "collect_graph",
+       "arguments": {
+        "host": "WS02",
+        "agent": "apollo",
+        "reason": "trusted-scope-expansion",
+        "support": "trusted domain lab.local is visible and uncollected",
+        "identity": "analyst",
+        "callback_id": "14",
+        "scope_domain": "lab.local",
+        "collection_key": "child.lab.local|baseline|scope:lab.local"
+       },
+       "guarded_action_count": 1,
+       "action_digest": "8aecd089db5818b7a818bc65752995cf12f2f8238a0f731f596e22155b695b97"
+      }
+     }
+    }
+   }
+  },
+  {
+   "source": "channel-goal live check attempt 1 (2026-12-02, Sage feature/channel-goal 528e9f6), capture.requests[4].rows[10]: authority-change recollection, FQDN key, empty scope",
+   "row": {
+    "id": 192,
+    "chat_request_id": 0,
+    "channel_id": 3,
+    "author_type": "ai",
+    "deleted": false,
+    "message": "Sage wants to run the guarded action collect_graph. Accept approves; Reject denies without any reply; Respond denies the action and sends your typed text to Sage as steering guidance.",
+    "metadata": {
+     "input_requested": {
+      "status": "pending",
+      "data": {
+       "tool_name": "collect_graph",
+       "display_name": "collect_graph",
+       "arguments": {
+        "host": "WS02",
+        "agent": "apollo",
+        "reason": "authority-change",
+        "support": "new collection authority epoch is not covered for child.lab.local",
+        "identity": "analyst",
+        "callback_id": "14",
+        "scope_domain": "",
+        "collection_key": "child.lab.local|baseline"
+       },
+       "guarded_action_count": 1,
+       "action_digest": "7817c04c12e5663480f6b4ef610b942e73ab86567e81c41308110d3b69f97413"
+      }
+     }
+    }
+   }
+  },
+  {
+   "source": "channel-goal live check attempt 1 (2026-12-02, Sage feature/channel-goal 528e9f6), capture.requests[4].rows[15]: trusted-scope expansion after the restart",
+   "row": {
+    "id": 197,
+    "chat_request_id": 0,
+    "channel_id": 3,
+    "author_type": "ai",
+    "deleted": false,
+    "message": "Sage wants to run the guarded action collect_graph. Accept approves; Reject denies without any reply; Respond denies the action and sends your typed text to Sage as steering guidance.",
+    "metadata": {
+     "input_requested": {
+      "status": "pending",
+      "data": {
+       "tool_name": "collect_graph",
+       "display_name": "collect_graph",
+       "arguments": {
+        "host": "WS02",
+        "agent": "apollo",
+        "reason": "trusted-scope-expansion",
+        "support": "trusted domain lab.local is visible and uncollected",
+        "identity": "analyst",
+        "callback_id": "14",
+        "scope_domain": "lab.local",
+        "collection_key": "child.lab.local|baseline|scope:lab.local"
+       },
+       "guarded_action_count": 1,
+       "action_digest": "beba0fcb67418c8b104f4868dfd6be8878bded8d9f89bea6628bb9b918d06870"
+      }
+     }
+    }
+   }
+  }
+ ]
+}

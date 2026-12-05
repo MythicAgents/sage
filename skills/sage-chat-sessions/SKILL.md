@@ -89,10 +89,13 @@ agent-operated runs.
   first and stops unless BloodHound reports connected and ingest ready. It then sends each prompt verbatim, one
   request at a time, and decides every card by the table, through the same `native_chat` approve/reject helpers as
   the Mythic UI.
+- A goal channel works too: a battery prompt may be `/goal <text>`, and the frontier policy's `collect_graph` card
+  (graph collection in a goal channel) is decided as the catalog's `collect-graph` procedure, on its scope domain or
+  its collection key's domain.
 - A card the table cannot decide stops the run with `undecidable` (fail closed). Examples: a guarded tool other than
-  a catalog procedure or raw task, more than one action, unparseable arguments, or two pending cards. So do a task
-  after a Reject or Respond (`gate-task-after-refusal`) and any cap: tokens and calls (from Phoenix, read in place,
-  read-only), wall time, and minutes per request.
+  a catalog procedure, a collection or a raw task, more than one action, unparseable arguments, or two pending cards.
+  So do a task after a Reject or Respond (`gate-task-after-refusal`) and any cap: tokens and calls (from Phoenix, read
+  in place, read-only), wall time, and minutes per request.
 - The run log has one JSON line per send, decision, closing, segment result and stop, each with its rule id. It
   holds normalized card fields, never card arguments, so no credential value reaches it.
 - Range resets stay a separate, operator-authorized step.

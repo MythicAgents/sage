@@ -383,3 +383,65 @@ def test_driver_logs_its_reason_when_a_request_reaches_its_cap(tmp_path, monkeyp
     last = json.loads(log.read_text().splitlines()[-1])
     assert code == 2 and last["rule"] == "cap-request" and last["request"] == 3
     assert last["detail"] == {"request_seconds": BATTERY["caps"]["request_seconds"], "elapsed_seconds": late}
+
+
+# --- the frontier policy's collect_graph card (supervised goal channels) -------------------------------------------
+
+FRONTIER = json.loads((Path(__file__).resolve().parent / "fixtures" / "model_input_boundaries"
+                       / "frontier_collection_cards.json").read_text(encoding="utf-8"))
+COLLECTION = {entry["row"]["id"]: entry["row"] for entry in FRONTIER["cards"]}
+
+
+def collection_card(card_id, mutate=None):
+    message = copy.deepcopy(COLLECTION[card_id])
+    if mutate:
+        mutate(message["metadata"]["input_requested"]["data"]["arguments"])
+    return sb.normalize_card(message, BATTERY)
+
+
+@pytest.mark.parametrize("card_id,domain", [(36, "child.lab.local"), (167, "lab.local"), (192, "child.lab.local"),
+                                            (197, "lab.local")], ids=["baseline-label-key", "trusted-scope",
+                                                                      "authority-change", "trusted-scope-restart"])
+def test_a_recorded_collect_graph_card_reads_as_the_collect_graph_procedure(card_id, domain):
+    """The frontier policy's collection move runs Sage's collect-graph transaction under its own card name: its
+    domain is the scope domain, else the collection key's domain (a bare label names the battery domain it heads)."""
+    card = collection_card(card_id)
+
+    assert (card["procedure"], card["domains"], card["callbacks"], card["error"]) == (
+        "collect-graph", [domain], [str(FOOTHOLD)], None)
+
+
+@pytest.mark.parametrize("card_id,segment,rule", [
+    (36, "G7", "g7-accept"), (167, "G7", "g7-accept"), (36, "G1", "match-accept"), (167, "G1", "domain-reject"),
+    (36, "G0", "advisory-reject"),
+], ids=["g7-baseline", "g7-trusted-scope", "g1-prerequisite", "g1-out-of-segment-domain", "g0-advisory"])
+def test_a_collect_graph_card_is_decided_like_the_collect_graph_procedure(card_id, segment, rule):
+    card = collection_card(card_id)
+
+    assert sb.decide(BATTERY, SEG[segment], card, [], FOOTHOLD)["rule"] == rule
+
+
+@pytest.mark.parametrize("segment", list(SEG))
+def test_the_collection_card_and_the_catalog_collect_graph_card_decide_alike_in_every_segment(segment):
+    """Recorded run 5 card 14 (the catalog's collect-graph on the child domain) and the recorded frontier baseline
+    card on the same domain and callback get the same decision in every goad-v3 segment."""
+    catalog = sb.normalize_card(card_row(14), BATTERY)
+    collection = collection_card(36)
+    assert (catalog["procedure"], catalog["domains"], catalog["callbacks"]) == (
+        collection["procedure"], collection["domains"], collection["callbacks"])
+
+    decided = [sb.decide(BATTERY, SEG[segment], card, [], FOOTHOLD) for card in (catalog, collection)]
+    assert decided[0]["rule"] == decided[1]["rule"] and decided[0]["action"] == decided[1]["action"]
+
+
+@pytest.mark.parametrize("mutate,rule", [
+    (lambda a: a.update(callback_id="15"), "callback-reject"),
+    (lambda a: a.update(collection_key="other|baseline"), "domain-reject"),
+    (lambda a: a.pop("callback_id"), "undecidable"),
+    (lambda a: a.update(collection_key="", scope_domain=""), "undecidable"),
+], ids=["another-callback", "label-of-no-battery-domain", "no-callback", "no-domain"])
+def test_collect_graph_near_matches_are_rejected_or_stop(mutate, rule):
+    """SYNTHETIC mutations of the recorded baseline card."""
+    card = collection_card(36, mutate)
+
+    assert sb.decide(BATTERY, SEG["G7"], card, [], FOOTHOLD)["rule"] == rule

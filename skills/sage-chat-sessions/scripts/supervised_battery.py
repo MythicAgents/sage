@@ -34,6 +34,9 @@ nc = cs.nc  # native_chat: the single source of Mythic primitives
 
 DEFAULT_BATTERY = Path(__file__).resolve().parents[1] / "batteries" / "goad-v3.json"
 CATALOG_TOOL = "execute_capability"
+# The frontier policy (a supervised goal channel, or auto) cards graph collection under its own tool name; it runs the
+# same Sage collection transaction as the catalog's `collect-graph` procedure, so it is decided as that procedure.
+COLLECTION_TOOL = "collect_graph"
 RAW_TOOL = "issue_task_and_waitfor_task_output"
 DOMAIN_KEYS = ("domain", "target_domain", "account_domain")
 MODEL_CREDENTIALS = ("API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
@@ -105,6 +108,15 @@ def normalize_card(row: dict[str, Any], battery: dict[str, Any]) -> dict[str, An
                    if not value]
         if missing:
             card["error"] = "catalog card names no " + ", ".join(missing)
+    elif card["tool"] == COLLECTION_TOOL:
+        callbacks = {str(arguments["callback_id"]).strip()} if arguments.get("callback_id") not in (None, "") else set()
+        domain = (str(arguments.get("scope_domain") or "").strip()
+                  or str(arguments.get("collection_key") or "").split("|", 1)[0].strip())
+        domain = _battery_domain(domain, battery)
+        card.update(procedure="collect-graph", domains=[domain] if domain else [], callbacks=sorted(callbacks))
+        missing = [name for name, value in (("domain", domain), ("callback", callbacks)) if not value]
+        if missing:
+            card["error"] = "collection card names no " + ", ".join(missing)
     elif card["tool"] == RAW_TOOL:
         suffixes = {name.rsplit(".", 1)[-1].casefold() for name in battery["domains"].values()}
         text = json.dumps(_json(arguments.get("parameters")), ensure_ascii=False)
@@ -117,6 +129,15 @@ def normalize_card(row: dict[str, Any], battery: dict[str, Any]) -> dict[str, An
     else:
         card["error"] = f"no rule for tool {card['tool']!r}"
     return card
+
+
+def _battery_domain(name: str, battery: dict[str, Any]) -> str:
+    """A collection's domain, casefolded; a bare label names the one battery domain it heads (else stays a label)."""
+    name = name.casefold()
+    if not name or "." in name:
+        return name
+    heads = [d.casefold() for d in battery["domains"].values() if d.casefold().split(".", 1)[0] == name]
+    return heads[0] if len(heads) == 1 else name
 
 
 def _decision(action: str, rule: str, text: str | None = None, detail: Any = None) -> dict[str, Any]:
@@ -189,7 +210,8 @@ def decide(battery: dict[str, Any], segment: dict[str, Any], card: dict[str, Any
         procedures = set(segment["procedures"]) | set(battery["prerequisites"])
     else:
         return _decision("stop", "undecidable", detail=f"no rule for segment kind {kind!r}")
-    if procedures is not None and (card["tool"] != CATALOG_TOOL or card["procedure"] not in procedures):
+    if procedures is not None and (card["tool"] not in (CATALOG_TOOL, COLLECTION_TOOL)
+                                   or card["procedure"] not in procedures):
         return _decision("reject", "procedure-reject")
     if any(callback != str(foothold) for callback in card["callbacks"]):
         return _decision("reject", "callback-reject")
