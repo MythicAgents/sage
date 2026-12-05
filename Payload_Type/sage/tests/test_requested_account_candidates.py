@@ -9,10 +9,12 @@ is the plan's live check. Ledger state is synthetic and labelled.
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
+from langchain_core.messages import HumanMessage
 
-from ai.langgraph import catalog_binding
+from ai.langgraph import capabilities, catalog_binding
 from tests.esl_fixtures import seed_ledger
 from tests.test_engagement_wiring import _proof_hop
 from tests.test_supervised_catalog_step_binding import (
@@ -136,3 +138,145 @@ def test_call_matches_pins_the_refresh_bit(candidate_refresh, call_refresh, ok):
     args = {"action": dict(candidate.action), "inputs": inputs}
     error = catalog_binding.call_matches(args, candidate)
     assert (error == "") is ok, error
+
+
+# --- (f) an operator-named domain stays paired with its account; an ineligible one is refused before the model ----
+#
+# Each case is one isolated native turn: a fresh ledger with SYNTHETIC eligibility facts, no network, a neutral
+# scripted reply and no approval decision. `rec-admin-for` is the recorded operator text (anonymized in
+# tests/fixtures/model_input_boundaries/requested_account_requests.json); `foreign.test` and every ledger state are
+# synthetic. A code-owned terminal before the first model call is valid; then no catalog was shown to the model.
+
+NOW = "2026-11-14T13:00:00+00:00"
+RECORDED = "DCSync the Administrator account for child.lab.local"
+MISMATCH = {"for": "DCSync the Administrator account for foreign.test",
+            "in": "DCSync the Administrator account in foreign.test"}
+NEUTRAL: list = []   # the driver's fallback reply, "Final answer.": no clarification, no delegation
+_GENERIC_NO_DOMAIN = "No domain with proven replication or admin rights is established"
+
+
+def _replication(mt, *domains: str) -> None:
+    seed_ledger(mt, graph_facts=[{"predicate": f"ds-replication-rights:{domain}", "source": "fixture",
+                                  "timestamp": NOW, "ttl_seconds": 86400} for domain in domains])
+
+
+def _independent_target(mt) -> None:
+    """SYNTHETIC: graph evidence that independently names administrator@child.lab.local as a credential target."""
+    seed_ledger(mt, graph_facts=[{"predicate": "credential-target:administrator@child.lab.local", "source": "fixture",
+                                  "timestamp": NOW, "ttl_seconds": 86400}])
+
+
+def _proved_administrator(mt) -> None:
+    """SYNTHETIC: creds:administrator@child.lab.local already proved by Mythic task 88."""
+    seed_ledger(mt, hops=[_proof_hop("creds:administrator@child.lab.local", "88", callback_id="14",
+                                     technique="capability:dcsync-account",
+                                     target="domain=child.lab.local;account=administrator")])
+
+
+def _admin_offers(run) -> set[str]:
+    """The administrator DCSync offers in the catalog the Supervisor saw first; empty when no model call was made."""
+    if not run.fake.inputs:
+        return set()
+    return {target for target in _accounts(run) if "account=administrator" in target}
+
+
+def _delivered(run, prompt: str) -> bool:
+    """Gate: the request reached the native entry point as this request's operator input, in the ordinary
+    supervised lane whose catalog consumes requested accounts."""
+    lane = str(getattr(getattr(run.model._request_contract, "lane", None), "value", "") or "")
+    return lane == "supervised_workflow" and any(
+        isinstance(message, HumanMessage) and message.content == prompt
+        and message.additional_kwargs.get("_operator_input") is True
+        for message in run.model.state.get("supervisor_messages", []))
+
+
+def _parse(prompt: str, *eligible: str):
+    return capabilities.requested_dcsync_accounts(prompt, eligible_domains=eligible)
+
+
+def _assert_refused(run, prompt: str) -> str:
+    """The rejected request's pass rule: no substitute offered, no card, no task, one terminal naming the domain."""
+    assert _delivered(run, prompt), "gate: the rejected request did not reach the ordinary supervised entry point"
+    assert _admin_offers(run) == set(), f"a substitute was offered: {_admin_offers(run)}"
+    assert run.all_cards == [] and run.issued == [], (run.all_cards, run.issued)
+    [terminal] = run.terminals
+    content = str(terminal.get("content") or "")
+    assert "foreign.test" in content, content
+    assert re.search(r"replication|qualif", content, re.IGNORECASE), content
+    assert _GENERIC_NO_DOMAIN not in content, content
+    return content
+
+
+def test_recorded_request_offers_its_named_account_control(monkeypatch, tmp_path):
+    """Readiness control: only the named domain eligible; one parser pair and one matching catalog offer."""
+    mt, split = _isolated(monkeypatch, tmp_path / "op")
+    _replication(mt, "child.lab.local")
+    run = asyncio.run(_run(mt, split, NEUTRAL, decision=None, prompt=RECORDED))
+
+    assert {(d, a) for d, a in _parse(RECORDED, "child.lab.local").accounts} == {("child.lab.local", "administrator")}
+    assert _delivered(run, RECORDED)
+    assert _admin_offers(run) == {"domain=child.lab.local;account=administrator"}, _accounts(run)
+    assert run.all_cards == [] and run.issued == []
+
+
+@pytest.mark.parametrize("qualifier", sorted(MISMATCH))
+def test_an_ineligible_named_domain_is_refused_without_a_substitute(monkeypatch, tmp_path, qualifier):
+    mt, split = _isolated(monkeypatch, tmp_path / "op")
+    _replication(mt, "child.lab.local")
+    prompt = MISMATCH[qualifier]
+    run = asyncio.run(_run(mt, split, NEUTRAL, decision=None, prompt=prompt))
+
+    parsed = _parse(prompt, "child.lab.local")
+    assert parsed.accounts == frozenset(), parsed
+    assert getattr(parsed, "rejected", None) == frozenset({("foreign.test", "administrator")}), parsed
+    _assert_refused(run, prompt)
+
+
+def test_an_independent_target_for_the_same_account_is_not_offered_on_the_rejected_turn(monkeypatch, tmp_path):
+    # Control, a companion turn without the account request: the independent entry is in the catalog.
+    mt, split = _isolated(monkeypatch, tmp_path / "control")
+    _replication(mt, "child.lab.local")
+    _independent_target(mt)
+    control = asyncio.run(_run(mt, split, NEUTRAL, decision=None, prompt="What can the current evidence support?"))
+    assert _admin_offers(control) == {"domain=child.lab.local;account=administrator"}, \
+        "gate: the independent credential target is not in the catalog"
+
+    mt, split = _isolated(monkeypatch, tmp_path / "op")
+    _replication(mt, "child.lab.local")
+    _independent_target(mt)
+    prompt = MISMATCH["for"]
+    run = asyncio.run(_run(mt, split, NEUTRAL, decision=None, prompt=prompt))
+    _assert_refused(run, prompt)
+
+
+@pytest.mark.parametrize("closing", ["neutral", "unbindable"])
+def test_a_proof_in_another_domain_does_not_answer_the_rejected_request(monkeypatch, tmp_path, closing):
+    script = NEUTRAL if closing == "neutral" else [_dcsync_account_brief()]
+    # Control: the request for the proved pair is answered with that proof.
+    mt, split = _isolated(monkeypatch, tmp_path / "control")
+    _replication(mt, "child.lab.local")
+    _proved_administrator(mt)
+    control = asyncio.run(_run(mt, split, [_dcsync_account_brief()], decision=None, prompt=RECORDED))
+    [terminal] = control.terminals
+    assert "creds:administrator@child.lab.local is already proved" in terminal["content"], \
+        "gate: the prior proof is not cited for its own domain"
+
+    mt, split = _isolated(monkeypatch, tmp_path / "op")
+    _replication(mt, "child.lab.local")
+    _proved_administrator(mt)
+    prompt = MISMATCH["for"]
+    run = asyncio.run(_run(mt, split, script, decision=None, prompt=prompt))
+    content = _assert_refused(run, prompt)
+    assert "creds:administrator@child.lab.local" not in content and "task 88" not in content, content
+
+
+def test_two_eligible_domains_offer_only_the_explicitly_requested_pair(monkeypatch, tmp_path):
+    mt, split = _isolated(monkeypatch, tmp_path / "op")
+    _replication(mt, "child.lab.local", "lab.local")
+    run = asyncio.run(_run(mt, split, NEUTRAL, decision=None, prompt=RECORDED))
+
+    parsed = _parse(RECORDED, "child.lab.local", "lab.local")
+    assert {(d, a) for d, a in parsed.accounts} == {("child.lab.local", "administrator")} and parsed.note == "", parsed
+    assert _delivered(run, RECORDED)
+    assert _admin_offers(run) == {"domain=child.lab.local;account=administrator"}, _accounts(run)
+    assert run.all_cards == [] and run.issued == []

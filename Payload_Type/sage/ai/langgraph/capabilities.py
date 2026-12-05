@@ -358,6 +358,22 @@ def _current_account_context_keys(state: Any) -> set[tuple[str, str, str]]:
     return keys
 
 
+def _dcsync_domain_eligibility(state: Any, facts: set[str], achieved: set[str]) -> tuple[set[str], dict[str, str]]:
+    """(domains with a proven replication right, {domain: the DA/EA effect that proved it}) for the observed state.
+
+    Together they are the domains a DCSync may target. The catalog (`actions_from_state`) and the requested-account
+    refusal (`requested_account_refusal`) both read eligibility here, so a refusal names the same domains the catalog
+    would offer. Pure; `achieved` is not changed."""
+    explicit = set(_replication_right_domains(achieved | facts))
+    known_domains = {
+        *_live_foothold_domains(state),
+        *explicit,
+        *(domain for _, domain in _controlled_gpos_with_domain(facts)),
+        *(domain for _, domain in _system_exec_gpos(achieved)),
+    }
+    return explicit, _admin_domain_effects(achieved, known_domains)
+
+
 def actions_from_state(
     state: Any, *, reviewed_account_material: bool = False, operator_request: str = "",
 ) -> list[CapabilityAction]:
@@ -375,20 +391,13 @@ def actions_from_state(
     current_account_contexts = _current_account_context_keys(state)
     terminal_failed = _terminal_failed_effects(state)
     ca_key_blocked_targets = _adcs_ca_private_key_blocked_targets(state)
-    explicit_replication_domains = set(_replication_right_domains(achieved | facts))
+    explicit_replication_domains, admin_effects = _dcsync_domain_eligibility(state, facts, achieved)
 
     gpo_guids = _gpo_guid_map(facts)
     gpo_scope = _gpo_scope_map(facts)
     gpo_dc_scope = _gpo_dc_scope_map(facts)
     controlled_gpos = _controlled_gpos_with_domain(facts)
     system_exec_gpos = _system_exec_gpos(achieved)
-    known_domains = {
-        *live_domains,
-        *explicit_replication_domains,
-        *(domain for _, domain in controlled_gpos),
-        *(domain for _, domain in system_exec_gpos),
-    }
-    admin_effects = _admin_domain_effects(achieved, known_domains)
     for canonical_domain, proof_effect in admin_effects.items():
         prefix = proof_effect.split(":", 1)[0]
         achieved.add(f"{prefix}:{canonical_domain}")
@@ -6870,14 +6879,17 @@ class RequestedAccounts:
     """Accounts an authenticated operator request names for DCSync, with the refresh bit and a clarification note.
 
     `accounts` holds `(domain, account)` pairs. `refresh` is set when the request asks to re-verify an account.
-    `note` is "" when every named account resolved, else why none are offered: "ambiguous" (a bare name could belong
-    to more than one eligible domain) or "no_eligible_domain" (a bare name but no replication/admin domain is
-    established). A note means `accounts` is empty: the request is answered with a clarification, never a card.
+    `rejected` holds the `(domain, account)` pairs the request names with an explicit domain that is not eligible.
+    `note` is "" when every named account resolved, else why none are offered: "ineligible_domain" (`rejected` is not
+    empty), "ambiguous" (a bare name could belong to more than one eligible domain) or "no_eligible_domain" (a bare
+    name but no replication/admin domain is established). A note means `accounts` is empty: the request is answered
+    with a clarification, never a card.
     """
 
     accounts: frozenset[tuple[str, str]] = frozenset()
     refresh: bool = False
     note: str = ""
+    rejected: frozenset[tuple[str, str]] = frozenset()
 
 
 # A request's account list follows one of these verbs used as a verb.
@@ -6929,6 +6941,32 @@ def requested_account_clarification(state: Any, operator_request: Any) -> str:
         return ("No domain with proven replication or admin rights is established yet, so a named account cannot be "
                 "a DCSync target. Prove replication rights (or Domain Admin) for its domain first.")
     return ""
+
+
+def requested_account_refusal(state: Any, operator_request: Any) -> str:
+    """The refusal for a request that names an account with an explicit domain that is not eligible; "" otherwise.
+
+    It names each rejected `account@domain`, says why the domain is not eligible, and lists the domains that are (the
+    catalog's own eligibility, `_dcsync_domain_eligibility`). Nothing is resolved to another domain: the request ends
+    before any model call, with no card and no task."""
+    facts = _graph_fact_predicates(state)
+    achieved = _achieved_effects(state)
+    replication, admin_effects = _dcsync_domain_eligibility(state, facts, achieved)
+    eligible = replication | set(admin_effects)
+    requested = requested_dcsync_accounts(
+        operator_request, eligible_domains=eligible, netbios=_requested_account_netbios_map(state))
+    if not requested.rejected:
+        return ""
+    named = ", ".join(f"{account}@{domain}" for domain, account in sorted(requested.rejected))
+    domains = sorted({domain for domain, _account in requested.rejected})
+    which = domains[0] if len(domains) == 1 else ", ".join(domains)
+    has = "has" if len(domains) == 1 else "have"
+    scope = (f"Domains eligible now: {', '.join(sorted(eligible))}." if eligible
+             else "No domain has proven replication rights or Domain Admin yet.")
+    return (f"You asked to DCSync {named}, but {which} {has} no proven replication rights or Domain Admin in this "
+            "engagement, so it is not an eligible DCSync domain. Sage did not substitute another domain: no approval "
+            f"card was offered and no Mythic task was issued. {scope} Prove replication rights (or Domain Admin) for "
+            f"{which} first, or re-send the request naming each account in an eligible domain as account@domain.")
 
 
 def requested_account_proof_citations(state: Any, operator_request: Any) -> list[dict[str, Any]]:
@@ -6998,10 +7036,12 @@ def requested_dcsync_accounts(
 
     A request names no account unless it contains `dcsync`. The account list follows a list verb used as a verb
     (text/clause start, or after ok/please/and/to/can/then; `the DCSync` only before `of`/`for`). The list accepts
-    `account@fqdn`, `DOMAIN\\account` (via `netbios` or an eligible domain's one first label) and bare names (resolved
-    to the one eligible domain, or to a `for`/`in <domain>` or bare-FQDN qualifier). krbtgt, machine accounts and a
-    domain in no eligible set are dropped. Any other word ends the list. This never reads the Supervisor's prose, the
-    stored objective or the graph.
+    `account@fqdn`, `DOMAIN\\account` (via `netbios` or an eligible domain's one first label) and bare names. A
+    `for`/`in <domain>` qualifies the bare name just before it (only filler words or a comma between) and the names
+    that follow; an eligible bare FQDN or short label qualifies the names that follow. Any other bare name resolves to
+    the one eligible domain. krbtgt and machine accounts are dropped. An account paired with an explicit domain that is
+    not eligible is `rejected`, never resolved elsewhere. Any other word ends the list. This never reads the
+    Supervisor's prose, the stored objective or the graph.
     """
     raw = _text(text)
     lowered = raw.casefold()
@@ -7023,21 +7063,23 @@ def requested_dcsync_accounts(
     refresh = any(word in _REFRESH_WORDS for word in words)
 
     accounts: set[tuple[str, str]] = set()
+    rejected: set[tuple[str, str]] = set()  # explicit (domain, account) pairs whose domain is not eligible
     bare: set[str] = set()  # bare account names awaiting an eligible-domain resolution
     qualifier_domain = ""
 
-    def add_account(account: str, domain: str) -> None:
+    def add_account(account: str, domain: str) -> str:
+        """Record one named account; returns it when it was left bare (no domain yet), else ""."""
         account = _normalize(account)
         if "\\" in account:
             account = _normalize(account.rsplit("\\", 1)[1])
         domain = _normalize(domain)
         if not account or account == "krbtgt" or account.endswith("$"):
-            return
+            return ""
         if domain:
-            if domain in eligible:
-                accounts.add((domain, account))
-        else:
-            bare.add(account)
+            (accounts if domain in eligible else rejected).add((domain, account))
+            return ""
+        bare.add(account)
+        return account
 
     def is_verb(index: int) -> bool:
         word = words[index]
@@ -7062,6 +7104,7 @@ def requested_dcsync_accounts(
             continue
         qualifier_domain = ""
         expect_separator = False  # after an account, the next account needs a separator between them
+        last_bare = ""  # the list's latest item when it is a bare name, which a following for/in <domain> qualifies
         j = index + 1
         while j < len(tokens):
             token, brk = tokens[j]
@@ -7071,6 +7114,7 @@ def requested_dcsync_accounts(
                 continue
             if token in _LIST_SEPARATORS:
                 expect_separator = False
+                last_bare = ""
                 j += 1
                 continue
             if token in _LIST_FILLERS:
@@ -7082,9 +7126,14 @@ def requested_dcsync_accounts(
                 nxt = words[j + 1] if j + 1 < len(words) else ""
                 if _LOOKS_LIKE_DOMAIN_RE.match(nxt):
                     qualifier_domain = _normalize(nxt)
+                    if last_bare:  # `<account> for <domain>`: the operator's domain for that account, not a fallback
+                        bare.discard(last_bare)
+                        add_account(last_bare, qualifier_domain)
+                        last_bare = ""
                     j += 2
                     continue
                 break
+            last_bare = ""
             if "@" in token:
                 add_account(*token.partition("@")[::2])
                 expect_separator = True
@@ -7099,7 +7148,7 @@ def requested_dcsync_accounts(
             elif re.fullmatch(r"[a-z0-9][a-z0-9._-]*", token):
                 if expect_separator:
                     break  # a name with no separator before it is a following word, not a new list item
-                add_account(token, qualifier_domain)
+                last_bare = add_account(token, qualifier_domain)
                 expect_separator = True
             else:
                 break
@@ -7120,7 +7169,10 @@ def requested_dcsync_accounts(
         else:
             note = "no_eligible_domain"
             accounts.clear()
-    return RequestedAccounts(accounts=frozenset(accounts), refresh=refresh, note=note)
+    if rejected:
+        note = "ineligible_domain"
+        accounts.clear()
+    return RequestedAccounts(accounts=frozenset(accounts), refresh=refresh, note=note, rejected=frozenset(rejected))
 
 
 _MANAGED_SECRET_READ_PREFIXES = (

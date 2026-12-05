@@ -372,6 +372,8 @@ def test_requested_dcsync_accounts_parses_recorded_operator_forms(row):
     assert got == sorted(row["expected_accounts"]), (row["id"], got)
     assert result.refresh is row["expected_refresh"], (row["id"], result.refresh)
     assert result.note == row["expected_note"], (row["id"], result.note)
+    rejected = sorted(f"{account}@{domain}" for domain, account in getattr(result, "rejected", frozenset()))
+    assert rejected == sorted(row.get("expected_rejected", [])), (row["id"], rejected)
 
 
 # --- A download step names no callback or target (download_tool_briefs.json) ------------------------------------

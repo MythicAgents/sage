@@ -14310,6 +14310,52 @@ class Model:
             await self._stream_message_to_mythic(formatted)
         return ""
 
+    async def _run_requested_account_refusal_turn(self) -> bool:
+        """End an ordinary supervised request that names a DCSync account in a domain that is not eligible, before any
+        model call, with one Blocked final report (`capabilities.requested_account_refusal`). The catalog would
+        otherwise show the Supervisor other offers for the same account, which it could present as the request.
+
+        False, and the request runs as before, when the lane does not consume requested accounts
+        (`_catalog_binding_active`), the input names no DCSync, the live footholds or ledger cannot be read (the
+        catalog is then unavailable too), or every named domain is eligible."""
+        request = self._catalog_operator_request()
+        if "dcsync" not in request.casefold() or not self._catalog_binding_active():
+            return False
+        await self._refresh_catalog_footholds()
+        state, reason = _catalog_engagement_state(
+            getattr(self, "mythic_client", None), None, getattr(self, "_catalog_foothold_error", ""))
+        if state is None:
+            logger.info(f"🧭 [requested-account] eligibility not read ({reason}); the Supervisor routes the request")
+            return False
+        try:
+            from . import capabilities
+            refusal = capabilities.requested_account_refusal(state, request)
+        except Exception as exc:
+            logger.warning(f"🧭 [requested-account] refusal not composed ({type(exc).__name__}); the Supervisor routes")
+            return False
+        if not refusal:
+            return False
+        logger.info("🧭 [requested-account] a named domain is not eligible; the request ends before any model call")
+        report_msg = AIMessage(
+            content=refusal,
+            name="Supervisor",
+            additional_kwargs={
+                "_is_final_report": True,
+                "_requested_account_refusal": True,
+                "_turn_outcome": _TURN_OUTCOME_BLOCKED,
+            },
+        )
+        _tag_msg(report_msg, self._next_seq())
+        self.state.setdefault("messages", []).append(report_msg)
+        self.state.setdefault("supervisor_messages", []).append(report_msg)
+        self._final_turn_outcome = _TURN_OUTCOME_BLOCKED
+        banner = _turn_end_banner(_TURN_OUTCOME_BLOCKED)
+        formatted = self._format_message_for_streaming(
+            report_msg.model_copy(update={"content": f"{banner}\n{refusal}"}), agent_name="Supervisor")
+        if formatted:
+            await self._stream_message_to_mythic(formatted)
+        return True
+
     async def _run_scoped_callback_inventory_turn(self) -> str:
         """Answer a narrow callback inventory question with exactly one slim read."""
         try:
@@ -19096,6 +19142,9 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
             formatted_prompt = self._format_message_for_streaming(user_msg, agent_name=None)
             if formatted_prompt:
                 await self._stream_message_to_mythic(formatted_prompt)
+
+        if await self._run_requested_account_refusal_turn():
+            return ""
 
         if (
             _looks_like_scoped_callback_inventory_prompt(prompt)
