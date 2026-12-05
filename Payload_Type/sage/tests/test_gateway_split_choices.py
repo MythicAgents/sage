@@ -401,7 +401,7 @@ def test_a_supervised_step_whose_call_came_split_raises_exactly_one_card_for_it(
                           handoff_instruction="Run whoami on callback 2.", callback_display_id=2,
                           targets=["WORKSTATION-A"], expected_result="The callback's identity.",
                           allowed_capabilities=None, allowed_tools=["issue_task_and_waitfor_task_output"],
-                          inputs_by_reference=None, candidate_ref="", proof_host="")
+                          command="whoami", inputs_by_reference=None, candidate_ref="", proof_host="")
 
     def answer(body):
         tools = _tool_names(body)

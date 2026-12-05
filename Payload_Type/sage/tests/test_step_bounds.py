@@ -792,7 +792,7 @@ def _script(brief: dict) -> list:
 
 def test_one_executed_action_ends_the_step_before_a_second_card():
     clock = {"now": 0.0}
-    effects, cards, outcomes = asyncio.run(_native(_script({**BRIEF, "allowed_tools": [ISSUE]}), "accept",
+    effects, cards, outcomes = asyncio.run(_native(_script({**BRIEF, "allowed_tools": [ISSUE], "command": OLD_ACTION["args"]["command"]}), "accept",
                                                    clock=clock))
 
     assert effects == ["getprivs"]          # the second proposal never ran
@@ -807,7 +807,7 @@ def test_one_executed_action_ends_the_step_before_a_second_card():
 
 def test_the_budget_line_after_an_approved_action_excludes_the_approval_wait_and_the_action():
     clock = {"now": 0.0}
-    asyncio.run(_native(_script({**BRIEF, "allowed_tools": [ISSUE]}), "accept", clock=clock))
+    asyncio.run(_native(_script({**BRIEF, "allowed_tools": [ISSUE], "command": OLD_ACTION["args"]["command"]}), "accept", clock=clock))
 
     lines = _worker_budget_lines(_native.last.model._get_base_chat_model().inputs)
     # Before the action, and after an hour's approval wait plus 500s inside the guarded action.
@@ -817,7 +817,7 @@ def test_the_budget_line_after_an_approved_action_excludes_the_approval_wait_and
 def test_a_guarded_call_in_the_final_answer_never_reaches_an_approval_card():
     """The step's one action ran and used its last call slot; the final call proposes another action anyway."""
     handoff = {"handoff_title": "inspect token privileges", "handoff_instruction": ORIGINAL, **BRIEF,
-               "allowed_tools": [ISSUE]}
+               "allowed_tools": [ISSUE], "command": OLD_ACTION["args"]["command"]}
     final = _call(NEW_ACTION["name"], NEW_ACTION["args"], 3).model_copy(update={"content": "getprivs ran."})
     script = [_call("transfer_to_Mythic_Operator", handoff, 1), _call(OLD_ACTION["name"], OLD_ACTION["args"], 2),
               final, AIMessage(content="Final answer.")]
@@ -830,7 +830,7 @@ def test_a_guarded_call_in_the_final_answer_never_reaches_an_approval_card():
 
 
 def test_an_operator_rejection_ends_the_step_without_another_proposal_card():
-    effects, cards, outcomes = asyncio.run(_native(_script({**BRIEF, "allowed_tools": [ISSUE]}), "reject"))
+    effects, cards, outcomes = asyncio.run(_native(_script({**BRIEF, "allowed_tools": [ISSUE], "command": OLD_ACTION["args"]["command"]}), "reject"))
 
     assert effects == [] and cards == ["getprivs"]
     [outcome] = outcomes
@@ -986,7 +986,7 @@ def test_a_collection_step_offers_the_worker_execute_capability_and_not_the_raw_
 
 
 def test_a_single_command_step_offers_the_command_and_its_guidance(monkeypatch):
-    [offered] = _offered_per_call(monkeypatch, {"allowed_tools": [ISSUE]})
+    [offered] = _offered_per_call(monkeypatch, {"allowed_tools": [ISSUE], "command": "getprivs"})
 
     assert ISSUE in offered and "get_ttp_guidance" in offered
     assert "execute_capability" not in offered

@@ -1600,7 +1600,7 @@ def test_an_uncatalogued_payload_keeps_its_generic_task_path_and_runs_the_inert_
     mt = _nebula_client(monkeypatch, tmp_path)
     brief = {"handoff_title": "list public", "handoff_instruction": "List C:\\Users\\Public on callback 9.",
              "allowed_tools": ["issue_task_and_waitfor_task_output"], "callback_display_id": 9,
-             "targets": ["NODE-9"], "expected_result": "The directory listing."}
+             "targets": ["NODE-9"], "expected_result": "The directory listing.", "command": "ls"}
     ls = {"command": "ls", "parameters": {"path": "C:\\Users\\Public"}, "callback_display_id": 9}
     script = [_call("transfer_to_Mythic_Operator", brief, 1), _call("issue_task_and_waitfor_task_output", ls, 2),
               AIMessage(content="Listed."), *FINALS]

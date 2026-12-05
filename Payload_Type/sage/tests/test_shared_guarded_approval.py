@@ -38,7 +38,7 @@ from tests.test_hitl_steer_current_intent import (
 
 ISSUE = "issue_task_and_waitfor_task_output"
 BRIEF = {"callback_display_id": 5, "targets": ["WORKSTATION-5"], "expected_result": "The callback's privileges.",
-         "allowed_tools": [ISSUE]}
+         "allowed_tools": [ISSUE], "command": OLD_ACTION["args"]["command"]}
 STEER = "Do not run getprivs. Explain what the established integrity level already shows."
 
 
@@ -145,13 +145,18 @@ def test_a_bare_reject_still_counts_one_rejected_and_zero_executed():
             outcome["guarded_redirected"]) == ("rejected", 0, 1, 0)
 
 
-def test_after_respond_a_different_proposal_in_the_same_step_gets_a_fresh_card():
+def test_after_respond_a_different_command_in_the_same_step_is_removed_before_a_card():
+    """Operator decision (2026-12-04, raw-step command line): a step stays bound to the command its brief names after
+    a Respond. The steer reaches the Supervisor, which names a different command in a new step; the worker's own
+    switch to another command in the same step never reaches a card. (Before that line it was carded afresh.)"""
     new_call = _call(ISSUE, {"callback_display_id": 5, "command": "whoami", "parameters": ""}, 3)
     run = asyncio.run(_graph_native(_graph_script(new_call), "respond", STEER))
 
     assert run.effects == []
     commands = [card["data"]["arguments"]["command"] for card in run.cards]
-    assert list(dict.fromkeys(commands)) == ["getprivs", "whoami"]
+    assert list(dict.fromkeys(commands)) == ["getprivs"]
+    refused = run.model._request_event_ledger.actual_events(kind="scope_rejected", phase="rejected")
+    assert [dict(event.metadata)["proposal_action"] for event in refused] == ["whoami"]
 
 
 # --- supervised + Autonomous Solve: the controller uses the same lifecycle --------------------------------------

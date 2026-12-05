@@ -1268,6 +1268,36 @@ def _normalize_command_name(command: str) -> str:
     return str(command or "").strip().casefold().replace("-", "_")
 
 
+def _task_parameters_as_sent(parameters):
+    """A task proposal's parameters in the forms task preparation reads them: every empty form as "", and a JSON
+    object string as its dict; anything else unchanged."""
+    if parameters is None or parameters == {} or (
+        isinstance(parameters, str) and parameters.strip() in ("", "{}", '""', "''")
+    ):
+        return ""
+    if isinstance(parameters, str):
+        stripped = parameters.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict):
+                    return parsed
+            except (TypeError, ValueError):
+                pass
+    return parameters
+
+
+def issued_command_name(command, parameters=None) -> str:
+    """The command the issue path issues for a raw task proposal, keyed as `_normalize_command_name` keys names: the
+    pure shell rewrite of the command with its parameters (`run` with a shell builtin becomes `shell`), then that
+    normalization. The live lookup that follows only restores the loaded command's letter case, so it changes no key.
+    Without parameters it keys a bare command name, such as the one a step's brief names."""
+    if not isinstance(command, str) or not command.strip():
+        return ""
+    rewritten, _ = MythicTools._rewrite_shell_like_run(command.strip(), _task_parameters_as_sent(parameters))
+    return _normalize_command_name(rewritten)
+
+
 def _task_output_text(output) -> str:
     """Return Mythic task output as text without leaking Python bytes reprs downstream."""
     if output is None:
@@ -4725,19 +4755,7 @@ class MythicTools:
         parameters = self._qualify_dcsync_params(command, parameters)
         parameters = await self._coerce_native_dcsync_to_working_form(command, parameters)
         parameters = self._normalize_sharphound_assembly_params(command, parameters)
-        if parameters is None or parameters == {} or (
-            isinstance(parameters, str) and parameters.strip() in ("", "{}", '""', "''")
-        ):
-            parameters = ""
-        if isinstance(parameters, str):
-            stripped = parameters.strip()
-            if stripped.startswith("{") and stripped.endswith("}"):
-                try:
-                    parsed = json.loads(stripped)
-                    if isinstance(parsed, dict):
-                        parameters = parsed
-                except (TypeError, ValueError):
-                    pass
+        parameters = _task_parameters_as_sent(parameters)
         command, parameters = self._rewrite_shell_like_run(command, parameters)
         parameters = await self._coerce_shell_parameters_from_schema(command, parameters, callback_id)
         live = await self._authenticate_live_command(command, callback_id)

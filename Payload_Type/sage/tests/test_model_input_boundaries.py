@@ -396,3 +396,67 @@ def test_recorded_download_briefs_reach_the_brief_check_through_the_built_handof
     if expected["branch"] == "rejected":
         assert expected["reason"] in run.briefs[0][1]
     assert run.cards == [] and run.issued == []
+
+
+# --- A raw step runs the one command its brief names (raw_step_commands.json) -----------------------------------
+
+RAW = json.loads((FIXTURES / "raw_step_commands.json").read_text())
+ISSUE = "issue_task_and_waitfor_task_output"
+
+
+def _loaded_surface(monkeypatch, names, callback: int = 14) -> None:
+    """SYNTHETIC transport: Mythic's loaded-command query for `callback` answers the recorded callback-2 set; every
+    other query goes to the real client (an inert object in these tests)."""
+    from ai.langgraph import mythic_tools as package_mythic_tools
+
+    original = package_mythic_tools.mythic.execute_custom_query
+
+    async def query(client, query, variables=None, **kwargs):
+        if "CallbackLoadedCommandSurface" in query and (variables or {}).get("display_id") == callback:
+            return {"callback": [{"payload": {"payloadtype": {"name": "apollo"}}, "loadedcommands": [
+                {"command": {"cmd": name, "commandparameters": []}} for name in names]}]}
+        return await original(client, query, variables=variables, **kwargs)
+
+    monkeypatch.setattr(package_mythic_tools.mythic, "execute_custom_query", query)
+
+
+def _raw_step(monkeypatch, tmp_path, brief: dict, call: dict | None, operator_input: str, decision="accept",
+              surface=None, live_lookup=False):
+    """The Supervisor's recorded raw brief and the Operator's recorded call through the built graph, under the
+    recorded loaded-command surface (or `surface()`'s). SYNTHETIC: the precard rows' live callbacks 13 (DC01) and 14
+    (WS02). `live_lookup` runs the issue path's own live command lookup over that surface in place of the precard
+    client's stand-in, which echoes any name as available."""
+    from tests.test_hitl_steer_current_intent import _call
+    from tests.test_precard_raw_task_refusals import _client as precard_client
+
+    mt, split = precard_client(monkeypatch, tmp_path)
+    if live_lookup:
+        del mt._authenticate_live_command
+    (surface or (lambda: _loaded_surface(monkeypatch, RAW["loaded_commands"])))()
+    script = [_call("transfer_to_Mythic_Operator", dict(brief), 1), *([_call(ISSUE, dict(call), 2)] if call else [])]
+    return asyncio.run(_run(mt, split, script, decision=decision, prompt=operator_input))
+
+
+def _refused_commands(run) -> list[str]:
+    return [dict(event.metadata).get("proposal_action", "") for event in
+            run.model._request_event_ledger.actual_events(kind="scope_rejected", phase="rejected")]
+
+
+@pytest.mark.parametrize("row", RAW["rows"], ids=[row["id"] for row in RAW["rows"]])
+def test_recorded_raw_steps_card_only_the_command_their_brief_names(monkeypatch, tmp_path, no_network, row):
+    """Each recorded raw step: its Supervisor brief, with a synthetic `command`, and the task its worker issued. The
+    2026-11 net_dclist call under a powerpick step is removed before any card; every recorded call that matches its
+    step's command is carded once and runs once."""
+    from tests.test_precard_raw_task_refusals import _carded_once_and_ran_once
+
+    run = _raw_step(monkeypatch, tmp_path, row["brief"], row["call"], RAW["operator_inputs"][row["operator_input"]])
+
+    expected = row["expected"]
+    assert [phase for phase, _content in run.briefs][:1] == ["accepted"], run.briefs
+    if expected["branch"] == "carded":
+        _carded_once_and_ran_once(run)
+        assert run.issued[0]["command_name"] == expected["issued_command"], run.issued
+        assert _refused_commands(run) == []
+    else:
+        assert run.cards == [] and run.issued == [], ([card.get("description") for card in run.cards], run.issued)
+        assert _refused_commands(run) == [expected["refused_command"]]

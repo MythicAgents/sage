@@ -204,6 +204,9 @@ def _unarmed(run) -> None:
 def test_the_operators_own_trust_account_order_reaches_its_worker_unchanged(monkeypatch, tmp_path):
     mt, split = _client(monkeypatch, tmp_path)
     raw = BATTERY["worker_raw_call_after_943"]
+    # SYNTHETIC `command`: brief 943 predates the field a raw step now names; it names the command span 956 ran.
+    BRIEFS_943 = {**BRIEFS["span-943"], "command": raw["arguments"]["command"]}
+    monkeypatch.setitem(BRIEFS, "span-943", BRIEFS_943)
 
     run = _replay(mt, split, "span-943", TEXT["request_13"], then=[_call(raw["name"], raw["arguments"], 2)])
 

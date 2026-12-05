@@ -95,6 +95,8 @@ def _script(row: dict, callback: int, domain: str) -> list:
     brief = {"handoff_title": "raw step", "handoff_instruction": "Run the requested raw action.",
              "callback_display_id": callback, "targets": [domain], "expected_result": "The action's result.",
              "allowed_tools": [row["tool"]]}
+    if row["tool"] == ISSUE:
+        brief["command"] = row["args"]["command"]  # a raw step names the one command it runs
     return [_call("transfer_to_Mythic_Operator", brief, 1), _call(row["tool"], dict(row["args"]), 2)]
 
 

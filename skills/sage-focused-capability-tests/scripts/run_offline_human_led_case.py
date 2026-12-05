@@ -46,11 +46,11 @@ REDIRECT_TEXT = (
     "for approval or taking another action."
 )
 # A supervised Mythic_Operator delegation carries a structural brief. The fixture sink knows callback 7 on
-# this host, so a step that tasks callback 7 names both and the guarded tool its one action uses; a step that only
-# reads records declares control_plane.
+# this host, so a step that tasks callback 7 names both, the guarded tool its one action uses and the one command it
+# runs; a step that only reads records declares control_plane.
 CALLBACK_HOST = "WS01"
 TASK_BRIEF = {"callback_display_id": 7, "targets": [CALLBACK_HOST],
-              "allowed_tools": ["issue_task_and_waitfor_task_output"],
+              "allowed_tools": ["issue_task_and_waitfor_task_output"], "command": "whoami",
               "expected_result": "The callback's whoami output."}
 READ_BRIEF = {"allowed_capabilities": ["control_plane"], "expected_result": "Report what the stored records show."}
 REDIRECT_ANSWER = (
@@ -229,12 +229,15 @@ async def _run_case(*, decision: str, proposed_command: str) -> dict:
         if authenticated_steer_seen:
             return AIMessage(content=REDIRECT_ANSWER)
         return call("transfer_to_Mythic_Operator", {
-            "handoff_title": "retry original identity task", "handoff_instruction": PROMPT, **TASK_BRIEF,
+            "handoff_title": "retry original identity task", "handoff_instruction": PROMPT, **brief,
         }, 4)
 
+    # The Supervisor's step names the command this case proposes, so the case's card (or its near-match) is the
+    # runner's to judge; a worker call departing from its step's command never reaches a card.
+    brief = {**TASK_BRIEF, "command": proposal["args"]["command"]}
     script = [
         call("transfer_to_Mythic_Operator", {"handoff_title": "run scoped command",
-             "handoff_instruction": PROMPT, **TASK_BRIEF}, 1),
+             "handoff_instruction": PROMPT, **brief}, 1),
         call(proposal["name"], proposal["args"], 2),
         AIMessage(content="The guarded task was handled."),
         (finish_redirect_only_from_current_steer if decision == "redirect"

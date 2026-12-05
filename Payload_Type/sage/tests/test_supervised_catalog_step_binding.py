@@ -969,7 +969,7 @@ def test_a_step_that_binds_no_candidate_keeps_its_references(monkeypatch, tmp_pa
     mt, split = _client(monkeypatch, tmp_path)
     brief = {"handoff_title": "a raw step", "handoff_instruction": PROMPT, "callback_display_id": 14,
              "targets": ["child.lab.local"], "expected_result": "The step's result.", "allowed_tools": [ISSUE],
-             "inputs_by_reference": ["task:21"]}
+             "command": "dcsync", "inputs_by_reference": ["task:21"]}
 
     run = asyncio.run(_run(mt, split, [_call("transfer_to_Mythic_Operator", brief, 1)], decision=None))
 

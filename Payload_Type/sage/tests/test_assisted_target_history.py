@@ -226,7 +226,7 @@ def test_an_elliptical_follow_up_collects_the_domain_the_operator_named_earlier(
 
 def test_exact_host_and_domain_named_earlier_admit_a_two_target_brief():
     brief = {"callback_display_id": 5, "targets": [HOST, DOMAIN], "allowed_tools": [ISSUE],
-             "expected_result": "Local administrators."}
+             "command": "net_localgroup_member", "expected_result": "Local administrators."}
     run = _run([_reply("Understood; waiting for your go-ahead.", 1), _handoff(2, brief, "Enumerate admins"),
                 AIMessage(content="No task was needed."), *FILLER],
                [f"Discuss enumerating local admins on {HOST} in {DOMAIN} from callback 5; do not act yet.",
@@ -259,7 +259,7 @@ def test_an_fqdn_named_two_requests_back_survives_a_short_label_discussion():
 ], ids=["domain-only", "label-and-domain-apart"])
 def test_an_unobserved_host_is_not_named_by_its_domain_or_by_its_parts(prompts):
     brief = {"callback_display_id": 5, "targets": [HOST], "allowed_tools": [ISSUE],
-             "expected_result": "Local administrators."}
+             "command": "net_localgroup_member", "expected_result": "Local administrators."}
     script = [*[_reply("Noted.", i) for i in range(1, len(prompts) + 1)], _handoff(9, brief, "Enumerate admins"),
               *FILLER]
     run = _run(script, [*prompts, "Go ahead"])
@@ -284,7 +284,7 @@ def test_a_name_only_the_assistant_said_is_not_operator_evidence():
 
 def test_a_steer_names_a_target_for_a_later_follow_up_while_the_worker_gets_only_the_latest_input():
     whoami = {"callback_display_id": 5, "targets": ["WORKSTATION-5"], "allowed_tools": [ISSUE],
-              "expected_result": "The callback identity."}
+              "command": "whoami", "expected_result": "The callback identity."}
     steer = f"Do not run that. Later I want a collection for {DOMAIN}; for now just stop."
     run = _run([
         _handoff(1, whoami, "Check identity"),

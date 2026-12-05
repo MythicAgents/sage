@@ -287,7 +287,7 @@ SUPERVISED_PROMPT = "Run pwd once on callback 5; do nothing else."
 
 def _card_script():
     return [
-        _transfer("Run pwd", "Run pwd once on callback 5.", "The current directory.", 2),
+        _transfer("Run pwd", "Run pwd once on callback 5.", "The current directory.", 2, "pwd"),
         _call("issue_task_and_waitfor_task_output", PWD, 3),
     ]
 

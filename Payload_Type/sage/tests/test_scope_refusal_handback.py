@@ -51,7 +51,8 @@ SCOPED = {"handoff_title": "Elevate", "handoff_instruction": PROMPT, "callback_d
           "targets": ["meereen.essos.local", "essos.local"], "expected_result": "A SYSTEM callback.",
           "allowed_capabilities": ["collect-graph"]}
 # The corrected scope: the same step, its one guarded action a direct task.
-TOOL_SCOPED = {**{k: v for k, v in SCOPED.items() if k != "allowed_capabilities"}, "allowed_tools": [ISSUE]}
+TOOL_SCOPED = {**{k: v for k, v in SCOPED.items() if k != "allowed_capabilities"}, "allowed_tools": [ISSUE],
+               "command": "getsystem"}
 
 MALFORMED = (CAPABILITY, {"action": {"capability": "getsystem", "callback_id": str(CALLBACK)}})
 RAW_COMMAND = (ISSUE, {"command": "getsystem", "parameters": "", "callback_display_id": CALLBACK})

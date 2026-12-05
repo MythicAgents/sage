@@ -34,6 +34,8 @@ from tests.goal_lanes import legacy_goal  # noqa: E402
 
 PROMPT = "Enumerate local administrators on meereen.essos.local from callback 3"
 TASK_TOOL = ["issue_task_and_waitfor_task_output"]
+# The one payload command a raw step names (required beside TASK_TOOL in a supervised Mythic_Operator brief).
+TASK_COMMAND = "net_localgroup_member"
 CALLBACKS = [{"id": 3, "host": "MEEREEN", "user": "ESSOS\\daenerys"}]
 
 
@@ -55,6 +57,7 @@ def _brief(**fields: Any) -> hb.HandoffBrief:
     base = {"callback_display_id": 3, "targets": ["meereen.essos.local"], "expected_result": "Local admin list."}
     if "allowed_capabilities" not in fields:
         base["allowed_tools"] = TASK_TOOL
+        base["command"] = TASK_COMMAND
     base.update(fields)
     return hb.HandoffBrief.from_args(**base)
 
@@ -247,7 +250,9 @@ def test_a_download_step_that_names_a_callback_or_target_still_has_each_checked(
 
 
 @pytest.mark.parametrize("fields, missing", [
-    ({"allowed_tools": ["download_tool", "issue_task_and_waitfor_task_output"]}, "callback_display_id, targets"),
+    # A step that may also issue a raw task names its one command too (the raw-step command line).
+    ({"allowed_tools": ["download_tool", "issue_task_and_waitfor_task_output"]},
+     "callback_display_id, targets, command"),
     ({"allowed_tools": ["add_credential"]}, "callback_display_id, targets"),
     ({"allowed_tools": ["ingest_collection"]}, "callback_display_id, targets"),
     ({"expected_result": ""}, "expected_result"),
@@ -343,7 +348,7 @@ def _brief_events(harness) -> list[Any]:
 
 def test_complete_brief_dispatches_the_exact_operator_input_with_the_brief_attached():
     args = {"handoff_title": "Enumerate admins", "handoff_instruction": "Objective: " + PROMPT,
-            "callback_display_id": "3", "targets": ["meereen.essos.local"], "expected_result": "Admin list.", "allowed_tools": TASK_TOOL}
+            "callback_display_id": "3", "targets": ["meereen.essos.local"], "expected_result": "Admin list.", "allowed_tools": TASK_TOOL, "command": TASK_COMMAND}
     harness, result = _run([_handoff(args), AIMessage(content="worker done"), AIMessage(content="final")])
 
     delegated = _delegated(result)
@@ -356,11 +361,11 @@ def test_complete_brief_dispatches_the_exact_operator_input_with_the_brief_attac
 @pytest.mark.parametrize("args", [
     {"handoff_title": "Enumerate admins"},
     {"handoff_title": "Enumerate admins", "callback_display_id": 3, "targets": ["braavos.essos.local"],
-     "expected_result": "Admin list.", "allowed_tools": TASK_TOOL},
+     "expected_result": "Admin list.", "allowed_tools": TASK_TOOL, "command": TASK_COMMAND},
     {"handoff_title": "Enumerate admins", "callback_display_id": 4, "targets": ["meereen.essos.local"],
-     "expected_result": "Admin list.", "allowed_tools": TASK_TOOL},
+     "expected_result": "Admin list.", "allowed_tools": TASK_TOOL, "command": TASK_COMMAND},
     {"handoff_title": "Enumerate admins", "callback_display_id": 3, "targets": ["meereen.essos.local"],
-     "expected_result": "Admin list.", "allowed_tools": TASK_TOOL, "inputs_by_reference": ["task:99"]},
+     "expected_result": "Admin list.", "allowed_tools": TASK_TOOL, "command": TASK_COMMAND, "inputs_by_reference": ["task:99"]},
 ], ids=["no-scope", "unrequested-target", "unobserved-callback", "unresolved-reference"])
 def test_inadmissible_brief_reaches_no_worker_and_tells_the_supervisor_why(args):
     harness, result = _run([_handoff(args), AIMessage(content="final")])
@@ -385,7 +390,7 @@ def test_two_rejections_end_the_step_and_tell_the_operator():
 
 def test_a_corrected_brief_after_one_rejection_dispatches():
     good = {"handoff_title": "Enumerate admins", "callback_display_id": 3, "targets": ["meereen.essos.local"],
-            "expected_result": "Admin list.", "allowed_tools": TASK_TOOL}
+            "expected_result": "Admin list.", "allowed_tools": TASK_TOOL, "command": TASK_COMMAND}
     script = [_handoff({"handoff_title": "Enumerate admins"}, "first"), _handoff(good, "second"),
               AIMessage(content="worker done"), AIMessage(content="final")]
     harness, result = _run(script)
@@ -452,7 +457,7 @@ def test_supervisor_lists_callbacks_itself_then_briefs_from_what_it_saw(monkeypa
     reader.client = object()
     listing = AIMessage(content="", tool_calls=[{"name": "list_callbacks", "args": {}, "id": "list", "type": "tool_call"}])
     brief = {"handoff_title": "Enumerate admins", "callback_display_id": 3, "targets": ["MEEREEN"],
-             "expected_result": "Admin list.", "allowed_tools": TASK_TOOL}
+             "expected_result": "Admin list.", "allowed_tools": TASK_TOOL, "command": TASK_COMMAND}
     script = [listing] if lists_first else []
     script += [_handoff(brief), AIMessage(content="worker done"), AIMessage(content="final")]
     harness = _harness._Harness(script)
@@ -518,7 +523,7 @@ def test_only_assisted_supervisors_get_the_callback_listing(monkeypatch, mode, l
 def test_a_tool_scoped_delegation_is_recorded_as_off_catalog_for_retrospectives():
     args = {"handoff_title": "Enumerate admins", "handoff_instruction": "List local administrators.",
             "callback_display_id": 3, "targets": ["meereen.essos.local"], "expected_result": "Admin list.",
-            "allowed_tools": TASK_TOOL}
+            "allowed_tools": TASK_TOOL, "command": TASK_COMMAND}
     harness, result = _run([_handoff(args), AIMessage(content="worker done"), AIMessage(content="final")])
 
     assert [m.content for m in _delegated(result)] == [PROMPT]
@@ -1090,7 +1095,7 @@ def test_a_recorded_host_does_not_admit_a_callback_other_than_the_bound_one():
 _RECORDED_HOST_HANDOFF = {
     "handoff_title": "Run the staged payload", "handoff_instruction": "Run the staged payload on WS01.",
     "callback_display_id": "3", "targets": ["WS01.CHILD.EXAMPLE.TEST"],
-    "expected_result": "A new callback from WS01.", "allowed_tools": TASK_TOOL,
+    "expected_result": "A new callback from WS01.", "allowed_tools": TASK_TOOL, "command": TASK_COMMAND,
 }
 
 

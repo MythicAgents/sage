@@ -55,9 +55,9 @@ def _assignments(messages) -> list:
     return [m for m in messages if (getattr(m, "additional_kwargs", {}) or {}).get("_assisted_assignment_context")]
 
 
-def _transfer(title: str, instruction: str, expected: str, index: int) -> AIMessage:
+def _transfer(title: str, instruction: str, expected: str, index: int, command: str = "whoami") -> AIMessage:
     return _call("transfer_to_Mythic_Operator", {"handoff_title": title, "handoff_instruction": instruction,
-                                                 **_BRIEF, "expected_result": expected}, index)
+                                                 **_BRIEF, "expected_result": expected, "command": command}, index)
 
 
 class _Workers:
@@ -258,7 +258,7 @@ def test_a_steer_still_carries_the_reply_before_the_request():
         _transfer("Enumerate users (option B)", ASSIGN_ONE, "The lab's users.", 2),
         workers(_call("issue_task_and_waitfor_task_output", WHOAMI, 3)),
         workers(AIMessage(content="I will follow the operator's direction.")),
-        _transfer("Follow the operator's direction", "Repeat whoami.", "The callback's privileges.", 4),
+        _transfer("Follow the operator's direction", "Repeat whoami.", "The callback's privileges.", 4, "getprivs"),
         workers(_call("issue_task_and_waitfor_task_output", GETPRIVS, 5)),
     ]
     _model, _fake, chat, effects = _run(["Which way should we go next?", FOLLOW_UP, ("respond", STEER)],

@@ -47,6 +47,7 @@ from .mythic_tools import (
     SAGE_TASK_HEARTBEAT_INTERVAL,
     TaskPreIssueRefusal,
     _env_positive_int,
+    issued_command_name,
 )
 from .command_builder import TaskPreparationSchemaError
 from .executable_contracts import UnsupportedExecutableVerbError
@@ -2519,6 +2520,26 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
             return {**(result or {}), "jump_to": "model"}
         return None
 
+    async def _read_brief_callback_commands(self, request: Any) -> None:
+        """Before a Supervisor delegation that names a raw step's command runs, read that callback's loaded commands
+        as the issue path's live lookup does (`_fetch_live_command_surface`, a Mythic control-plane read that caches
+        them), so the synchronous brief check can compare the command with them. A failed read leaves that check to
+        task preparation, which refuses a command that is not loaded."""
+        call = getattr(request, "tool_call", None)
+        if self._agent_name != "Supervisor" or not isinstance(call, dict):
+            return
+        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+        callback = _step_bounds.display_callback(args.get("callback_display_id"))
+        reader = getattr(getattr(self._model, "mythic_client", None), "_fetch_live_command_surface", None)
+        if not (str(call.get("name") or "").startswith("transfer_to_") and str(args.get("command") or "").strip()
+                and callback and callable(reader)):
+            return
+        try:
+            await reader(int(callback))
+        except Exception as exc:
+            logger.debug(f"loaded commands of callback {callback} not read before the brief check: "
+                         f"{type(exc).__name__}: {exc}")
+
     async def awrap_tool_call(self, request, handler):
         from sage_chat.hitl import approval_action_fingerprint
 
@@ -2531,6 +2552,7 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
         control_reason = self._post_arbitration_control_error(request)
         if control_reason:
             return self._blocked_tool_message(request, control_reason)
+        await self._read_brief_callback_commands(request)
         selected_control = self._selected_control_call(request)
         # Nominal digest: settle calls below stay valid no-ops for non-guarded tools.
         action_digest = ""
@@ -3455,6 +3477,19 @@ class _BoundedExecuteCapabilityStopMiddleware(AgentMiddleware):
         return handler(request)
 
 
+def _raw_command_proposal(brief: Any, tool_name: str, args: Any) -> "_step_bounds.CommandProposal | None":
+    """A raw-task call's command against the command its step's brief names, both keyed by the issue path's own
+    pure normalization; None when the call is not a raw task or the brief names no command."""
+    if tool_name != _handoff_brief.RAW_TASK_TOOL or not isinstance(brief, Mapping) or not brief.get("command"):
+        return None
+    args = args if isinstance(args, Mapping) else {}
+    return _step_bounds.CommandProposal(
+        assigned=issued_command_name(str(brief.get("command"))),
+        issued=issued_command_name(args.get("command"), args.get("parameters")),
+        shown=_step_bounds.display_name(args.get("command")),
+    )
+
+
 class _SupervisedStepBoundMiddleware(AgentMiddleware):
     """Account a supervised worker step and remove a guarded call the step may not make.
 
@@ -3623,12 +3658,13 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
                 catalog = _handoff_brief.catalog_names()
             except Exception:
                 catalog = ()  # unreadable catalog: every capability mismatch keeps the strict rule
-            reason = _step_bounds.scope_violation(brief_meta, name, capability, catalog)
+            command = _raw_command_proposal(brief_meta, name, guarded[0].get("args"))
+            reason = _step_bounds.scope_violation(brief_meta, name, capability, catalog, command=command)
             if not reason:
                 return
             status, bound = _step_bounds.StepStatus.REJECTED_BY_SCOPE, "scope"
             signature = (_handoff_brief.scope_signature(
-                brief_meta.get("allowed_capabilities"), brief_meta.get("allowed_tools"),
+                brief_meta.get("allowed_capabilities"), brief_meta.get("allowed_tools"), brief_meta.get("command"),
             ) if isinstance(brief_meta, Mapping) else "")
             # The removed call's identity, before its arguments are discarded below: the Supervisor's step outcome
             # and, if re-sending this scope ends the request, the terminal name it from this record, not from the
@@ -3649,7 +3685,8 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
                         event_id=f"scope_rejected:{led.request_id}:{_get_seq(delegated)}",
                         kind="scope_rejected", phase="rejected", content=name,
                         metadata={"scope_signature": signature, "tool": name,
-                                  "kind": _step_bounds.scope_rejection_kind(brief_meta, name, capability, catalog),
+                                  "kind": _step_bounds.scope_rejection_kind(brief_meta, name, capability, catalog,
+                                                                            command=command),
                                   "worker": refused["worker"], "delegation_seq": refused["delegation_seq"],
                                   "step_callback": refused["step_callback"],
                                   **{f"proposal_{key}": refused[key] for key in _step_bounds.REFUSED_KEYS}},
@@ -8276,6 +8313,10 @@ class Model:
         if not errors:
             current = _handoff_brief.OperatorTargetInput(str(state.get("_request_id") or ""), revision, operator_input)
             admitted, proof_metadata = self._admit_proof_host(admitted, candidate, (*history, current), scope.domains)
+            loaded = _handoff_brief.loaded_command(admitted, scope) if admitted.command else None
+            if loaded and loaded != admitted.command:
+                # The command as its callback loads it, the spelling the issue path's live lookup issues.
+                admitted = replace(admitted, command=loaded)
         restatement = _handoff_brief.restatement(instruction, operator_input)
         metadata = {
             "worker": worker,
@@ -8287,6 +8328,8 @@ class Model:
             metadata["admitted_capabilities"] = json.dumps(list(admitted.allowed_capabilities))
         if admitted.inputs_by_reference != brief.inputs_by_reference:
             metadata["admitted_references"] = json.dumps(list(admitted.inputs_by_reference))
+        if admitted.command != brief.command:
+            metadata["admitted_command"] = admitted.command
         # Which targets only an earlier operator input named, and which input: the request and revision, no text.
         sources = _handoff_brief.operator_target_sources(brief, scope)
         if sources:
@@ -8304,7 +8347,8 @@ class Model:
             f"restatement={restatement} | errors={list(errors)}"
         )
         if not errors:
-            signature = _handoff_brief.scope_signature(admitted.allowed_capabilities, admitted.allowed_tools)
+            signature = _handoff_brief.scope_signature(admitted.allowed_capabilities, admitted.allowed_tools,
+                                                       admitted.command)
             refusals = ledger.actual_events(kind="scope_rejected", phase="rejected")
             if lane == "supervised_workflow" and _handoff_brief.scope_resend_exhausted(refusals, signature):
                 # The Supervisor re-sent a scope whose action was removed before a card: either the scope itself
@@ -20879,6 +20923,7 @@ def _create_handoff_tool(
             expected_result: Annotated[str, "One line stating what this step should produce. Required for a supervised Mythic_Operator step."] = "",
             allowed_capabilities: Annotated[list[capability_choice] | None, "Catalog procedures (each a multi-step procedure run as one guarded action through execute_capability) this step may run, by name, or ['control_plane'] alone for a step that only reads Mythic or BloodHound records (callbacks, task output, credentials, graph) and tasks no callback. A procedure also needs the state in its 'needs' clause; if that is not met, do the upstream procedure first. For any other work, including a single payload command, name the guarded tools in allowed_tools instead (a command is an argument to issue_task_and_waitfor_task_output, never a capability). Catalog:\n" + capability_legend] = None,
             allowed_tools: Annotated[list[tool_choice] | None, "Instead of allowed_capabilities: the guarded tools this step's one action may use. Name either allowed_capabilities or allowed_tools, not both. Read-only tools are always available and need not be listed."] = None,
+            command: Annotated[str, f"Only when allowed_tools include {_handoff_brief.RAW_TASK_TOOL}: the one payload command this step runs, by name alone (for example `whoami`), loaded on the step's callback. Required for that step in supervised mode; the worker writes its arguments, and Sage removes any other command before an approval card. Leave blank for any other step."] = "",
             inputs_by_reference: Annotated[list[str] | None, "Earlier results this step uses, as 'task:<display id>' or 'cred:<credential id>' records Sage already holds."] = None,
             candidate_ref: Annotated[str, "For a catalog procedure other than collect-graph: the candidate_ref of one action in the current 'Sage catalog candidates' list, copied exactly, with that procedure and its callback. Sage runs exactly that action after approval; without a current candidate the step is not dispatched."] = "",
             proof_host: Annotated[str, "Only for a forge-golden-ticket or ensure-kerberos-context step that selects a candidate_ref, and only when the operator named the host: the host the operator named for its service proof, as the operator wrote it. Sage uses it only when an operator input of this chat names it and it lies in the domain that procedure proves; otherwise Sage drops it and runs the step without it. Leave blank when the operator named no host."] = "",
@@ -20892,6 +20937,7 @@ def _create_handoff_tool(
                 expected_result=expected_result,
                 candidate_ref=candidate_ref,
                 proof_host=proof_host,
+                command=command,
             )
             return _build_handoff_command(runtime, handoff_instruction, handoff_title, brief=brief)
     else:

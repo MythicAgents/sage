@@ -31,7 +31,7 @@ ACTION = {
 # Supervised delegation briefs: the tasking step names callback 5, which the sink reports as observed, and its
 # host and the guarded tool its one action uses; the later step only reads a stored task output.
 _TASK_BRIEF = {"callback_display_id": 5, "targets": ["WORKSTATION-5"], "expected_result": "The whoami output.",
-               "allowed_tools": ["issue_task_and_waitfor_task_output"]}
+               "allowed_tools": ["issue_task_and_waitfor_task_output"], "command": "whoami"}
 _READ_BRIEF = {"allowed_capabilities": ["control_plane"], "expected_result": "The stored output of task 4242."}
 
 

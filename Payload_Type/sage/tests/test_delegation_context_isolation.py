@@ -44,7 +44,8 @@ SCOPE = {"callback_display_id": 5, "targets": ["WORKSTATION-5"]}
 STEP_ONE = {**SCOPE, "handoff_title": "Read task history", "handoff_instruction": "Read callback 5's task history.",
             "allowed_capabilities": ["control_plane"], "expected_result": "Callback 5's task history."}
 STEP_TWO = {**SCOPE, "handoff_title": "Run whoami", "handoff_instruction": f"{CURRENT}-assignment: run whoami.",
-            "allowed_tools": ["issue_task_and_waitfor_task_output"], "expected_result": "The callback user."}
+            "allowed_tools": ["issue_task_and_waitfor_task_output"], "command": "whoami",
+            "expected_result": "The callback user."}
 TRANSFER = "transfer_to_Mythic_Operator"
 SOURCE_TEST = "test_a_later_delegation_serializes_no_earlier_worker_transcript[accept]"
 ENVELOPE = re.compile(r"^\s*<([a-z_]+)>.*</\1>\s*$", re.DOTALL)  # one Sage-authored block wrapped in its own tag

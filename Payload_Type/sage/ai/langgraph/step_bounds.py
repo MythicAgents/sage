@@ -384,9 +384,38 @@ def _malformed_capability(capability_name: str, catalog: Iterable[str]) -> bool:
     return bool(names) and str(capability_name or "").strip().casefold() not in names
 
 
-def scope_violation(brief: Any, tool_name: str, capability_name: str = "", catalog: Iterable[str] = ()) -> str:
-    """Why a guarded call falls outside the step's brief; empty when it is in scope or the brief sets no scope."""
-    reason = tool_scope_violation(brief, tool_name)
+@dataclass(frozen=True)
+class CommandProposal:
+    """A raw-task call's command against its step's brief `command`. `assigned` and `issued` are both keyed by the
+    issue path's own pure normalization (`mythic_tools.issued_command_name`), so they compare the command the step
+    names with the one Sage would issue; `shown` is the proposed name as written, for display only."""
+
+    assigned: str
+    issued: str
+    shown: str = ""
+
+    @property
+    def mismatch(self) -> bool:
+        return bool(self.assigned) and self.issued != self.assigned
+
+
+def _command_violation(brief: Any, tool_name: str, command: CommandProposal | None) -> str:
+    if command is None or not command.mismatch:
+        return ""
+    named = str(brief.get("command") or command.assigned) if isinstance(brief, Mapping) else command.assigned
+    shown = command.shown or "an unnamed command"
+    rewritten = bool(command.issued) and command.issued != shown.casefold()
+    issued = f" (Sage would issue it as `{command.issued}`)" if rewritten else ""
+    return (f"`{shown}`{issued} is not this step's command: its one guarded action runs `{named}` through "
+            f"`{tool_name}`. Re-send this scope once if `{named}` is what the operator asked for; otherwise re-scope "
+            "the step to the command the operator asked for.")
+
+
+def scope_violation(brief: Any, tool_name: str, capability_name: str = "", catalog: Iterable[str] = (),
+                    command: CommandProposal | None = None) -> str:
+    """Why a guarded call falls outside the step's brief; empty when it is in scope or the brief sets no scope.
+    `command` is a raw-task call's command against the brief's, when the brief names one."""
+    reason = tool_scope_violation(brief, tool_name) or _command_violation(brief, tool_name, command)
     if reason:
         return reason
     capabilities, tools = _brief_scope(brief)
@@ -402,16 +431,19 @@ def scope_violation(brief: Any, tool_name: str, capability_name: str = "", catal
     return ""
 
 
-# A scope rejection is either a worker deviation — calling a tool its step does not offer, or proposing a capability
-# that is no catalog procedure — which the same scope may retry once, or the step's own action naming a real catalog
+# A scope rejection is either a worker deviation — calling a tool its step does not offer, running another command
+# than its raw step names, or proposing a capability that is no catalog procedure — which the same scope may retry once, or the step's own action naming a real catalog
 # procedure its brief excludes (the scope itself is wrong).
 NOT_OFFERED = "not_offered"
 MIS_SCOPED = "mis_scoped"
 
 
-def scope_rejection_kind(brief: Any, tool_name: str, capability_name: str = "", catalog: Iterable[str] = ()) -> str:
-    """Which kind of scope rejection a guarded call is; only meaningful when `scope_violation` is non-empty."""
-    if tool_scope_violation(brief, tool_name) or _malformed_capability(capability_name, catalog):
+def scope_rejection_kind(brief: Any, tool_name: str, capability_name: str = "", catalog: Iterable[str] = (),
+                         command: CommandProposal | None = None) -> str:
+    """Which kind of scope rejection a guarded call is; only meaningful when `scope_violation` is non-empty. A raw
+    call running another command than its step names is a worker deviation, like a tool the step does not offer."""
+    if (tool_scope_violation(brief, tool_name) or _command_violation(brief, tool_name, command)
+            or _malformed_capability(capability_name, catalog)):
         return NOT_OFFERED
     return MIS_SCOPED
 

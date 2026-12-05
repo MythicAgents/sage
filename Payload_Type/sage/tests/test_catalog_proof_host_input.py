@@ -280,7 +280,7 @@ def test_only_an_operator_input_that_names_the_host_is_its_source(text, named):
 LANES = {
     "collection": ({}, {"allowed_capabilities": ["collect-graph"], "callback_display_id": 14,
                         "targets": ["child.lab.local"]}, []),
-    "raw": ({}, {"allowed_tools": [ISSUE], "callback_display_id": 13, "targets": ["lab.local"]},
+    "raw": ({}, {"allowed_tools": [ISSUE], "command": "shell", "callback_display_id": 13, "targets": ["lab.local"]},
             [_call(ISSUE, {"command": "shell", "parameters": "whoami", "callback_display_id": 13}, 2)]),
     "conversation": ({"mode": "conversation"}, {"allowed_capabilities": [FORGE], "callback_display_id": 13,
                                                  "targets": ["lab.local"]}, []),

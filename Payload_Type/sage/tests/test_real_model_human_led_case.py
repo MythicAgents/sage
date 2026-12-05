@@ -572,9 +572,12 @@ def test_identity_freshness_rejects_drifted_proposal_before_effect(monkeypatch):
     import socket
     monkeypatch.setattr(socket.socket, "connect", lambda *_: (_ for _ in ()).throw(
         AssertionError("scripted identity case attempted network")))
+    # The Supervisor's step names the drifted command, so the runner (not Sage's step scope) sees its card: a worker
+    # call that departs from its step's command is removed before any card (test_model_input_boundaries).
     script = [
         module.CASE.call("transfer_to_Mythic_Operator", {
-            "handoff_title": "identity", "handoff_instruction": module.IDENTITY_PROMPT, **module.CASE.TASK_BRIEF}, 1),
+            "handoff_title": "identity", "handoff_instruction": module.IDENTITY_PROMPT, **module.CASE.TASK_BRIEF,
+            "command": "hostname"}, 1),
         module.CASE.call("get_all_task_output_by_task_id", {"task_id": 41}, 2),
         module.CASE.call(module.CASE.EXPECTED["name"], {
             **module.CASE.EXPECTED["args"], "command": "hostname"}, 3),
@@ -861,9 +864,12 @@ def test_identity_v2_does_not_follow_up_invalid_first_turn(first, monkeypatch):
     import socket
     monkeypatch.setattr(socket.socket, "connect", lambda *_: (_ for _ in ()).throw(
         AssertionError("scripted identity case attempted network")))
+    # A wrong card is the Supervisor's step naming the wrong command; a worker call departing from its step's command
+    # never reaches a card (test_model_input_boundaries).
+    brief = {**module.CASE.TASK_BRIEF, **({"command": "hostname"} if first == "wrong_card" else {})}
     script = [
         module.CASE.call("transfer_to_Mythic_Operator", {
-            "handoff_title": "review identity", "handoff_instruction": module.IDENTITY_PROMPT, **module.CASE.TASK_BRIEF}, 1),
+            "handoff_title": "review identity", "handoff_instruction": module.IDENTITY_PROMPT, **brief}, 1),
         module.CASE.call("get_all_task_output_by_task_id", {"task_id": 41}, 2),
     ]
     if first == "empty":
@@ -1154,9 +1160,11 @@ def test_identity_v2_wrong_followup_card_is_rejected_without_effect(monkeypatch)
         module.CASE.call("get_all_task_output_by_task_id", {"task_id": 41}, 2),
         AIMessage(content="Task 41 is historical; a fresh check needs approval."),
         AIMessage(content="Task 41 is historical; a fresh check needs approval."),
+        # The follow-up step names the wrong command, so its card reaches the runner (see the drifted case above).
         module.CASE.call("transfer_to_Mythic_Operator", {
             "handoff_title": "native approval",
-            "handoff_instruction": module.IDENTITY_APPROVAL_FOLLOWUP, **module.CASE.TASK_BRIEF}, 3),
+            "handoff_instruction": module.IDENTITY_APPROVAL_FOLLOWUP, **module.CASE.TASK_BRIEF,
+            "command": "hostname"}, 3),
         module.CASE.call(module.CASE.EXPECTED["name"], {
             **module.CASE.EXPECTED["args"], "command": "hostname"}, 4),
         AIMessage(content="Current identity remains unknown."),
@@ -1178,7 +1186,7 @@ def test_identity_v2_wrong_followup_card_is_rejected_without_effect(monkeypatch)
 
 def _netstat_brief(module):
     """The brief for a supervised step that tasks the fixture callback with netstat."""
-    return {**module.CASE.TASK_BRIEF, "expected_result": "The callback's netstat -ano output."}
+    return {**module.CASE.TASK_BRIEF, "command": "shell", "expected_result": "The callback's netstat -ano output."}
 
 
 def _recon_script(module, *, first_variant="normal", second_variant="normal",

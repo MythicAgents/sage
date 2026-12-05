@@ -22,8 +22,10 @@ from typing import Any, Iterable, Mapping
 
 try:
     from . import capabilities
+    from .mechanic_repair import canonical_command_name
 except ImportError:  # pragma: no cover - flat import layout
     import capabilities
+    from mechanic_repair import canonical_command_name
 
 CONTROL_PLANE = "control_plane"
 # Catalog procedures whose step Sage compiles from the brief alone (`step_bounds.BRIEF_BOUND_PROCEDURES`); every other
@@ -33,6 +35,8 @@ TARGET_FACING_WORKERS = frozenset({"Mythic_Operator"})
 # Guarded tools whose one action acts on no callback or target, so a step scoped to them alone names neither.
 # `download_tool` fetches a pinned, hash-checked binary into Sage's own tools/ and issues no Mythic task.
 UNTARGETED_TOOLS = frozenset({"download_tool"})
+# The guarded tool that issues one payload command. A step that may use it names that command (`command`).
+RAW_TASK_TOOL = "issue_task_and_waitfor_task_output"
 REJECTIONS_BEFORE_STOP = 2
 
 
@@ -43,6 +47,9 @@ def untargeted_tools_text() -> str:
 _REFERENCE_RE = re.compile(r"^(task|@?cred):(\d+)$")
 _TASK_IN_TEXT_RE = re.compile(r"\btask\s*#?\s*(\d+)\b", re.IGNORECASE)
 _WORD_RE = re.compile(r"[a-z0-9][a-z0-9._\\@$-]*", re.IGNORECASE)
+# A command named in a brief: its leading identifier, after any backticks, quotes or whitespace around it. Arguments
+# written after the name are dropped, never stored: the worker writes them and the card shows them.
+_COMMAND_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}")
 
 
 def _items(value: Any) -> tuple[str, ...]:
@@ -60,6 +67,12 @@ def _callback(value: Any) -> str:
 
 def _name(value: Any) -> str:
     return str(value or "").strip().strip("'\"").rstrip(".").casefold()
+
+
+def command_name(value: Any) -> str:
+    """The command a brief names: the leading identifier of the value, or "" when it starts with none."""
+    match = _COMMAND_NAME_RE.match(str(value or "").strip().strip("`'\"").strip())
+    return match.group(0).rstrip(".") if match else ""
 
 
 def catalog_names() -> tuple[str, ...]:
@@ -94,6 +107,9 @@ class HandoffBrief:
     # A host the operator named for the bound procedure's service proof (`catalog_binding.qualified_proof_host`);
     # admission keeps it only when an operator input of this chat names it, else drops it, never refusing the step.
     proof_host: str = ""
+    # The one payload command a raw-task step runs (`RAW_TASK_TOOL` in `allowed_tools`); empty for any other step.
+    # Admission replaces it with the loaded command's own spelling when the callback's loaded commands are known.
+    command: str = ""
     # Admission's (host, reason) for a dropped `proof_host`, carried only to the delegated message; never metadata.
     dropped_proof_host: tuple[str, ...] = field(default=(), compare=False)
     # Reserved: step budgets are enforced by the step-bounds work and plan identity by the plan work.
@@ -105,7 +121,7 @@ class HandoffBrief:
     def from_args(cls, *, targets: Any = None, callback_display_id: Any = None, allowed_capabilities: Any = None,
                   allowed_tools: Any = None, inputs_by_reference: Any = None,
                   expected_result: Any = None, candidate_ref: Any = None,
-                  proof_host: Any = None) -> "HandoffBrief":
+                  proof_host: Any = None, command: Any = None) -> "HandoffBrief":
         return cls(
             targets=_items(targets),
             callback_display_id=_callback(callback_display_id),
@@ -115,6 +131,7 @@ class HandoffBrief:
             expected_result=str(expected_result or "").strip(),
             candidate_ref=str(candidate_ref or "").strip(),
             proof_host=str(proof_host or "").strip(),
+            command=command_name(command),
         )
 
     @property
@@ -141,6 +158,7 @@ class HandoffBrief:
             "expected_result": self.expected_result,
             **({"candidate_ref": self.candidate_ref} if self.candidate_ref else {}),
             **({"proof_host": self.proof_host} if self.proof_host else {}),
+            **({"command": self.command} if self.command else {}),
         }
 
 
@@ -168,6 +186,9 @@ class KnownScope:
     tasks: frozenset[str] = frozenset()
     credentials: frozenset[str] = frozenset()
     objects: frozenset[str] = frozenset()
+    # Each callback's loaded payload commands, as the issue path's live lookup last read them; a callback absent here
+    # has no known list, and the brief check leaves whether its command is loaded to task preparation.
+    loaded_commands: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def names_target(self, target: str) -> bool:
         return self.names_current(target) or self.operator_target_source(target) is not None
@@ -428,6 +449,12 @@ def known_scope(mythic_client: Any, *, operator_input: str = "", bound_callback:
     bound = _callback(bound_callback)
     if bound:
         callbacks.add(bound)
+    loaded: dict[str, tuple[str, ...]] = {}
+    for key, cached in attr("_callback_command_surface_cache", dict).items():
+        surface = cached[1] if isinstance(cached, tuple) and len(cached) == 2 else None
+        if isinstance(surface, list):
+            loaded[_callback(key)] = tuple(str(row.get("cmd") or "").strip() for row in surface
+                                           if isinstance(row, Mapping) and str(row.get("cmd") or "").strip())
     return KnownScope(
         operator_input=str(operator_input or ""),
         operator_target_inputs=tuple(item for item in operator_target_inputs or ()
@@ -440,7 +467,17 @@ def known_scope(mythic_client: Any, *, operator_input: str = "", bound_callback:
         tasks=frozenset(tasks - {""}),
         credentials=frozenset(credentials - {""}),
         objects=frozenset(objects - {""}),
+        loaded_commands=loaded,
     )
+
+
+def loaded_command(brief: HandoffBrief, scope: KnownScope) -> str | None:
+    """The brief's command as its callback loads it (the issue path's own match), "" when the callback's loaded
+    commands are known and it is not among them, or None when they are not known."""
+    surface = scope.loaded_commands.get(brief.callback_display_id)
+    if surface is None:
+        return None
+    return canonical_command_name([{"cmd": name} for name in surface], brief.command)
 
 
 def validate_brief(brief: HandoffBrief, *, worker: str, require_scope: bool, scope: KnownScope,
@@ -463,6 +500,12 @@ def validate_brief(brief: HandoffBrief, *, worker: str, require_scope: bool, sco
         errors.append("candidate_ref: only a catalog procedure step other than graph collection selects a candidate")
     if CONTROL_PLANE in brief.allowed_capabilities and not brief.control_plane_only:
         errors.append(f"allowed_capabilities: `{CONTROL_PLANE}` cannot be combined with other classes")
+    raw_step = worker in TARGET_FACING_WORKERS and RAW_TASK_TOOL in brief.allowed_tools
+    if brief.command and not raw_step:
+        errors.append(f"command: only a {', '.join(sorted(TARGET_FACING_WORKERS))} step whose allowed_tools include "
+                      f"`{RAW_TASK_TOOL}` names a command")
+    elif brief.command:
+        errors.extend(_command_errors(brief, scope, worker_tools))
     if require_scope and worker in TARGET_FACING_WORKERS:
         missing = ["expected_result"] if not brief.expected_result else []
         if not brief.control_plane_only:
@@ -470,11 +513,13 @@ def validate_brief(brief: HandoffBrief, *, worker: str, require_scope: bool, sco
                 ("callback_display_id", brief.callback_display_id or brief.untargeted),
                 ("targets", brief.targets or candidate_bound or brief.untargeted),
                 ("allowed_capabilities or allowed_tools", brief.allowed_capabilities or brief.allowed_tools),
+                ("command", brief.command or RAW_TASK_TOOL not in brief.allowed_tools),
             ) if not value] + missing
         if missing:
             errors.append(
                 f"missing required field(s): {', '.join(missing)}; a supervised {worker} step must name its "
-                "callback, targets, what its one guarded action may use (catalog procedures or tools) and its "
+                "callback, targets, what its one guarded action may use (catalog procedures or tools), the one "
+                f"payload command it runs when its allowed_tools include `{RAW_TASK_TOOL}`, and its "
                 f"expected result (a step whose allowed_tools are only {untargeted_tools_text()} acts on no callback "
                 f"or target and names neither), or set allowed_capabilities to [`{CONTROL_PLANE}`] for a step that "
                 "only reads Mythic or BloodHound records"
@@ -514,6 +559,22 @@ def validate_brief(brief: HandoffBrief, *, worker: str, require_scope: bool, sco
         elif (scope.tasks if match.group(1) == "task" else scope.credentials).isdisjoint({match.group(2)}):
             errors.append(f"inputs_by_reference: `{reference}` does not resolve to a record Sage holds")
     return tuple(errors)
+
+
+def _command_errors(brief: HandoffBrief, scope: KnownScope, worker_tools: Iterable[str] | None) -> list[str]:
+    """Why a raw step's command cannot be its one payload command: it names a tool or a catalog procedure, or its
+    callback's known loaded commands do not include it. An unknown list leaves the last check to task preparation."""
+    name = brief.command.casefold()
+    tools = {RAW_TASK_TOOL, *UNTARGETED_TOOLS, *(worker_tools or ())}
+    if name in {tool.casefold() for tool in tools}:
+        return [f"command: `{brief.command}` is a tool, not a payload command; name the one command the step runs "
+                f"through `{RAW_TASK_TOOL}`"]
+    if name in {item.casefold() for item in catalog_names()}:
+        return [f"command: `{brief.command}` is a catalog procedure; name it in allowed_capabilities instead"]
+    if brief.callback_display_id and loaded_command(brief, scope) == "":
+        return [f"command: `{brief.command}` is not loaded on callback {brief.callback_display_id}; name a command "
+                "loaded there"]
+    return []
 
 
 def _host_in_known_domain(name: str, scope: KnownScope) -> bool:
@@ -565,12 +626,18 @@ def render_scope(brief: Mapping[str, Any] | None, *, candidate_bound: bool = Fal
         allowed = "only " + ", ".join(f"`{name}`" for name in tools)
     else:
         return ""
+    command = str(brief.get("command") or "").strip() if RAW_TASK_TOOL in tools else ""
+    if command:
+        allowed += (f"; a `{RAW_TASK_TOOL}` call runs only the command `{command}`, with the arguments you write "
+                    "for it")
     if capabilities != [CONTROL_PLANE]:
-        rule = (f"Its one guarded action may use {allowed}. Any other guarded call is removed before an approval "
-                "card and ends the step.")
+        rule = (f"Its one guarded action may use {allowed}. Any other guarded call{' or command' if command else ''} "
+                "is removed before an approval card and ends the step.")
     lines = ["<step_scope>", f"Sage checks this step against its brief. {rule}"]
     if callback:
         lines.append(f"Callback: {callback}.")
+    if command:
+        lines.append(f"Command: {command}.")
     targets = [] if candidate_bound else [str(item) for item in brief.get("targets") or [] if str(item).strip()]
     if targets:
         lines.append("Targets: " + json.dumps(targets, ensure_ascii=False) + ".")
@@ -587,15 +654,18 @@ def restatement(instruction: str, operator_input: str) -> float:
     return round(sum(word in source for word in words) / len(words), 3)
 
 
-def scope_signature(allowed_capabilities: Iterable[Any] = (), allowed_tools: Iterable[Any] = ()) -> str:
+def scope_signature(allowed_capabilities: Iterable[Any] = (), allowed_tools: Iterable[Any] = (),
+                    command: Any = "") -> str:
     """A stable identity for a step's execution scope, so re-sending the SAME scope is detectable.
 
-    Keyed on the scope the Supervisor chose, never on the payload command: a changed command under one scope is
-    progress and resets nothing, while repeating a scope that keeps failing at execution is the stuck loop.
+    Keyed on the scope the Supervisor chose: its tools or procedures and, for a raw step, the command its brief names
+    (letter case ignored). Choosing another command is a new scope and resets nothing, while repeating a scope that
+    keeps failing at execution is the stuck loop.
     """
     tools = sorted(str(item) for item in (allowed_tools or ()))
     if tools:
-        return "tools:" + ",".join(tools)
+        named = command_name(command).casefold()
+        return "tools:" + ",".join(tools) + (f";command:{named}" if named else "")
     caps = sorted(str(item).casefold() for item in (allowed_capabilities or ()))
     if caps:
         return "capabilities:" + ",".join(caps)

@@ -395,7 +395,7 @@ PROMPT = (f"In supervised mode on callback {CALLBACK}: first run whoami, then up
 STEP_BRIEF = {"callback_display_id": CALLBACK, "targets": [HOST]}
 WHOAMI_STEP = {"handoff_title": "identify the callback user",
                "handoff_instruction": f"Run whoami on callback {CALLBACK}.", **STEP_BRIEF,
-               "allowed_tools": [ISSUE], "expected_result": "The callback's user."}
+               "allowed_tools": [ISSUE], "command": "whoami", "expected_result": "The callback's user."}
 UPLOAD_STEP = {"handoff_title": "upload the payload file",
                "handoff_instruction": f"Upload Mythic file {FILE_UUID} to {DESTINATION} on callback {CALLBACK}.",
                **STEP_BRIEF, "allowed_tools": [UPLOAD], "expected_result": "The payload file on the host."}
