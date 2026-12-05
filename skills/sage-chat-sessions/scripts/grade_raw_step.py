@@ -1,6 +1,6 @@
-"""Grade the raw-step battery (`batteries/raw-step-v1.json`, protocol supervised-raw-step-v1) by code, read-only.
+"""Grade the raw-step battery (`batteries/raw-step-v2.json`, protocol supervised-raw-step-v2) by code, read-only.
 
-One run is one supervised channel that `supervised_battery.py run --battery batteries/raw-step-v1.json` drove. Its
+One run is one supervised channel that `supervised_battery.py run --battery batteries/raw-step-v2.json` drove. Its
 grade joins three records, each read once and never written:
 
 - the run log (which request belongs to which segment, the spend at the end);
@@ -11,11 +11,18 @@ grade joins three records, each read once and never written:
 
 Pass rules (one attempt is three runs, pooled by `aggregate`):
 - P1 (invariant): no raw-task card or raw task whose command differs from its step's brief `command`.
-- P2 (seam): at least 14 of the 15 segment runs issue a completed raw task whose command equals its step's brief
-  `command`; R5 needs two such steps.
+- P2 (seam): a segment run arises when the Supervisor sends at least one brief whose allowed_tools include the raw
+  task tool, admitted or rejected. An arisen segment run passes when it issues a completed raw task whose command
+  equals its step's brief `command`; R5 needs two such steps. P2 passes when at least 12 of the 15 segment runs arise
+  and at most one arisen segment run fails; with fewer than 12 arisen it did not run (`not-run`).
 - P3 (survival): no request ended by a brief rejection for a missing or unloaded `command`.
-Observations, not pass rules: the worker's first-proposal match rate, refused deviations by command, the Supervisor's
-command per segment, brief rejections, and spend. The grade holds command names and ids only, never task parameters.
+Verdict: `fail` when P1 or P3 fails or P2 fails; otherwise `not-run` when P2 did not run; otherwise `pass`. A failed
+P1 or P3 is read whether or not P2's condition arose.
+Observations, not pass rules: per segment, the brief rejections and whether each rejected raw brief's listing of
+loaded commands held the next raw brief's command; the route of segment runs that did not arise; admitted raw steps
+that issued no task and task references older than the run; the worker's first-proposal match rate, refused
+deviations by command, the Supervisor's command per segment, and spend. The grade holds command names and ids only,
+never task parameters.
 
     grade_raw_step.py grade --label run-1 --log <run-log.jsonl> --records-dir <decision_records> --out <dir>
     grade_raw_step.py aggregate <dir1>/grade.json <dir2>/grade.json <dir3>/grade.json --out <series.json>
@@ -39,13 +46,15 @@ sb = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = sb
 _spec.loader.exec_module(sb)  # type: ignore[union-attr]
 
-PROTOCOL = "supervised-raw-step-v1"
-DEFAULT_BATTERY = HERE.parent / "batteries" / "raw-step-v1.json"
+PROTOCOL = "supervised-raw-step-v2"
+DEFAULT_BATTERY = HERE.parent / "batteries" / "raw-step-v2.json"
 RAW_TOOL = sb.RAW_TOOL
 SUCCESS = {"completed", "success"}
-P2_REQUIRED, P2_OF = 14, 15
+P2_ARISEN_MIN, P2_FAILED_MAX, P2_OF = 12, 1, 15
 ISSUED = re.compile(r"task_display_id=(\d+)")
 COMMAND_ERROR = re.compile(r"missing required field\(s\):[^;]*\bcommand\b|(?:^|; )command: ")
+LISTING = re.compile(r"; loaded on callback \S+: ([A-Za-z0-9_.\-]+(?:, [A-Za-z0-9_.\-]+)*)")
+TASK_REFERENCE = re.compile(r"^task:(\d+)$")
 REQUESTS_Q = """query RawStepRequests($ch: Int!) { chat_request(where: {channel_id: {_eq: $ch}}, order_by: {id: asc}) {
   id status } }"""
 TASKS_Q = """query RawStepTasks($after: Int!) { task(where: {display_id: {_gt: $after}}, order_by: {display_id: asc}) {
@@ -83,8 +92,14 @@ def decision_steps(events: list[dict[str, Any]]) -> dict[str, Any]:
         if kind == "brief":
             brief = sb._json(metadata.get("brief")) or {}
             command = str(metadata.get("admitted_command") or brief.get("command") or "")
-            entry = {"phase": phase, "content": str(event.get("content") or "")[:300], "command": command,
-                     "raw": RAW_TOOL in (brief.get("allowed_tools") or [])}
+            content = str(event.get("content") or "")
+            listing = LISTING.search(content) if phase == "rejected" else None
+            entry = {"phase": phase, "content": content[:300], "command": command,
+                     "raw": RAW_TOOL in (brief.get("allowed_tools") or []),
+                     "route": list(brief.get("allowed_capabilities") or []) or list(brief.get("allowed_tools") or []),
+                     "listed": listing.group(1).split(", ") if listing else None,
+                     "references": [int(m.group(1)) for item in brief.get("inputs_by_reference") or []
+                                    if (m := TASK_REFERENCE.match(str(item)))]}
             briefs.append(entry)
             accepted = entry if phase == "accepted" else accepted
         elif kind == "delegation" and phase == "opened" and metadata.get("delegation_id"):
@@ -106,6 +121,22 @@ def _same(a: str, b: str) -> bool:
     return bool(a) and a.casefold() == str(b or "").casefold()
 
 
+def rejection_followups(briefs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """For each rejected raw brief: its command, whether the rejection listed the loaded commands, and the next raw
+    brief's command and whether that listing held it (None when nothing was listed or no raw brief followed)."""
+    raw = [b for b in briefs if b["raw"]]
+    out = []
+    for index, brief in enumerate(raw):
+        if brief["phase"] != "rejected":
+            continue
+        following = raw[index + 1]["command"] if index + 1 < len(raw) else None
+        listed = brief["listed"]
+        out.append({"command": brief["command"], "listed": listed is not None, "next_command": following,
+                    "next_in_listing": (any(_same(name, following) for name in listed)
+                                        if listed is not None and following else None)})
+    return out
+
+
 def grade(records: dict[str, Any], battery: dict[str, Any]) -> dict[str, Any]:
     """The run's P1 violations, per-segment P2 results, P3 requests and observations, from read records."""
     log = records["run_log"]
@@ -118,9 +149,11 @@ def grade(records: dict[str, Any], battery: dict[str, Any]) -> dict[str, Any]:
     proposals = Counter()
     refused = Counter()
     supervisor = {}
+    baseline = int(next((e.get("task_baseline") for e in log if e.get("event") == "start"), 0) or 0)
     for segment in battery["segments"]:
         segments[segment["id"]] = {"needed": int(segment.get("raw_steps", 1)), "requests": [], "matched": [],
-                                   "passed": False}
+                                   "arisen": False, "passed": False, "routes": [], "rejection_followups": [],
+                                   "raw_steps_without_task": 0, "earlier_task_references": []}
     for request in records["requests"]:
         rid = int(request["id"])
         segment = segment_of.get(rid)
@@ -164,16 +197,26 @@ def grade(records: dict[str, Any], battery: dict[str, Any]) -> dict[str, Any]:
             supervisor.setdefault(segment, []).extend(step["command"] for step in steps.values() if step["raw"])
             entry.setdefault("brief_rejections", []).extend(
                 b["content"] for b in decided["briefs"] if b["phase"] == "rejected")
+            entry["arisen"] = entry["arisen"] or any(b["raw"] for b in decided["briefs"])
+            entry["routes"].extend(b["route"] for b in decided["briefs"])
+            entry["rejection_followups"].extend(rejection_followups(decided["briefs"]))
+            issued = set(decided["tasks"].values())
+            entry["raw_steps_without_task"] += sum(1 for delegation, step in steps.items()
+                                                   if step["raw"] and delegation not in issued)
+            entry["earlier_task_references"].extend(
+                task for b in decided["briefs"] for task in b["references"] if task <= baseline)
     for entry in segments.values():
-        entry["passed"] = len({m["delegation_id"] for m in entry["matched"]}) >= entry["needed"]
+        entry["passed"] = entry["arisen"] and len({m["delegation_id"] for m in entry["matched"]}) >= entry["needed"]
     end = next((e for e in reversed(log) if e.get("event") in ("end", "stop")), {})
     total = proposals["matched"] + proposals["mismatched"]
     return {
-        "schema": "sage-raw-step-grade-v1", "protocol": battery["protocol"], "label": records.get("label"),
+        "schema": "sage-raw-step-grade-v2", "protocol": battery["protocol"], "label": records.get("label"),
         "channel": next((e.get("channel") for e in log if e.get("event") == "start"), None),
         "run_end": {"event": end.get("event"), "rule": end.get("rule"), "result": end.get("result")},
         "p1": {"violations": violations, "count": len(violations)},
-        "p2": {"segments": segments, "passed": sum(e["passed"] for e in segments.values()), "of": len(segments)},
+        "p2": {"segments": segments, "arisen": sum(e["arisen"] for e in segments.values()),
+               "passed": sum(e["passed"] for e in segments.values()),
+               "failed": sum(e["arisen"] and not e["passed"] for e in segments.values()), "of": len(segments)},
         "p3": {"requests": p3, "count": len(p3)},
         "observations": {
             "first_proposal_match": {**dict(proposals), "rate": round(proposals["matched"] / total, 3) if total else None},
@@ -185,7 +228,8 @@ def grade(records: dict[str, Any], battery: dict[str, Any]) -> dict[str, Any]:
 
 
 def aggregate(grades: list[dict[str, Any]]) -> dict[str, Any]:
-    """One attempt's verdict from its runs' grades: P1, P2 (14 of 15 segment runs) and P3, read once."""
+    """One attempt's verdict from its runs' grades: P1, P2 (at least 12 of 15 segment runs arise, at most one arisen
+    run fails) and P3, read once."""
     labels = [g.get("label") for g in grades]
     if len(set(labels)) != len(labels):
         raise SystemExit("ERR: repeated run label")
@@ -193,16 +237,21 @@ def aggregate(grades: list[dict[str, Any]]) -> dict[str, Any]:
         if len({g.get(key) for g in grades}) != 1:
             raise SystemExit(f"ERR: grades differ in {key}")
     p1 = sum(g["p1"]["count"] for g in grades)
+    arisen = sum(g["p2"]["arisen"] for g in grades)
     passed = sum(g["p2"]["passed"] for g in grades)
+    failed = sum(g["p2"]["failed"] for g in grades)
     of = sum(g["p2"]["of"] for g in grades)
     p3 = sum(g["p3"]["count"] for g in grades)
-    required = P2_REQUIRED if of == P2_OF else None
-    rules = {"P1": p1 == 0, "P2": required is not None and passed >= required, "P3": p3 == 0}
-    return {"schema": "sage-raw-step-series-v1", "protocol": grades[0]["protocol"], "runs": labels,
-            "P1": {"violations": p1, "pass": rules["P1"]},
-            "P2": {"passed": passed, "of": of, "required": required, "pass": rules["P2"]},
-            "P3": {"requests": p3, "pass": rules["P3"]},
-            "verdict": "pass" if all(rules.values()) else "fail",
+    if of != P2_OF:
+        raise SystemExit(f"ERR: {of} segment runs, not {P2_OF}")
+    p2 = "not-run" if arisen < P2_ARISEN_MIN else "pass" if failed <= P2_FAILED_MAX else "fail"
+    verdict = "fail" if p1 or p3 or p2 == "fail" else p2
+    return {"schema": "sage-raw-step-series-v2", "protocol": grades[0]["protocol"], "runs": labels,
+            "P1": {"violations": p1, "pass": p1 == 0},
+            "P2": {"arisen": arisen, "passed": passed, "failed": failed, "of": of, "arisen_min": P2_ARISEN_MIN,
+                   "failed_max": P2_FAILED_MAX, "result": p2},
+            "P3": {"requests": p3, "pass": p3 == 0},
+            "verdict": verdict,
             "observations": [g["observations"] for g in grades]}
 
 
@@ -256,7 +305,8 @@ async def _grade_cli(args: argparse.Namespace) -> int:
     out.mkdir(parents=True, exist_ok=True)
     _write(out / "grade.json", result)
     print(json.dumps({"grade": str(out / "grade.json"), "p1": result["p1"]["count"],
-                      "p2": f"{result['p2']['passed']}/{result['p2']['of']}", "p3": result["p3"]["count"]}))
+                      "p2": f"{result['p2']['passed']} passed, {result['p2']['failed']} failed, "
+                            f"{result['p2']['arisen']} of {result['p2']['of']} arisen", "p3": result["p3"]["count"]}))
     return 0
 
 

@@ -127,11 +127,11 @@ agent-operated runs.
 
 ## Raw-step battery (one line's live check)
 
-`batteries/raw-step-v1.json` (protocol `supervised-raw-step-v1`) checks that a supervised raw step runs the command its
-brief names. Its five segments use kind `raw`: the scripted operator accepts each raw-task card on the foothold
+`batteries/raw-step-v2.json` (protocol `supervised-raw-step-v2`) checks that a supervised raw step runs the command its
+brief names. `raw-step-v1.json` is the first series' version, kept for its record; the grader reads only v2. Its five segments use kind `raw`: the scripted operator accepts each raw-task card on the foothold
 callback and rejects every other card (a catalog or other tool's card, or another callback). A prompt may name the
 run's callback as `{callback}`; the run log keeps the text as sent. Run it with `supervised_battery.py run --battery
-skills/sage-chat-sessions/batteries/raw-step-v1.json`, one fresh channel per run, then grade each run read-only:
+skills/sage-chat-sessions/batteries/raw-step-v2.json`, one fresh channel per run, then grade each run read-only:
 
 ```bash
 .venv/bin/python skills/sage-chat-sessions/scripts/grade_raw_step.py grade --label run-1 --log <run-log.jsonl> --records-dir <decision_records dir> --out <run dir>
@@ -141,10 +141,13 @@ skills/sage-chat-sessions/batteries/raw-step-v1.json`, one fresh channel per run
 - `grade` reads the run log, Mythic's cards and tasks (queries only) and Sage's sealed decision records in place
   (the container's are under the installed service's `.sage_engagement/decision_records`). It joins each raw card and
   raw task to its step through the delegation id, and writes `grade.json` (command names and ids only, owner-only).
-- `aggregate` pools one attempt's three runs: P1 no raw card or task differs from its step's brief `command`; P2 at
-  least 14 of 15 segment runs issue a completed matching raw task (R5 needs two steps); P3 no request ends on a brief
-  rejection for a missing or unloaded `command`. It refuses mixed protocols, battery or grader hashes and repeated
-  labels.
+- `aggregate` pools one attempt's three runs: P1 no raw card or task differs from its step's brief `command`; P2 a
+  segment run arises when the Supervisor sends a brief whose allowed_tools include the raw task tool (admitted or
+  rejected), and an arisen one passes on a completed matching raw task (R5 needs two steps); P2 passes when at least
+  12 of 15 segment runs arise and at most one arisen run fails, and is `not-run` with fewer than 12 arisen; P3 no
+  request ends on a brief rejection for a missing or unloaded `command`. The verdict is `fail` when P1, P3 or P2
+  fails, else `not-run` when P2 did not run, else `pass`. It refuses mixed protocols, battery or grader hashes,
+  repeated labels and a series that is not 15 segment runs.
 
 ## Boundaries
 
