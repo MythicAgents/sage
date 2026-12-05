@@ -287,7 +287,7 @@ def test_mythic_success_terminal_state_completes_collection_with_real_aliases(co
         task_id = variables["id"]
         command = case.tasks[task_id - 1]["command_name"]
         row = dict(actual_task_state, display_id=task_id,
-                   command_name=command, callback={"display_id": 7})
+                   command_name=command, command={"cmd": command}, callback={"display_id": 7})
         row["status"] = "success" if success_at in {command, "all"} else "completed"
         return {"task": [row]}
 
@@ -325,7 +325,7 @@ def test_collection_preparation_requires_proven_task_before_next_probe(
     async def task_query(_client, _query, *, variables):
         task_id = variables["id"]
         command = case.tasks[task_id - 1]["command_name"]
-        row = {"display_id": task_id, "command_name": command,
+        row = {"display_id": task_id, "command_name": command, "command": {"cmd": command},
                "callback": {"display_id": 7}, "completed": True, "status": "success"}
         if command == probe_command:
             if fault == "missing":
@@ -337,6 +337,8 @@ def test_collection_preparation_requires_proven_task_before_next_probe(
             elif fault == "wrong_callback":
                 row["callback"] = {"display_id": 8}
             elif fault == "wrong_command":
+                # A row requested for another command (identity is the requested command).
+                row["command"] = {"cmd": "other"}
                 row["command_name"] = "other"
             elif fault == "unknown_status":
                 row["status"] = "processed"
@@ -381,7 +383,7 @@ def test_success_metadata_does_not_hide_collection_stage_failures(
     async def task_query(_client, _query, *, variables):
         task_id = variables["id"]
         command = case.tasks[task_id - 1]["command_name"]
-        row = {"display_id": task_id, "command_name": command,
+        row = {"display_id": task_id, "command_name": command, "command": {"cmd": command},
                "callback": {"display_id": 7}, "completed": True, "status": "success"}
         if command == stage:
             if fault in {"pending", "partial"}:
@@ -426,7 +428,7 @@ def test_collection_identity_restore_requires_its_own_terminal_receipt(
     async def task_query(_client, _query, *, variables):
         task_id = variables["id"]
         command = case.tasks[task_id - 1]["command_name"]
-        return {"task": [{"display_id": task_id, "command_name": command,
+        return {"task": [{"display_id": task_id, "command_name": command, "command": {"cmd": command},
                           "callback": {"display_id": 7}, "completed": True,
                           "status": restore_status if command == "rev2self" else "success"}]}
 

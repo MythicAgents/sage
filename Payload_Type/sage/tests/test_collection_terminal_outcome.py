@@ -84,8 +84,8 @@ def _mythic(case, monkeypatch, *, runner=DIAGNOSTIC, rows=None, outputs=None, al
 
     async def task_query(_client, _query, *, variables):
         command = case.tasks[variables["id"] - 1]["command_name"]
-        row = {"display_id": variables["id"], "command_name": command, "callback": {"display_id": 7},
-               "completed": True, "status": "completed"}
+        row = {"display_id": variables["id"], "command_name": command, "command": {"cmd": command},
+               "callback": {"display_id": 7}, "completed": True, "status": "completed"}
         return {"task": [{**row, **(rows or {}).get(command, {})}]}
 
     async def output(*, task_display_id, **kwargs):

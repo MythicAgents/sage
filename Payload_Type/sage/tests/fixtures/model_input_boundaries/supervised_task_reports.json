@@ -1,0 +1,59 @@
+{
+  "provenance": {
+    "kind": "recorded Mythic task rows and Sage's saved tool events (no model output)",
+    "description": "Supervised goal channel 5, request 7, run 3 of the December 5 2026 ESSOS diagnostic. Each row carries the six task fields of the run's slim Mythic task export (display ID, recorded command name, requested command, status, completed, timestamp), the callback from the saved tool event's tool_call_id (mythic-task:<callback>:<task>), and the phase Sage saved for that task's terminal tool event. The saved event file was checked against the SHA-256 in its seal before these values were copied.",
+    "recorded": "Task 1 is the unchanged-name control: requested and recorded as whoami, completed, success; Sage saved its terminal event as completed (sequence 112). Task 17 is the incident: requested as dcsync, recorded as execute_pe by Apollo's create_tasking, completed, success; Sage saved its terminal event as error (sequence 448) and its native card (message 375) ended with the failed-tool sentence.",
+    "substitutions": "Task parameters and task output are synthetic: the export carries neither, and the real dcsync output holds secret material. The approval claim, request contract digest and operator are synthetic. The callback's other fields are absent from the export and are not used.",
+    "gap": "The export carries no separate contract record for task 17 (an ordinary task has none) and does not independently establish task 1's native card status."
+  },
+  "rows": [
+    {
+      "id": "run3_task1_unchanged_name",
+      "role": "positive control",
+      "recorded": {
+        "display_id": 1,
+        "callback_display_id": 2,
+        "requested": "whoami",
+        "command_name": "whoami",
+        "completed": true,
+        "status": "success",
+        "timestamp": "2026-12-05T06:07:04.675192",
+        "saved_event_seq": 112,
+        "saved_event_phase": "completed"
+      },
+      "issued": {"command": "whoami", "parameters": ""},
+      "expected": {
+        "task_state": {"task_completed": true, "task_status": "success"},
+        "card_status": "completed",
+        "saved_event_phase": "completed"
+      }
+    },
+    {
+      "id": "run3_task17_dcsync_recorded_as_execute_pe",
+      "role": "incident",
+      "recorded": {
+        "display_id": 17,
+        "callback_display_id": 2,
+        "requested": "dcsync",
+        "command_name": "execute_pe",
+        "completed": true,
+        "status": "success",
+        "timestamp": "2026-12-05T06:16:06.769571",
+        "saved_event_seq": 448,
+        "saved_event_phase": "error",
+        "card_message_id": 375,
+        "card_text_tail": "Tool `dcsync` failed."
+      },
+      "issued": {
+        "command": "dcsync",
+        "parameters": {"Domain": "north.example.local", "User": "NORTH\\krbtgt", "DC": "DC01.NORTH.EXAMPLE.LOCAL"}
+      },
+      "expected": {
+        "task_state": {"task_completed": true, "task_status": "success", "task_command_name": "execute_pe"},
+        "card_status": "completed",
+        "saved_event_phase": "completed",
+        "reason": "The card and the saved tool event must match the task's own completed success; the recorded error came from joining on the payload-rewritten command name."
+      }
+    }
+  ]
+}

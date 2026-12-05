@@ -30,7 +30,8 @@ def _split_issue(output):
 
 
 def _row(**updates):
-    return {"display_id": 4242, "callback": {"display_id": 11},
+    """Mythic's task row: `command { cmd }` is the command the task was requested for, set once at creation."""
+    return {"display_id": 4242, "callback": {"display_id": 11}, "command": {"cmd": "whoami"},
             "command_name": "whoami", "completed": True, "status": "completed", **updates}
 
 
@@ -42,10 +43,22 @@ def test_exact_metadata_preserves_terminal_and_status_separately(completed, stat
         result = asyncio.run(mt._supervised_task_state(4242, 11, "whoami"))
     assert result == {"task_completed": completed, "task_status": status}
     assert query.call_args.kwargs["variables"] == {"id": 4242}
+    assert "command { cmd }" in query.call_args.args[1]
 
 
+def _without_command(row):
+    row = dict(row)
+    row.pop("command")
+    return row
+
+
+# Identity is the requested command. Changed expectation (supervised task identity): a row whose mutable `command_name` differs
+# used to be the mismatch case; the mismatch is now a different requested command, even under a matching name.
 @pytest.mark.parametrize("rows", [[], [_row(), _row()], [_row(display_id=4243)],
-    [_row(callback={"display_id": 12})], [_row(command_name="shell")],
+    [_row(callback={"display_id": 12})], [_row(command={"cmd": "shell"})],
+    [_row(command={"cmd": "shell"}, command_name="whoami")],
+    [_row(command=None)], [_row(command={})], [_row(command={"cmd": None})], [_row(command={"cmd": 7})],
+    [_row(command="whoami")], [_without_command(_row())], [_row(command={"cmd": "WHOAMI"})],
     [_row(completed="true")], [_row(completed=1)], [None]])
 def test_missing_or_mismatched_metadata_is_unknown(rows):
     mt = _make_tools()
@@ -63,72 +76,93 @@ def test_query_failure_is_unknown():
 SHELL_TEXT = 'tasklist /v /fo csv | findstr /i "sql mssql spoolsv services.exe winlogon lsass"'
 
 
-@pytest.mark.parametrize("changes,expected", [
-    ({}, True),
-    ({"display_id": 4243}, False),
-    ({"callback": {"display_id": 12}}, False),
-    ({"command_name": "powershell"}, False),
-    ({"original_params": "whoami"}, False),
-    ({"display_params": "whoami"}, False),
-    ({"original_params": SHELL_TEXT + " "}, False),
-    ({"display_params": SHELL_TEXT.upper()}, False),
-    ({"original_params": None}, False),
-    ({"display_params": None}, False),
-])
-def test_shell_run_observation_requires_exact_native_task_binding(changes, expected):
+# Every Apollo 2.5.7 command that renames its own task at creation (`create_go_tasking` sets CommandName). The dcsync
+# row is the recorded task 17 (run 3: requested dcsync, recorded execute_pe, completed, success); the others are
+# synthetic rows built from Apollo's source, one per rename.
+APOLLO_RENAMES = [
+    ("dcsync", "execute_pe"),
+    ("mimikatz", "execute_pe"),
+    ("printspoofer", "execute_pe"),
+    ("pth", "execute_pe"),
+    ("shell", "run"),
+    ("register_assembly", "register_file"),
+    ("register_coff", "register_file"),
+    ("powershell_import", "register_file"),
+]
+
+
+@pytest.mark.parametrize("requested,recorded", APOLLO_RENAMES)
+def test_payload_rename_reads_the_requested_tasks_own_outcome(requested, recorded):
     mt = _make_tools()
-    row = _row(**{"command_name": "run", "original_params": SHELL_TEXT,
-                  "display_params": SHELL_TEXT, "status": "success", **changes})
-    with patch.object(mythic_tools.mythic, "execute_custom_query",
-                      AsyncMock(return_value={"task": [row]})):
-        state = asyncio.run(mt._supervised_task_state(4242, 11, "shell", SHELL_TEXT))
-    assert state == ({"task_completed": True, "task_status": "success"} if expected else
-                     {"task_completed": None, "task_status": ""})
+    row = _row(display_id=17, callback={"display_id": 2}, command={"cmd": requested},
+               command_name=recorded, completed=True, status="success")
+    with patch.object(mythic_tools.mythic, "execute_custom_query", AsyncMock(return_value={"task": [row]})):
+        state = asyncio.run(mt._supervised_task_state(17, 2, requested))
+    assert state == {"task_completed": True, "task_status": "success", "task_command_name": recorded}
 
 
-@pytest.mark.parametrize("command,parameters", [
-    ("run", SHELL_TEXT), ("shell", "whoami"), ("whoami", SHELL_TEXT),
-    ("shell", None), ("shell", ""), ("shell", {"command": SHELL_TEXT}),
-])
-def test_shell_run_observation_limits_renamed_actions(command, parameters):
+@pytest.mark.parametrize("requested,recorded", APOLLO_RENAMES)
+def test_request_for_the_recorded_name_does_not_match_a_renamed_task(requested, recorded):
     mt = _make_tools()
-    row = _row(command_name="run", original_params=SHELL_TEXT, display_params=SHELL_TEXT)
-    with patch.object(mythic_tools.mythic, "execute_custom_query",
-                      AsyncMock(return_value={"task": [row]})):
-        state = asyncio.run(mt._supervised_task_state(4242, 11, command, parameters))
-    expected = ({"task_completed": True, "task_status": "completed"} if command == "run"
-                else {"task_completed": None, "task_status": ""})
-    assert state == expected
-
-
-def test_run_request_does_not_accept_a_shell_named_task():
-    mt = _make_tools()
-    with patch.object(mythic_tools.mythic, "execute_custom_query",
-                      AsyncMock(return_value={"task": [_row(
-                          command_name="shell", original_params=SHELL_TEXT,
-                          display_params=SHELL_TEXT)]})):
-        state = asyncio.run(mt._supervised_task_state(4242, 11, "run", SHELL_TEXT))
-    assert state == {"task_completed": None, "task_status": ""}
+    row = _row(command={"cmd": requested}, command_name=recorded)
+    with patch.object(mythic_tools.mythic, "execute_custom_query", AsyncMock(return_value={"task": [row]})):
+        assert asyncio.run(mt._supervised_task_state(4242, 11, recorded)) == {
+            "task_completed": None, "task_status": ""}
 
 
 @pytest.mark.parametrize("completed,status", [
     (False, "processing"), (True, "error"), (True, "success"),
 ])
-def test_shell_run_observation_preserves_native_terminal_state(completed, status):
+def test_renamed_task_preserves_native_terminal_state(completed, status):
     mt = _make_tools()
     with patch.object(mythic_tools.mythic, "execute_custom_query",
                       AsyncMock(return_value={"task": [_row(
-                          command_name="run", original_params=SHELL_TEXT,
-                          display_params=SHELL_TEXT, completed=completed, status=status)]})):
-        state = asyncio.run(mt._supervised_task_state(4242, 11, "shell", SHELL_TEXT))
-    assert state == {"task_completed": completed, "task_status": status}
+                          command={"cmd": "dcsync"}, command_name="execute_pe",
+                          completed=completed, status=status)]})):
+        state = asyncio.run(mt._supervised_task_state(4242, 11, "dcsync"))
+    assert state == {"task_completed": completed, "task_status": status, "task_command_name": "execute_pe"}
 
 
-def test_exact_command_name_keeps_existing_observation_without_parameter_fields():
+def test_renamed_task_is_logged_as_an_observation(caplog):
+    import logging
+
+    mt = _make_tools()
+    with caplog.at_level(logging.INFO, logger="mythic"), \
+         patch.object(mythic_tools.mythic, "execute_custom_query",
+                      AsyncMock(return_value={"task": [_row(
+                          command={"cmd": "dcsync"}, command_name="execute_pe", status="success")]})):
+        asyncio.run(mt._supervised_task_state(4242, 11, "dcsync"))
+    lines = [record.getMessage() for record in caplog.records if "execute_pe" in record.getMessage()]
+    assert len(lines) == 1 and "4242" in lines[0] and "dcsync" in lines[0], lines
+    assert "mismatch" not in lines[0].casefold()
+
+
+def test_task_row_parameters_are_not_an_identity_input():
+    """Changed expectation (supervised task identity): the removed `shell`/`run` and `register_assembly`/`register_file` aliases
+    bound the renamed row's parameters because `command_name` alone could not identify it. The requested command
+    does, so row parameters that differ from the issue no longer make the task unknown. The approved parameters
+    stay bound before issue (approval binding, issue-time authority recheck)."""
+    mt = _make_tools()
+    row = _row(command={"cmd": "shell"}, command_name="run", status="success",
+               original_params="whoami", display_params=SHELL_TEXT.upper(), params="{")
+    with patch.object(mythic_tools.mythic, "execute_custom_query", AsyncMock(return_value={"task": [row]})):
+        state = asyncio.run(mt._supervised_task_state(4242, 11, "shell"))
+    assert state == {"task_completed": True, "task_status": "success", "task_command_name": "run"}
+
+
+def test_run_request_does_not_accept_a_shell_task():
     mt = _make_tools()
     with patch.object(mythic_tools.mythic, "execute_custom_query",
-                      AsyncMock(return_value={"task": [_row(command_name="shell")]})):
-        state = asyncio.run(mt._supervised_task_state(4242, 11, "shell", SHELL_TEXT))
+                      AsyncMock(return_value={"task": [_row(command={"cmd": "shell"}, command_name="shell")]})):
+        state = asyncio.run(mt._supervised_task_state(4242, 11, "run"))
+    assert state == {"task_completed": None, "task_status": ""}
+
+
+def test_exact_requested_command_keeps_existing_observation():
+    mt = _make_tools()
+    with patch.object(mythic_tools.mythic, "execute_custom_query",
+                      AsyncMock(return_value={"task": [_row(command={"cmd": "shell"}, command_name="shell")]})):
+        state = asyncio.run(mt._supervised_task_state(4242, 11, "shell"))
     assert state == {"task_completed": True, "task_status": "completed"}
 
 
@@ -141,7 +175,7 @@ def test_issued_shell_observes_native_run_with_exact_parameters():
     mt.set_execution_observer(lambda event: events.append(event.copy()))
     issue = AsyncMock(return_value={"display_id": 4242})
     query = AsyncMock(return_value={"task": [_row(
-        command_name="run", original_params=SHELL_TEXT, display_params=SHELL_TEXT,
+        command={"cmd": "shell"}, command_name="run", original_params=SHELL_TEXT, display_params=SHELL_TEXT,
         status="success") ]})
     with patch.object(mythic_tools.mythic, "issue_task", issue), \
          patch.object(mythic_tools.mythic, "waitfor_for_task_output",
@@ -166,35 +200,17 @@ def test_issued_shell_observes_native_run_with_exact_parameters():
 
 REGISTER_FILE_UUID = "11111111-2222-3333-4444-555555555555"
 REGISTER_FILENAME = "example.dll"
-_UNSET = object()
 
 
-def _registration_row(*, original_params=_UNSET, params=_UNSET, **updates):
-    requested = {"File": REGISTER_FILE_UUID}
-    native = {
-        "file": REGISTER_FILE_UUID,
-        "file_name": REGISTER_FILENAME,
-        "file_id": REGISTER_FILE_UUID,
-    }
+def _registration_row(**updates):
+    """Apollo's renamed registration task (synthetic): requested register_assembly, recorded register_file."""
     return _row(**{
+        "command": {"cmd": "register_assembly"},
         "command_name": "register_file",
-        "original_params": (
-            json.dumps(requested) if original_params is _UNSET
-            else original_params if isinstance(original_params, str)
-            else json.dumps(original_params) if isinstance(original_params, dict)
-            else original_params
-        ),
-        "params": (
-            json.dumps(native) if params is _UNSET
-            else params if isinstance(params, str)
-            else json.dumps(params) if isinstance(params, dict)
-            else params
-        ),
+        "original_params": json.dumps({"File": REGISTER_FILE_UUID}),
+        "params": json.dumps({"file": REGISTER_FILE_UUID, "file_name": REGISTER_FILENAME,
+                              "file_id": REGISTER_FILE_UUID}),
         "display_params": REGISTER_FILENAME,
-        "callback": {
-            "display_id": 11,
-            "payload": {"payloadtype": {"name": "apollo"}},
-        },
         "status": "success",
         **updates,
     })
@@ -233,115 +249,45 @@ def test_registered_register_assembly_observes_exact_apollo_rewrite():
     assert mt._deferred_task_receipt is None
     assert [event["status"] for event in events] == ["started", "completed"]
     assert events[-1]["tool_name"] == "register_assembly"
+    assert events[-1]["task_command_name"] == "register_file"
     query_text = query.call_args.args[1]
-    assert "command_name params original_params display_params" in query_text
-    assert "payload { payloadtype { name } }" in query_text
+    assert "command { cmd }" in query_text
+    assert "original_params" not in query_text and "payloadtype" not in query_text
 
 
-def test_apollo_register_alias_accepts_equivalent_json_and_existing_file_group():
-    mt = _make_tools()
-    original = '{ "File" : "' + REGISTER_FILE_UUID + '" }'
-    with patch.object(mythic_tools.mythic, "execute_custom_query", AsyncMock(
-        return_value={"task": [_registration_row(original_params={"File": REGISTER_FILE_UUID})]},
-    )):
-        assert asyncio.run(mt._supervised_task_state(
-            4242, 11, "register_assembly", original,
-        )) == {"task_completed": True, "task_status": "success"}
-
-    existing = {
-        "file_name": REGISTER_FILENAME,
-        "file_id": REGISTER_FILE_UUID,
-    }
-    with patch.object(mythic_tools.mythic, "execute_custom_query", AsyncMock(
-        return_value={"task": [_registration_row(
-            original_params={"existingFile": REGISTER_FILENAME}, params=existing,
-        )]},
-    )):
-        assert asyncio.run(mt._supervised_task_state(
-            4242, 11, "register_assembly", {"existingFile": REGISTER_FILENAME},
-        )) == {"task_completed": True, "task_status": "success"}
-
-
-@pytest.mark.parametrize("issued_parameters,changes", [
-    ({"File": REGISTER_FILE_UUID}, {"display_id": 4243}),
-    ({"File": REGISTER_FILE_UUID}, {"callback": {
-        "display_id": 12, "payload": {"payloadtype": {"name": "apollo"}},
-    }}),
-    ({"File": REGISTER_FILE_UUID}, {"callback": {
-        "display_id": 11, "payload": {"payloadtype": {"name": "merlin"}},
-    }}),
-    ({"File": REGISTER_FILE_UUID}, {"command_name": "whoami"}),
-    ({"File": REGISTER_FILE_UUID}, {"command_name": "execute_assembly"}),
-    ({"File": REGISTER_FILE_UUID}, {"display_params": "other.dll"}),
-    ({"File": REGISTER_FILE_UUID}, {"params": json.dumps({
-        "file": REGISTER_FILE_UUID, "file_name": REGISTER_FILENAME,
-        "file_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-    })}),
-    ({"File": REGISTER_FILE_UUID, "extra": "value"}, {
-        "original_params": {"File": REGISTER_FILE_UUID, "extra": "value"},
-    }),
-    ({"File": REGISTER_FILE_UUID, "existingFile": REGISTER_FILENAME}, {
-        "original_params": {"File": REGISTER_FILE_UUID,
-                            "existingFile": REGISTER_FILENAME},
-    }),
-    ({"File": REGISTER_FILE_UUID}, {"original_params": None}),
-    ({"File": REGISTER_FILE_UUID}, {
-        "original_params": '{"File":"' + REGISTER_FILE_UUID + '","File":"other"}',
-    }),
-    ({"File": REGISTER_FILE_UUID}, {
-        "original_params": {"File": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
-    }),
-    ({"File": REGISTER_FILE_UUID}, {"original_params": "{"}),
-    ({"File": REGISTER_FILE_UUID}, {"params": "{"}),
-    ('{"File":"' + REGISTER_FILE_UUID + '","File":"' + REGISTER_FILE_UUID + '"}', {
-        "original_params": '{"File":"' + REGISTER_FILE_UUID + '","File":"'
-                           + REGISTER_FILE_UUID + '"}',
-    }),
-    ({"File": REGISTER_FILE_UUID}, {
-        "params": '{"file_id":"' + REGISTER_FILE_UUID
-                  + '","file_id":"' + REGISTER_FILE_UUID
-                  + '","file_name":"' + REGISTER_FILENAME + '"}',
-    }),
-    ({"existingFile": REGISTER_FILENAME}, {
-        "original_params": {"existingFile": REGISTER_FILENAME},
-        "params": {"file_id": REGISTER_FILE_UUID, "file_name": "EXAMPLE.dll"},
-        "display_params": "EXAMPLE.dll",
-    }),
+@pytest.mark.parametrize("changes", [
+    {"display_id": 4243},
+    {"callback": {"display_id": 12}},
+    {"command": {"cmd": "whoami"}},
+    {"command": {"cmd": "execute_assembly"}},
+    {"command": {"cmd": "register_file"}},
+    {"command": None},
 ])
-def test_apollo_register_alias_rejects_mismatched_or_ambiguous_metadata(
-    issued_parameters, changes,
-):
+def test_renamed_registration_rejects_another_task_callback_or_requested_command(changes):
     mt = _make_tools()
     with patch.object(mythic_tools.mythic, "execute_custom_query", AsyncMock(
         return_value={"task": [_registration_row(**changes)]},
     )):
-        state = asyncio.run(mt._supervised_task_state(
-            4242, 11, "register_assembly", issued_parameters,
-        ))
+        state = asyncio.run(mt._supervised_task_state(4242, 11, "register_assembly"))
     assert state == {"task_completed": None, "task_status": ""}
 
 
 @pytest.mark.parametrize("completed,status", [(False, "processing"), (True, "error")])
-def test_apollo_register_alias_preserves_native_pending_and_error(completed, status):
+def test_renamed_registration_preserves_native_pending_and_error(completed, status):
     mt = _make_tools()
     with patch.object(mythic_tools.mythic, "execute_custom_query", AsyncMock(
         return_value={"task": [_registration_row(completed=completed, status=status)]},
     )):
-        state = asyncio.run(mt._supervised_task_state(
-            4242, 11, "register_assembly", {"File": REGISTER_FILE_UUID},
-        ))
-    assert state == {"task_completed": completed, "task_status": status}
+        state = asyncio.run(mt._supervised_task_state(4242, 11, "register_assembly"))
+    assert state == {"task_completed": completed, "task_status": status, "task_command_name": "register_file"}
 
 
-def test_register_file_request_does_not_accept_reverse_alias():
+def test_register_file_request_does_not_accept_a_register_assembly_task():
     mt = _make_tools()
-    row = _registration_row(command_name="register_assembly")
     with patch.object(mythic_tools.mythic, "execute_custom_query", AsyncMock(
-        return_value={"task": [row]},
+        return_value={"task": [_registration_row()]},
     )):
-        state = asyncio.run(mt._supervised_task_state(
-            4242, 11, "register_file", {"File": REGISTER_FILE_UUID},
-        ))
+        state = asyncio.run(mt._supervised_task_state(4242, 11, "register_file"))
     assert state == {"task_completed": None, "task_status": ""}
 
 

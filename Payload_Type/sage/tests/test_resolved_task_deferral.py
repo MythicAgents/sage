@@ -5,6 +5,12 @@ as `execute_pe`, so the issue path's task-state reader could not match the row t
 task as unknown, and left a deferral receipt. The task had finished (`completed: true`, `status: success`) and its
 output was verified, yet the next approved action's task was refused: "this turn already deferred task 17".
 
+The reader now matches the task by the command Mythic recorded it as requested for, so a finished renamed task no
+longer defers (tests/test_supervised_task_reports.py). A deferral still arises when the issue-time read finds the
+task unfinished. These tests therefore serve the first task-state read of each task as `processing`, as Mythic does
+when the output wait returns before the task completes; later reads serve the task's own record. That first read is
+synthetic; the release behaviour under test is unchanged.
+
 The retained evidence is task 17's own row (display ID, completed, status, recorded and requested command). These
 tests rebuild that row in a stubbed Mythic GraphQL transport, the only stub on the path; every Sage check runs for
 real, from the task-state reader that writes the receipt to the issue path and the pre-card check that consume it.
@@ -47,14 +53,17 @@ class _MythicStore:
         self.next_id = 17
         self.issued: list[tuple[int, str]] = []
         self.reads_fail = False
+        # Tasks whose issue-time state read has not happened yet; that read sees the task still running.
+        self.unread_state: set[int] = set()
 
     async def issue_task(self, mythic, command_name, parameters, callback_display_id, **kwargs):
         task_id = self.next_id
         self.next_id += 1
         # Apollo re-tasks dcsync as execute_pe; Mythic's command_name then names the re-tasked command (task 17).
         recorded = "execute_pe" if command_name == "dcsync" else command_name
-        self.tasks[task_id] = {"command_name": recorded, "completed": True, "status": "success",
-                               "output": SYNTHETIC_OUTPUT}
+        self.tasks[task_id] = {"command_name": recorded, "requested": command_name, "completed": True,
+                               "status": "success", "output": SYNTHETIC_OUTPUT}
+        self.unread_state.add(task_id)
         self.issued.append((task_id, command_name))
         return {"display_id": task_id}
 
@@ -69,9 +78,15 @@ class _MythicStore:
         task = self.tasks.get(task_id)
         if task is None:
             return {"task": []}
+        completed, status = task["completed"], task["status"]
+        if "supervisedTaskState" in str(args[1] if len(args) > 1 else kwargs.get("query", "")) \
+                and task_id in self.unread_state:
+            self.unread_state.discard(task_id)
+            completed, status = False, "processing"
         return {"task": [{
-            "display_id": task_id, "completed": task["completed"], "status": task["status"],
-            "command_name": task["command_name"], "params": "{}", "original_params": "{}", "display_params": "",
+            "display_id": task_id, "completed": completed, "status": status,
+            "command_name": task["command_name"], "command": {"cmd": task["requested"]},
+            "params": "{}", "original_params": "{}", "display_params": "",
             "callback": {"display_id": CALLBACK, "payload": {"payloadtype": {"name": "apollo"}}},
         }]}
 

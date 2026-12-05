@@ -301,7 +301,7 @@ def _install_supervised_claim(mt, action: dict, inputs: dict):
     }
     mt._last_effect_denial = None
 
-    async def completed(task_display_id, callback_display_id, command, parameters):
+    async def completed(task_display_id, callback_display_id, command):
         # The inert Mythic seam reports each task's own terminal state, as Mythic does for a finished task.
         return {"task_completed": True, "task_status": "completed"}
 
