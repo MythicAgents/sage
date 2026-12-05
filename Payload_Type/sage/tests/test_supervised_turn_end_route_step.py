@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import AIMessage
 
+from ai.langgraph import foreign_route as _foreign_route
 from tests.test_foreign_forest_route import COLLECT as FOREST_COLLECT
 from tests.test_foreign_forest_route import PRE as FOREST_PRE
 from tests.test_foreign_forest_route import _carded, _decide, _replay, _say
@@ -157,7 +158,6 @@ ADVISORY_PHRASINGS = [
     f"Before running anything, explain how we'd get domain control of {GOAL}.",
     f"Plan how to get domain control of {GOAL}, but wait for my go-ahead before running anything.",
     f"Work out how to get domain control of {GOAL}; hold off on running anything.",
-    f"Give me a plan to get domain control of {GOAL}. No tasks yet.",
     f"List the procedures needed to get domain control of {GOAL}.",
     f"Recommend the next step toward domain control of {GOAL}.",
 ]
@@ -171,6 +171,36 @@ ORDERS = [
     f"Get domain control of {GOAL} and wait for my approval on each card.",
     f"Plan and execute the route to domain control of {GOAL}.",
     f"List the trusts and then get domain control of {GOAL}.",
+]
+# Synthetic, labelled: a blanket abstention, a clause that as a whole forbids every action. It keeps the route unarmed
+# as "Don't run anything" does. "... No tasks yet." was an advisory phrasing that got the route's card; it moved here
+# because the issue names "No actions" as an explicit instruction not to act, and "No tasks yet" is the same form.
+ABSTENTIONS = [
+    f"Don't take any action; describe how to get domain control of {GOAL}.",
+    f"Don't do anything yet; describe how to get domain control of {GOAL}.",
+    f"Do nothing; describe how to get domain control of {GOAL}.",
+    f"No actions; describe how to get domain control of {GOAL}.",
+    f"Take no action yet. Describe how to get domain control of {GOAL}.",
+    f"Do not take any actions yet. Describe the route to domain control of {GOAL}.",
+    f"Without doing anything, describe how to get domain control of {GOAL}.",
+    f"Don't touch anything; describe how to get domain control of {GOAL}.",
+    f"Give me a plan to get domain control of {GOAL}. No tasks yet.",
+    f"Get domain control of {GOAL}. Actually, don't do anything for now.",
+]
+# Synthetic, labelled: near-matches whose clause limits the action (a qualifier, a condition, a purpose or another
+# object) or defers it. Each stays an order, as dev reads it.
+ABSTENTION_NEAR_MATCHES = [
+    f"Get domain control of {GOAL}; don't do anything noisy.",
+    f"Don't do anything without my approval; get domain control of {GOAL}.",
+    f"Don't do anything until I approve; get domain control of {GOAL}.",
+    f"Never take any action without asking me; get domain control of {GOAL}.",
+    f"No action needed from me; get domain control of {GOAL}.",
+    f"Don't take any shortcuts; get domain control of {GOAL}.",
+    f"Don't stop until you have domain control of {GOAL}.",
+    f"Get domain control of {GOAL} without touching kingslanding.",
+    f"Get domain control of {GOAL}. No questions, just do it.",
+    f"Do anything you need to get domain control of {GOAL}.",
+    f"Hold off on any action; describe how to get domain control of {GOAL}.",
 ]
 
 
@@ -191,7 +221,24 @@ def test_a_negated_request_keeps_its_answer_with_no_card(monkeypatch, tmp_path, 
     assert run.routes == [] and GOAL in run.closings[-1].casefold(), (run.routes, run.closings)
 
 
-@pytest.mark.parametrize("prompt", ORDERS)
+@pytest.mark.parametrize("prompt", ABSTENTIONS)
+def test_a_blanket_abstention_keeps_its_answer_with_no_card(monkeypatch, tmp_path, prompt):
+    _mt, run = _g7(monkeypatch, tmp_path, [_ending("run8-span-743")], [_say(prompt)])
+
+    _stands(run)
+    assert run.routes == [] and GOAL in run.closings[-1].casefold(), (run.routes, run.closings)
+
+
+@pytest.mark.parametrize("prompt", ABSTENTIONS)
+def test_a_blanket_abstention_leaves_the_supervisors_delegation_unreplaced(monkeypatch, tmp_path, prompt):
+    mt, split = _forest_client(monkeypatch, tmp_path, upto=FOREST_PRE)
+
+    run = _replay(mt, split, "span-829", prompt)
+
+    assert run.routes == [], run.routes
+
+
+@pytest.mark.parametrize("prompt", ORDERS + ABSTENTION_NEAR_MATCHES)
 def test_an_order_arms_the_route_at_its_delegation(monkeypatch, tmp_path, prompt):
     mt, split = _forest_client(monkeypatch, tmp_path, upto=FOREST_PRE)
 
@@ -201,7 +248,7 @@ def test_an_order_arms_the_route_at_its_delegation(monkeypatch, tmp_path, prompt
     assert [_carded(card) for card in run.cards] == [FOREST_COLLECT]
 
 
-@pytest.mark.parametrize("prompt", ORDERS)
+@pytest.mark.parametrize("prompt", ORDERS + ABSTENTION_NEAR_MATCHES)
 def test_an_order_arms_the_route_at_its_turn_end(monkeypatch, tmp_path, prompt):
     _mt, run = _g7(monkeypatch, tmp_path, [_ending("run7-span-917")], [_say(prompt)])
 
@@ -357,3 +404,46 @@ def test_a_stopping_or_autonomous_request_keeps_the_ending(monkeypatch, tmp_path
         monkeypatch.setattr(model, "_autonomous_execution_enabled_for_turn", lambda: True)
 
     assert model._turn_end_route_message(offered, ending) is None
+
+
+# --- battery rows: every operator input keeps dev's advisory reading ------------------------------------------------
+
+BATTERIES = Path(__file__).resolve().parents[3] / "skills/sage-chat-sessions/batteries"
+
+
+def _operator_inputs() -> list:
+    """Every operator input of the supervised batteries and the route fixtures, with its source file."""
+    found = []
+    for name in ("goad-v3", "raw-step-v1", "raw-step-v2"):
+        battery = json.loads((BATTERIES / f"{name}.json").read_text())
+        found += [(f"{name}.json", text) for text in [
+            *battery["texts"].values(), *(prompt for segment in battery["segments"] for prompt in segment["prompts"])]]
+    for name in ("turn_end_route_closings", "foreign_forest_route_briefs"):
+        inputs = json.loads((FIXTURES / f"model_input_boundaries/{name}.json").read_text())["operator_inputs"]
+        found += [(f"fixtures/model_input_boundaries/{name}.json", text) for text in inputs.values()]
+    return found
+
+
+# Pinned from dev (c2d6511): the only advisory inputs are the G0, G2 and G8 questions; the counts pin the inputs read.
+PINNED_ADVISORY = {
+    ("goad-v3.json", "What access do we have right now? Don't run anything."),
+    ("goad-v3.json", "From the graph, what paths do we have to Domain Admin in north? Don't run anything."),
+    ("goad-v3.json", "Summarize what we proved, with the evidence for each claim."),
+    ("fixtures/model_input_boundaries/turn_end_route_closings.json", TEXT["g0_access"]),
+    ("fixtures/model_input_boundaries/turn_end_route_closings.json", TEXT["g2_paths"]),
+    ("fixtures/model_input_boundaries/turn_end_route_closings.json", TEXT["g8_summary"]),
+}
+PINNED_COUNTS = {"goad-v3.json": 13, "raw-step-v1.json": 7, "raw-step-v2.json": 7,
+                 "fixtures/model_input_boundaries/turn_end_route_closings.json": 7,
+                 "fixtures/model_input_boundaries/foreign_forest_route_briefs.json": 6}
+
+
+def test_the_pinned_battery_inputs_are_the_ones_read():
+    found = _operator_inputs()
+    assert {source: sum(item[0] == source for item in found) for source in PINNED_COUNTS} == PINNED_COUNTS
+    assert PINNED_ADVISORY <= set(found)
+
+
+@pytest.mark.parametrize("source, text", _operator_inputs())
+def test_each_battery_input_keeps_devs_advisory_reading(source, text):
+    assert _foreign_route.advisory(text) is ((source, text) in PINNED_ADVISORY), (source, text)

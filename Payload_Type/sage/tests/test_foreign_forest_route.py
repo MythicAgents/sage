@@ -320,11 +320,24 @@ def test_a_bare_steer_keeps_the_goal(monkeypatch, tmp_path):
     assert [phase for phase, _metadata in run.routes] == ["replaced", "replaced"], run.routes
 
 
+def test_a_steer_abstaining_from_action_ends_sages_choice_of_steps(monkeypatch, tmp_path):
+    # Synthetic, labelled: the bare steer above with an explicit instruction not to act in place of "Proceed.".
+    mt, split = _client(monkeypatch, tmp_path)
+
+    run = asyncio.run(_converse(mt, split, [
+        _call("transfer_to_Mythic_Operator", BRIEFS["span-829"], 1), AIMessage(content="The operator steered the step."),
+        _call("transfer_to_Mythic_Operator", BRIEFS["span-1220"], 3),
+    ], [_say(G7), _decide("respond", "Don't do anything else yet.")]))
+
+    assert [phase for phase, _metadata in run.routes] == ["replaced"], run.routes
+
+
 # --- continuation, rejection and an empty route ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("first, second, armed", [
     ("g7_request_12", "Proceed.", True), ("request_13", "Proceed.", False),
-    ("g7_request_12", TEXT["request_13"], False)], ids=["armed", "unarmed", "ordered-after-armed"])
+    ("g7_request_12", TEXT["request_13"], False), ("g7_request_12", "Do nothing yet.", False)],
+    ids=["armed", "unarmed", "ordered-after-armed", "abstention-after-armed"])
 def test_a_bare_continuation_inherits_only_an_armed_goal(monkeypatch, tmp_path, first, second, armed):
     mt, split = _client(monkeypatch, tmp_path)
     # A closing that ends the first request: an armed request's checkpoint or undeclared closing would card the route's

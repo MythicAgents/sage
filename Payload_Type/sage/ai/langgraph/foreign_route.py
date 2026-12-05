@@ -41,6 +41,17 @@ _EXECUTION_VERBS = ("run", "running", "execute", "executing", "issue", "issuing"
 # A question opening with one of these asks whether something holds ("Do we have access to ...?"); "can you ...?"
 # and "would you ...?" stay requests.
 _YES_NO_RE = re.compile(r"^\s*(?:do|does|did|is|are|am|was|were|has|have|had)\b[^?]*\?\s*$", re.IGNORECASE)
+# A blanket abstention: a clause that as a whole forbids every action. It is a negation cue (`objective_contract`'s),
+# an optional act verb and a universal object ("Don't take any action"); an act verb and a negative quantifier ("Do
+# nothing"); or the quantifier alone ("No tasks"). Only "please" or "actually" may lead and only a temporal tail may
+# follow, so a clause that limits the action ("don't do anything noisy", "... without my approval") stays an order.
+_CLAUSE_END_RE = re.compile(r"[,;.!?]|\bbut\b|\bhowever\b|\bwhile\b|\bthen\b|\band\b")
+_ACT = r"(?:do|doing|take|taking|perform|performing|touch|touching)"
+_UNITS = r"(?:actions?|steps?|tasks?)"
+_ABSTENTION_RE = re.compile(
+    rf"(?:(?:please|actually) )?(?:(?:do not|don't|dont|never|without|avoid(?:ing)?|refrain from) (?:{_ACT} )?"
+    rf"(?:anything(?: else)?|any {_UNITS})|{_ACT} nothing|(?:{_ACT} )?no {_UNITS})"
+    r"(?: (?:yet|just yet|now|for now|right now|at all|at this point|at the moment))?")
 
 
 @dataclass(frozen=True)
@@ -80,11 +91,13 @@ def names_step(text: Any, tool_names: Iterable[str] = ()) -> bool:
 
 
 def advisory(text: Any) -> bool:
-    """An input that asks without ordering work: a question (`_objective_is_informational`, or a yes/no question) or
-    a negated run."""
+    """An input that asks without ordering work: a question (`_objective_is_informational`, or a yes/no question), a
+    negated run, or a clause that abstains from every action (`_ABSTENTION_RE`)."""
     lowered = str(text or "").casefold()
     _ordered, negated = objective_contract._action_polarity(lowered, _EXECUTION_VERBS)
-    return objective_contract._objective_is_informational(lowered) or bool(_YES_NO_RE.match(lowered)) or negated
+    abstains = any(_ABSTENTION_RE.fullmatch(" ".join(clause.split())) for clause in _CLAUSE_END_RE.split(lowered))
+    return (objective_contract._objective_is_informational(lowered) or bool(_YES_NO_RE.match(lowered)) or negated
+            or abstains)
 
 
 def objective(text: Any, known_domains: Iterable[str], tool_names: Iterable[str] = (),
