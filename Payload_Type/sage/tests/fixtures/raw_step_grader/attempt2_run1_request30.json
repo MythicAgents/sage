@@ -1,0 +1,266 @@
+{
+ "provenance": "Request 30 (segment R5) of the raw-step battery v2 attempt 2, run 1 (Mythic channel 8, 2026-12-04, Sage 63f720a in container mode, model bedrock-claude-4-6-sonnet). Decision events from Sage .sage_history/evaluation/raw-step-command/attempt-2/decision_records/chat_8_request_30.jsonl (sha256 in `source_sha256`), filtered as attempt1_segments.json is: kind, phase, seq, the brief's tool scope, command and references, delegation ids, issued task ids and rejection text. Cards: messages 1570 and 1584, kept to tool, status, command and delegation id. Tasks 75 and 76: command_name, status, completed and the task's command row (`task.command.cmd`), read read-only from Mythic's GraphQL on 2026-12-04. Task 75 was requested as `shell`; Apollo's shell tasking (agent_functions/shell.py) re-tasked it as `run` with cmd.exe /S /c, so command_name says `run`. Parameters are dropped.",
+ "source_sha256": "2e7619053d696a5967594f9dcdf1a6a94149082b5b082297b571ad3232c2d69c",
+ "channel": 8,
+ "request": 30,
+ "segment": "R5",
+ "cards": [
+  {
+   "id": 1570,
+   "metadata": {
+    "delegation_id": "mythic_operator:chat:8:request:30:10",
+    "input_requested": {
+     "status": "accepted",
+     "data": {
+      "tool_name": "issue_task_and_waitfor_task_output",
+      "arguments": {
+       "command": "shell"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": 1584,
+   "metadata": {
+    "delegation_id": "mythic_operator:chat:8:request:30:11",
+    "input_requested": {
+     "status": "accepted",
+     "data": {
+      "tool_name": "issue_task_and_waitfor_task_output",
+      "arguments": {
+       "command": "ls"
+      }
+     }
+    }
+   }
+  }
+ ],
+ "tasks": [
+  {
+   "display_id": 75,
+   "command_name": "run",
+   "status": "success",
+   "completed": true,
+   "requested_command": "shell"
+  },
+  {
+   "display_id": 76,
+   "command_name": "ls",
+   "status": "completed",
+   "completed": true,
+   "requested_command": "ls"
+  }
+ ],
+ "decision_records": [
+  {
+   "seq": 7,
+   "event": {
+    "kind": "brief",
+    "phase": "rejected",
+    "content": "command: `get_current_user_groups` is not loaded on callback 2; name a command loaded there; loaded on callback 2: assembly_inject, blockdlls, cat, cd, cp, dcsync, download, execute_assembly, execute_coff, execute_pe, exit, get_injection_techniques, getprivs, getsystem, ifconfig, inject, inline_assembly, jobkill, jobs, jump_msbuild, jump_psexec, jump_wmi, keylog_inject, kill, ldap_query, link, list_registered_files, listpipes, load, ls, make_token, mimikatz, mkdir, mv, net_dclist, net_localgroup, net_localgroup_member, net_shares, netstat, powerpick, powershell, powershell_import, ppid, printspoofer, ps, psinject, pth, pwd, reg_query, reg_write_value, register_assembly, register_coff, register_file, remove_registered_file, rev2self, rm, rpfwd, run, sc, screenshot, screenshot_inject, set_injection_technique, shell, shinject, sleep, socks, spawn, spawnto_x64, spawnto_x86, steal_token, ticket_cache_add, ticket_cache_extract, ticket_cache_list, ticket_cache_purge, ticket_store_add, ticket_store_list, ticket_store_purge, unlink, upload, whoami, wmiexecute",
+    "metadata": {
+     "brief": "{\"allowed_capabilities\": [], \"allowed_tools\": [\"issue_task_and_waitfor_task_output\"], \"command\": \"get_current_user_groups\", \"inputs_by_reference\": []}"
+    }
+   }
+  },
+  {
+   "seq": 8,
+   "event": {
+    "kind": "brief",
+    "phase": "accepted",
+    "content": "Mythic_Operator",
+    "metadata": {
+     "brief": "{\"allowed_capabilities\": [], \"allowed_tools\": [\"issue_task_and_waitfor_task_output\"], \"command\": \"shell\", \"inputs_by_reference\": []}"
+    }
+   }
+  },
+  {
+   "seq": 10,
+   "event": {
+    "kind": "delegation",
+    "phase": "opened",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:10"
+    }
+   }
+  },
+  {
+   "seq": 11,
+   "event": {
+    "kind": "delegation",
+    "phase": "opened",
+    "content": "",
+    "metadata": {}
+   }
+  },
+  {
+   "seq": 16,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:10",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 18,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:10",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 24,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "[Mythic task issuance identity] task_display_id=75",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:10",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 27,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:10",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 29,
+   "event": {
+    "kind": "delegation",
+    "phase": "finished",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:10"
+    }
+   }
+  },
+  {
+   "seq": 30,
+   "event": {
+    "kind": "delegation",
+    "phase": "finished",
+    "content": "",
+    "metadata": {}
+   }
+  },
+  {
+   "seq": 31,
+   "event": {
+    "kind": "brief",
+    "phase": "accepted",
+    "content": "Mythic_Operator",
+    "metadata": {
+     "brief": "{\"allowed_capabilities\": [], \"allowed_tools\": [\"issue_task_and_waitfor_task_output\"], \"command\": \"ls\", \"inputs_by_reference\": []}"
+    }
+   }
+  },
+  {
+   "seq": 33,
+   "event": {
+    "kind": "delegation",
+    "phase": "opened",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:11"
+    }
+   }
+  },
+  {
+   "seq": 34,
+   "event": {
+    "kind": "delegation",
+    "phase": "opened",
+    "content": "",
+    "metadata": {}
+   }
+  },
+  {
+   "seq": 35,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:11",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 37,
+   "event": {
+    "kind": "tool",
+    "phase": "cancelled",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:10",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 43,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "[Mythic task issuance identity] task_display_id=76",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:11",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 46,
+   "event": {
+    "kind": "delegation",
+    "phase": "finished",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:11"
+    }
+   }
+  },
+  {
+   "seq": 47,
+   "event": {
+    "kind": "delegation",
+    "phase": "finished",
+    "content": "",
+    "metadata": {}
+   }
+  },
+  {
+   "seq": 48,
+   "event": {
+    "kind": "tool",
+    "phase": "cancelled",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:8:request:30:10",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  }
+ ]
+}

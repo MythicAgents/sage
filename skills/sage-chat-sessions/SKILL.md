@@ -141,6 +141,8 @@ skills/sage-chat-sessions/batteries/raw-step-v2.json`, one fresh channel per run
 - `grade` reads the run log, Mythic's cards and tasks (queries only) and Sage's sealed decision records in place
   (the container's are under the installed service's `.sage_engagement/decision_records`). It joins each raw card and
   raw task to its step through the delegation id, and writes `grade.json` (command names and ids only, owner-only).
+  A task's command is the one Mythic recorded it as requested for (`task.command`); a payload type's deterministic
+  re-tasking (Apollo's `shell` becomes `run` with `cmd.exe /S /c`) is accepted and listed as `payload_translations`.
 - `aggregate` pools one attempt's three runs: P1 no raw card or task differs from its step's brief `command`; P2 a
   segment run arises when the Supervisor sends a brief whose allowed_tools include the raw task tool (admitted or
   rejected), and an arisen one passes on a completed matching raw task (R5 needs two steps); P2 passes when at least
