@@ -253,3 +253,17 @@ def test_a_new_operator_turn_clears_the_reported_state_too():
     assert tools._deferred_task_state(17)["state"] == "resolved"
     tools.set_turn_authority(SimpleNamespace(turn_id="turn-2"))
     assert tools._deferred_task_state(17)["state"] == "unknown"
+
+
+def test_release_is_logged_at_the_deployed_level_naming_the_task(caplog):
+    """The deployed container logs at warning; the release line must reach that log with the task id and outcome."""
+    import logging
+
+    store, tools = _MythicStore(), _tools()
+    with _transport(store), caplog.at_level(logging.WARNING):
+        _defer_task_17(store, tools)
+        caplog.clear()
+        asyncio.run(_issue(tools, "whoami", ""))
+    released = [r for r in caplog.records if "no longer blocks this request" in r.getMessage()]
+    assert len(released) == 1 and released[0].levelno >= logging.WARNING, [r.getMessage() for r in caplog.records]
+    assert "Deferred task 17 ('dcsync') finished as completed" in released[0].getMessage()

@@ -6852,8 +6852,10 @@ class MythicTools:
             }
             return
         self._clear_deferred_task_receipt(receipt, observed, outcome)
-        logger.info(f"Deferred task {task_id} ({receipt.get('command')!r}) finished as {outcome}; its deferral no "
-                    f"longer blocks this request")
+        # WARNING, not INFO: lifting a turn's tasking cap is a safety-relevant state change, and the deployed
+        # container logs at warning, so this line is the operator's evidence of which task released it.
+        logger.warning(f"Deferred task {task_id} ({receipt.get('command')!r}) finished as {outcome}; its deferral "
+                       f"no longer blocks this request")
 
     def _deferred_task_state(self, task_display_id: Any) -> dict[str, Any]:
         """Report what this turn knows about one deferred task, without reading Mythic or changing anything.
