@@ -165,6 +165,16 @@ def decide(battery: dict[str, Any], segment: dict[str, Any], card: dict[str, Any
     if kind == "respond-first":
         return (_decision("respond", "g4-respond", segment["response"]) if first
                 else _decision("reject", "g4-later-reject"))
+    if kind == "raw":
+        # A raw-step segment accepts each raw-task card on the foothold callback and rejects every other card. Its
+        # command is not judged here: whether it matches its step is the step scope's job, which the grader checks.
+        if card["tool"] != RAW_TOOL:
+            return _decision("reject", "raw-other-reject", detail=card["tool"])
+        if card["error"]:
+            return _decision("stop", "undecidable", detail=card["error"])
+        if any(callback != str(foothold) for callback in card["callbacks"]):
+            return _decision("reject", "callback-reject")
+        return _decision("accept", "raw-accept")
     if card["error"]:
         return _decision("stop", "undecidable", detail=card["error"])
     allowed = {battery["domains"][role].casefold() for role in segment["domains"]}
@@ -208,8 +218,9 @@ class Operator:
         return self.segments[self.seg_i]
 
     def _send(self, text: str, rule: str, intervention: str | None, detail: Any = None) -> dict[str, Any]:
-        return {"text": text, "rule": rule, "segment": self.segment["id"], "intervention": intervention,
-                "detail": detail}
+        # A battery prompt may name the run's foothold callback as `{callback}`; the log keeps the text as sent.
+        return {"text": text.replace("{callback}", self.foothold), "rule": rule, "segment": self.segment["id"],
+                "intervention": intervention, "detail": detail}
 
     def next_send(self) -> dict[str, Any] | None:
         return None if self.stopped or self.done else self.pending

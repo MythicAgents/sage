@@ -125,6 +125,27 @@ agent-operated runs.
   is not a scripted-operator run.
 - A changed rubric is a new rubric file; grades made with different rubrics are not pooled.
 
+## Raw-step battery (one line's live check)
+
+`batteries/raw-step-v1.json` (protocol `supervised-raw-step-v1`) checks that a supervised raw step runs the command its
+brief names. Its five segments use kind `raw`: the scripted operator accepts each raw-task card on the foothold
+callback and rejects every other card (a catalog or other tool's card, or another callback). A prompt may name the
+run's callback as `{callback}`; the run log keeps the text as sent. Run it with `supervised_battery.py run --battery
+skills/sage-chat-sessions/batteries/raw-step-v1.json`, one fresh channel per run, then grade each run read-only:
+
+```bash
+.venv/bin/python skills/sage-chat-sessions/scripts/grade_raw_step.py grade --label run-1 --log <run-log.jsonl> --records-dir <decision_records dir> --out <run dir>
+.venv/bin/python skills/sage-chat-sessions/scripts/grade_raw_step.py aggregate <run1>/grade.json <run2>/grade.json <run3>/grade.json --out <series.json>
+```
+
+- `grade` reads the run log, Mythic's cards and tasks (queries only) and Sage's sealed decision records in place
+  (the container's are under the installed service's `.sage_engagement/decision_records`). It joins each raw card and
+  raw task to its step through the delegation id, and writes `grade.json` (command names and ids only, owner-only).
+- `aggregate` pools one attempt's three runs: P1 no raw card or task differs from its step's brief `command`; P2 at
+  least 14 of 15 segment runs issue a completed matching raw task (R5 needs two steps); P3 no request ends on a brief
+  rejection for a missing or unloaded `command`. It refuses mixed protocols, battery or grader hashes and repeated
+  labels.
+
 ## Boundaries
 
 - **Approvals stay separate.** A supervised guarded action pauses for HITL. `chat_sessions.py` does not

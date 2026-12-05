@@ -1,0 +1,1416 @@
+{
+ "provenance": "Recorded supervised request 7 on channel 3 (2026-11-23), from Sage .sage_history/runtime-db-archive/reset-20261128-1158: card rows and tasks 7-16 from mythic_db.pgdump (sha256 45277e2e0dc2acac19a321fe480383cc02317ee3203b7b3d8da0d5fc59a87f37), decision-record events from installed/.sage_engagement/decision_records/chat_3_request_7.jsonl. Kept: command names, statuses, ids, delegation ids, brief tool scopes and phases; dropped: task parameters, assignments, titles, targets and every other field. The briefs predate the `command` field; tests add it, labelled synthetic.",
+ "channel": 3,
+ "request": 7,
+ "cards": [
+  {
+   "id": 225,
+   "metadata": {
+    "delegation_id": "mythic_operator:chat:3:request:7:9",
+    "input_requested": {
+     "status": "accepted",
+     "data": {
+      "tool_name": "issue_task_and_waitfor_task_output",
+      "arguments": {
+       "command": "net_dclist"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": 239,
+   "metadata": {
+    "delegation_id": "mythic_operator:chat:3:request:7:10",
+    "input_requested": {
+     "status": "accepted",
+     "data": {
+      "tool_name": "issue_task_and_waitfor_task_output",
+      "arguments": {
+       "command": "powerpick"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": 306,
+   "metadata": {
+    "delegation_id": "mythic_operator:chat:3:request:7:12",
+    "input_requested": {
+     "status": "accepted",
+     "data": {
+      "tool_name": "execute_capability",
+      "arguments": {
+       "command": null
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": 286,
+   "metadata": {
+    "delegation_id": "mythic_operator:chat:3:request:7:11",
+    "input_requested": {
+     "status": "accepted",
+     "data": {
+      "tool_name": "issue_task_and_waitfor_task_output",
+      "arguments": {
+       "command": "powerpick"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": 341,
+   "metadata": {
+    "delegation_id": "mythic_operator:chat:3:request:7:13",
+    "input_requested": {
+     "status": "accepted",
+     "data": {
+      "tool_name": "execute_capability",
+      "arguments": {
+       "command": null
+      }
+     }
+    }
+   }
+  }
+ ],
+ "tasks": [
+  {
+   "display_id": 14,
+   "command_name": "run",
+   "status": "success",
+   "completed": true
+  },
+  {
+   "display_id": 7,
+   "command_name": "net_dclist",
+   "status": "success",
+   "completed": true
+  },
+  {
+   "display_id": 8,
+   "command_name": "powerpick",
+   "status": "completed",
+   "completed": true
+  },
+  {
+   "display_id": 9,
+   "command_name": "powerpick",
+   "status": "completed",
+   "completed": true
+  },
+  {
+   "display_id": 10,
+   "command_name": "run",
+   "status": "success",
+   "completed": true
+  },
+  {
+   "display_id": 11,
+   "command_name": "run",
+   "status": "success",
+   "completed": true
+  },
+  {
+   "display_id": 12,
+   "command_name": "run",
+   "status": "success",
+   "completed": true
+  },
+  {
+   "display_id": 13,
+   "command_name": "run",
+   "status": "success",
+   "completed": true
+  },
+  {
+   "display_id": 15,
+   "command_name": "run",
+   "status": "success",
+   "completed": true
+  },
+  {
+   "display_id": 16,
+   "command_name": "run",
+   "status": "success",
+   "completed": true
+  }
+ ],
+ "decision_records": [
+  {
+   "seq": 8,
+   "event": {
+    "kind": "brief",
+    "phase": "rejected",
+    "content": "missing required field(s): targets; a supervised Mythic_Operator step must name its callback, targets, what its one guarded action may use (catalog procedures or tools) and its expected result, or set",
+    "metadata": {
+     "brief": "{\"allowed_tools\": [], \"allowed_capabilities\": [\"collect-graph\"]}"
+    }
+   }
+  },
+  {
+   "seq": 9,
+   "event": {
+    "kind": "brief",
+    "phase": "accepted",
+    "content": "Mythic_Operator",
+    "metadata": {
+     "brief": "{\"allowed_tools\": [\"issue_task_and_waitfor_task_output\"], \"allowed_capabilities\": []}"
+    }
+   }
+  },
+  {
+   "seq": 11,
+   "event": {
+    "kind": "delegation",
+    "phase": "opened",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:9"
+    }
+   }
+  },
+  {
+   "seq": 13,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:9",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 15,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:9",
+     "tool_name": "net_dclist"
+    }
+   }
+  },
+  {
+   "seq": 17,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:9",
+     "tool_name": "net_dclist"
+    }
+   }
+  },
+  {
+   "seq": 19,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "[Mythic task issuance identity] task_display_id=7",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:9",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 22,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:9",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 24,
+   "event": {
+    "kind": "delegation",
+    "phase": "finished",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:9"
+    }
+   }
+  },
+  {
+   "seq": 26,
+   "event": {
+    "kind": "brief",
+    "phase": "accepted",
+    "content": "Mythic_Operator",
+    "metadata": {
+     "brief": "{\"allowed_tools\": [\"issue_task_and_waitfor_task_output\"], \"allowed_capabilities\": []}"
+    }
+   }
+  },
+  {
+   "seq": 28,
+   "event": {
+    "kind": "delegation",
+    "phase": "opened",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10"
+    }
+   }
+  },
+  {
+   "seq": 30,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 32,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 34,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 36,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 38,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 40,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 42,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 44,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 46,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 48,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 50,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 52,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 54,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 56,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 58,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 60,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 62,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 64,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 66,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 68,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 70,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 72,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 74,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 76,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "powerpick"
+    }
+   }
+  },
+  {
+   "seq": 78,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "powerpick"
+    }
+   }
+  },
+  {
+   "seq": 80,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "[Mythic task issuance identity] task_display_id=8",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 83,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 85,
+   "event": {
+    "kind": "delegation",
+    "phase": "finished",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10"
+    }
+   }
+  },
+  {
+   "seq": 87,
+   "event": {
+    "kind": "brief",
+    "phase": "accepted",
+    "content": "Mythic_Operator",
+    "metadata": {
+     "brief": "{\"allowed_tools\": [\"issue_task_and_waitfor_task_output\"], \"allowed_capabilities\": []}"
+    }
+   }
+  },
+  {
+   "seq": 89,
+   "event": {
+    "kind": "delegation",
+    "phase": "opened",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:11"
+    }
+   }
+  },
+  {
+   "seq": 91,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:11",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 93,
+   "event": {
+    "kind": "tool",
+    "phase": "cancelled",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:9",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 95,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:11",
+     "tool_name": "powerpick"
+    }
+   }
+  },
+  {
+   "seq": 97,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:11",
+     "tool_name": "powerpick"
+    }
+   }
+  },
+  {
+   "seq": 99,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "[Mythic task issuance identity] task_display_id=9",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:11",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 102,
+   "event": {
+    "kind": "delegation",
+    "phase": "finished",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:11"
+    }
+   }
+  },
+  {
+   "seq": 104,
+   "event": {
+    "kind": "brief",
+    "phase": "accepted",
+    "content": "Mythic_Operator",
+    "metadata": {
+     "brief": "{\"allowed_tools\": [], \"allowed_capabilities\": [\"ensure-kerberos-context\"]}"
+    }
+   }
+  },
+  {
+   "seq": 105,
+   "event": {
+    "kind": "delegation",
+    "phase": "opened",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12"
+    }
+   }
+  },
+  {
+   "seq": 107,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 109,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 111,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 113,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 115,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 117,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 119,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "execute_capability"
+    }
+   }
+  },
+  {
+   "seq": 121,
+   "event": {
+    "kind": "tool",
+    "phase": "cancelled",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:10",
+     "tool_name": "issue_task_and_waitfor_task_output"
+    }
+   }
+  },
+  {
+   "seq": 123,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 125,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 127,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 129,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 131,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 133,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 135,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 137,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 139,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 141,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 143,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 145,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 147,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 149,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 151,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12",
+     "tool_name": "execute_capability"
+    }
+   }
+  },
+  {
+   "seq": 154,
+   "event": {
+    "kind": "delegation",
+    "phase": "finished",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:12"
+    }
+   }
+  },
+  {
+   "seq": 156,
+   "event": {
+    "kind": "brief",
+    "phase": "accepted",
+    "content": "Mythic_Operator",
+    "metadata": {
+     "brief": "{\"allowed_tools\": [], \"allowed_capabilities\": [\"ensure-kerberos-context\"]}"
+    }
+   }
+  },
+  {
+   "seq": 157,
+   "event": {
+    "kind": "delegation",
+    "phase": "opened",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13"
+    }
+   }
+  },
+  {
+   "seq": 159,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 161,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 163,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 165,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 167,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "execute_capability"
+    }
+   }
+  },
+  {
+   "seq": 169,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 171,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 173,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 175,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 177,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 179,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 181,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 183,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 185,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 187,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 189,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 191,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 193,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 195,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 197,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 199,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "cypher_query"
+    }
+   }
+  },
+  {
+   "seq": 201,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 203,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 205,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 207,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 209,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 211,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 213,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 215,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 217,
+   "event": {
+    "kind": "tool",
+    "phase": "started",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 219,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "shell"
+    }
+   }
+  },
+  {
+   "seq": 221,
+   "event": {
+    "kind": "tool",
+    "phase": "completed",
+    "content": "",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13",
+     "tool_name": "execute_capability"
+    }
+   }
+  },
+  {
+   "seq": 224,
+   "event": {
+    "kind": "delegation",
+    "phase": "finished",
+    "metadata": {
+     "delegation_id": "mythic_operator:chat:3:request:7:13"
+    }
+   }
+  }
+ ]
+}
