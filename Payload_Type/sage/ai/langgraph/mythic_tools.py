@@ -30,6 +30,10 @@ try:
     from . import evaluation_authorization_runtime
 except ImportError:
     import evaluation_authorization_runtime
+try:
+    from . import task_evidence as _task_evidence
+except ImportError:
+    import task_evidence as _task_evidence
 # Durable cross-run engagement ledger config. The achieved-hops ledger is maintained incrementally in
 # code (zero LLM inference); these knobs let it survive across runs/restarts as a per-engagement JSON.
 # Key per-ENGAGEMENT (broader than the per-solve ParentTaskID/agent_task_id) so separate solves resume.
@@ -67,6 +71,10 @@ SAGE_MYTHIC_SLEEP_TIMEOUT_MULTIPLIER = _env_positive_int("SAGE_MYTHIC_SLEEP_TIME
 #: Seconds between graph heartbeats emitted while a Mythic task wait is legitimately outstanding.
 #: See `_graph_heartbeat` for why this exists at all.
 SAGE_TASK_HEARTBEAT_INTERVAL = _env_positive_int("SAGE_TASK_HEARTBEAT_INTERVAL", 30)
+
+# Re-reads of a deferred task, in seconds, after the first read. Bounded well inside the node heartbeat window;
+# they cover output rows that land just after the task record says it finished, and a completion function settling.
+_DEFERRED_RECONCILE_RETRY_DELAYS = (0.5, 1.0, 2.0)
 
 _EXECUTABLE_CONTRACT_ROOT = Path(__file__).resolve().parents[2] / "ttps" / "contracts"
 _TOOL_NOTES_DIR = Path(__file__).resolve().parents[2] / "tool_notes"
@@ -2236,11 +2244,15 @@ class MythicTools:
         self._execution_observer = None
         self._turn_authority = None
         self._turn_authority_sink_reservation = ""
-        # Set when a task's grace period expires and the turn deferred with a receipt. While it is
-        # set, no further target-facing task issues in this turn. It is state about THIS
-        # turn's tasking, not a handle on the deferred task: nothing reads it to adjudicate a late
-        # result, and nothing may.
+        # Set when the turn deferred a task whose outcome it did not observe. While it is set, no
+        # further target-facing task issues in this turn. It is state about THIS turn's tasking, not a
+        # handle on the deferred task: it is cleared by a new turn or by reading that task's own outcome
+        # from Mythic (`_resolve_deferred_task_receipt`), never by acting on it.
         self._deferred_task_receipt: dict[str, Any] | None = None
+        # This turn's last unresolved observation of the deferred task, and the outcomes of deferrals it
+        # resolved, keyed by task display id. Report-only (`_deferred_task_state`).
+        self._deferred_task_observation: dict[str, Any] | None = None
+        self._resolved_deferred_tasks: dict[int, dict[str, Any]] = {}
         self._request_contract = None
         # Native chat makes this explicit through ``set_request_contract``/``require_request_contract``.
         # A channel id alone is also used by older test/eval adapters and is not an authority claim.
@@ -2489,6 +2501,8 @@ class MythicTools:
             # the same turn-id change that clears the sink reservation keeps one definition of "a new
             # turn" rather than inventing a second.
             self._deferred_task_receipt = None
+            self._deferred_task_observation = None
+            self._resolved_deferred_tasks = {}
         self._turn_authority = authority
 
     def _request_shape_counts(self) -> dict:
@@ -6701,6 +6715,170 @@ class MythicTools:
             f"available."
         )
 
+    async def _reconcile_deferred_task_receipt(self, receipt: dict[str, Any]) -> dict[str, Any] | None:
+        """One control-plane read of a deferred task's actual outcome.
+
+        The deferral bounds a turn because the result was unobserved (no stacking of tasks the operator has not
+        seen the result of). By the time the handback or the next issue looks again, the task has often already
+        completed; a single bounded read either delivers the real outcome or confirms the task is still in flight,
+        in which case the caller keeps the designed cap. Read-only: this never issues, re-issues, or mutates target
+        state.
+
+        Output rows can land in the same second as the read, after the task record already says it finished, so
+        an unfinished or row-less observation is re-read a few times within a short bounded window, and a row-less
+        read takes completion from the task record itself.
+
+        Returns {"status", "completed", "excerpt"} or None when the outcome is still unresolved.
+        """
+        task_id = receipt.get("task_display_id")
+        if task_id is None:
+            return None
+        # The internal row reader bypasses the model-facing re-read clamp, which would otherwise count
+        # these reconciliation reads against the worker's own later read of the same failed task.
+        rows_reader = getattr(self, "_task_output_rows", None)
+        reader = getattr(self, "get_all_task_output_by_task_id", None)
+        if not callable(rows_reader) and reader is None:
+            return None
+        record_reader = getattr(self, "_task_record_state", None)
+        observed: dict[str, Any] | None = None
+        observed_rows = False
+        for delay in (0.0, *_DEFERRED_RECONCILE_RETRY_DELAYS):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                if callable(rows_reader):
+                    raw, _cache_hit = await asyncio.wait_for(rows_reader(task_id), timeout=15)
+                else:
+                    raw = await asyncio.wait_for(reader(task_id=task_id), timeout=15)
+            except Exception as e:
+                logger.warning(f"Deferred-task receipt reconciliation read failed for task {task_id}: {type(e).__name__}: {e}")
+                return observed
+            try:
+                rows = json.loads(raw) if isinstance(raw, str) else raw
+            except (TypeError, ValueError) as e:
+                logger.warning(f"Deferred-task receipt reconciliation read returned unparseable output for task {task_id}: {e}")
+                return observed
+            # The output tool wraps its rows as {"provenance": ..., "task_output": [rows]}.
+            if isinstance(rows, dict):
+                rows = rows.get("task_output")
+            if isinstance(rows, list) and rows:
+                task_fields = rows[-1].get("task") if isinstance(rows[-1], dict) else None
+                status = str((task_fields or {}).get("status") or "").strip().casefold()
+                completed = (task_fields or {}).get("completed")
+                if type(completed) is not bool:
+                    completed = status in {"success", "completed", "complete"}
+                excerpt_parts = [
+                    str(row.get("response_text") or "").strip()
+                    for row in rows
+                    if isinstance(row, dict) and str(row.get("response_text") or "").strip()
+                ]
+                observed = {"status": status, "completed": completed,
+                            "excerpt": "\n".join(excerpt_parts).strip()}
+                observed_rows = True
+            elif callable(record_reader):
+                try:
+                    record = await asyncio.wait_for(record_reader(task_id), timeout=15)
+                except Exception as e:
+                    logger.warning(f"Deferred-task record read failed for task {task_id}: {type(e).__name__}: {e}")
+                    record = None
+                if isinstance(record, dict) and record.get("completed") is not None:
+                    observed = {"status": str(record.get("status") or ""),
+                                "completed": record["completed"] is True, "excerpt": ""}
+            # Finished with its output in hand: done. A record-only completion keeps re-reading so the
+            # handback can still carry the output if its rows land within the window. Mythic sets the completed
+            # flag before it runs the agent's completion function, so a settling status keeps re-reading too.
+            if observed is not None and observed_rows and not _task_evidence.is_settling(
+                _task_evidence.TaskRecord(
+                    task_id=str(task_id), completed=observed["completed"], status=observed["status"],
+                )
+            ):
+                break
+        return observed
+
+    def _clear_deferred_task_receipt(
+        self, receipt: dict[str, Any], observed: dict[str, Any] | None, outcome: str,
+    ) -> None:
+        """Clear a deferral whose task outcome was read, keeping that outcome for this turn's report."""
+        task_id = self._exact_task_display_id(receipt.get("task_display_id"))
+        if task_id is not None:
+            if not isinstance(getattr(self, "_resolved_deferred_tasks", None), dict):
+                self._resolved_deferred_tasks = {}
+            self._resolved_deferred_tasks[task_id] = {
+                "task_display_id": task_id,
+                "state": "resolved",
+                "outcome": str(outcome or ""),
+                "status": str((observed or {}).get("status") or "")[:80],
+                "command": str(receipt.get("command") or ""),
+                "callback_display_id": receipt.get("callback_display_id"),
+            }
+        self._deferred_task_observation = None
+        self._deferred_task_receipt = None
+
+    async def _resolve_deferred_task_receipt(self) -> None:
+        """Release this request's deferral once Mythic shows the deferred task finished.
+
+        The cap holds while the deferred task's outcome is unobserved. Before a later task's card or issue, one
+        bounded read of that exact task (the reader the Supervisor's handback uses) settles it: a finished task,
+        successful or failed, no longer stacks behind anything, so its receipt clears and its outcome is kept for
+        `_deferred_task_state`. A receipt without a task id or from another request, an unreadable record, a task
+        still running, or a completion function still settling keeps the cap. Read-only: it never issues or
+        re-issues a task.
+        """
+        receipt = getattr(self, "_deferred_task_receipt", None)
+        if not isinstance(receipt, dict):
+            return
+        task_id = self._exact_task_display_id(receipt.get("task_display_id"))
+        if task_id is None or str(receipt.get("request_id") or "") != self._current_request_id():
+            return
+        try:
+            observed = await self._reconcile_deferred_task_receipt(receipt)
+        except _issuer_control_exceptions():
+            raise
+        except Exception as exc:
+            logger.warning(f"Deferred task {task_id} could not be reconciled: {type(exc).__name__}: {exc}")
+            observed = None
+        if getattr(self, "_deferred_task_receipt", None) is not receipt:
+            return
+        outcome = (
+            _task_evidence.reconciled_task_outcome(str(observed.get("status") or ""))
+            if isinstance(observed, dict) and observed.get("completed") is True
+            else ""
+        )
+        if not outcome or outcome == _task_evidence.RECONCILED_COMPLETION_FUNCTION_RUNNING:
+            self._deferred_task_observation = {
+                "task_display_id": task_id,
+                "state": "settling" if outcome else "outstanding",
+                "status": str((observed or {}).get("status") or "")[:80],
+            }
+            return
+        self._clear_deferred_task_receipt(receipt, observed, outcome)
+        logger.info(f"Deferred task {task_id} ({receipt.get('command')!r}) finished as {outcome}; its deferral no "
+                    f"longer blocks this request")
+
+    def _deferred_task_state(self, task_display_id: Any) -> dict[str, Any]:
+        """Report what this turn knows about one deferred task, without reading Mythic or changing anything.
+
+        `outstanding`: the turn's deferral names this task and its outcome is unobserved. `settling`: Mythic marked it
+        completed but its completion function was still running at the last read. `resolved`: its outcome was read
+        and the deferral cleared (`outcome`, and Mythic's `status`). `unknown`: this turn holds no deferral for it.
+        """
+        task_id = self._exact_task_display_id(task_display_id)
+        receipt = getattr(self, "_deferred_task_receipt", None)
+        if (task_id is not None and isinstance(receipt, dict)
+                and self._exact_task_display_id(receipt.get("task_display_id")) == task_id):
+            observation = getattr(self, "_deferred_task_observation", None) or {}
+            seen = observation.get("task_display_id") == task_id
+            return {
+                "task_display_id": task_id,
+                "state": "settling" if seen and observation.get("state") == "settling" else "outstanding",
+                "observation_status": str(receipt.get("observation_status") or ""),
+                "status": str(observation.get("status") or "") if seen else "",
+            }
+        resolved = (getattr(self, "_resolved_deferred_tasks", None) or {}).get(task_id)
+        if task_id is not None and isinstance(resolved, dict):
+            return dict(resolved)
+        return {"task_display_id": task_id, "state": "unknown"}
+
     async def _callback_tasking_liveness_blocker(self, callback_display_id: int) -> str:
         """Return a STOP message when a callback is known not to be taskable."""
         try:
@@ -6899,6 +7077,7 @@ class MythicTools:
             and command_binding.get("callback_id") == str(callback_display_id)
         ):
             command_binding["entered_issue"] = True
+        await self._resolve_deferred_task_receipt()
         deferral_blocker = self._deferred_task_issue_blocker(command, callback_display_id)
         if deferral_blocker:
             self._pending_task_backed_transition = None
@@ -7903,7 +8082,7 @@ class MythicTools:
         """The refusal the issue path would return after Accept for this prepared raw task, found before its card.
 
         Runs the issue path's own read-only checks, in its order, on the arguments the issue path will receive: the
-        deferral block, the pre-gate normalizations, the engagement decision (read-only; a DCSync rights refusal counts
+        deferral block (after the same read of whether the deferred task finished), the pre-gate normalizations, the engagement decision (read-only; a DCSync rights refusal counts
         toward its cap here, once), callback liveness, then the post-liveness normalization, raw GPO mutation block,
         failure breakers and the prepared binding's registered-file selection. Approval-bound and write-dependent checks
         stay after Accept. Any error means no refusal: the call goes to its card and the issue path still decides.
@@ -7912,6 +8091,7 @@ class MythicTools:
             command = prepared.get("command")
             parameters = prepared.get("parameters")
             callback_display_id = prepared.get("callback_display_id")
+            await self._resolve_deferred_task_receipt()
             refusal = self._deferred_task_issue_blocker(command, callback_display_id)
             if refusal:
                 return refusal

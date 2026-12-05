@@ -6497,29 +6497,11 @@ def _capability_rejection_message(tool_name: str, args: dict[str, Any]) -> str:
 # The turn-end engagement-state table shows only the newest hops; `/state` shows the full ledger.
 _TURN_END_STATE_HOP_LIMIT = 8
 
-# Re-reads of a deferred task at handback, in seconds, after the first read. Bounded well inside the node
-# heartbeat window; they cover output rows that land just after the task record says it finished.
-_DEFERRED_RECONCILE_RETRY_DELAYS = (0.5, 1.0, 2.0)
-
-# A finished task whose agent-side completion function raised: the task ran and returned output, but the
-# agent's post-processing (for example registering credentials or files in Mythic) did not complete.
-_RECONCILED_COMPLETED_WITH_AGENT_ERROR = "completed_with_agent_error"
-
-# A task Mythic marked completed but was still finishing when the handback window ended (Mythic sets the completed
-# flag before it runs the agent's completion function): its output is in hand, its post-processing result is not.
-_RECONCILED_COMPLETION_FUNCTION_RUNNING = "completed_completion_function_running"
-
-
-def _reconciled_task_outcome(status: str) -> str:
-    """Classify a finished task's Mythic status for the deferred-task handback."""
-    text = str(status or "").strip().casefold()
-    if text in _task_evidence.MYTHIC_SETTLING_STATES:
-        return _RECONCILED_COMPLETION_FUNCTION_RUNNING
-    if text.startswith("error") and "completion function" in text:
-        return _RECONCILED_COMPLETED_WITH_AGENT_ERROR
-    if text in {"error", "failed", "timeout"} or text.startswith(("error:", "error ")):
-        return "failed"
-    return "completed"
+# A deferred task's finished outcomes. The deferral cap (`MythicTools._resolve_deferred_task_receipt`) and the
+# handback summary classify a status the same way, so the definitions live in task_evidence.
+_RECONCILED_COMPLETED_WITH_AGENT_ERROR = _task_evidence.RECONCILED_COMPLETED_WITH_AGENT_ERROR
+_RECONCILED_COMPLETION_FUNCTION_RUNNING = _task_evidence.RECONCILED_COMPLETION_FUNCTION_RUNNING
+_reconciled_task_outcome = _task_evidence.reconciled_task_outcome
 
 
 def _turn_outcome_from_capability_verdict(verdict: Any) -> str:
@@ -9200,88 +9182,6 @@ class Model:
                 or receipt.get("request_id") != request_id):
             return None
         return receipt
-
-    async def _reconcile_deferred_task_receipt(self, receipt: dict[str, Any]) -> dict[str, Any] | None:
-        """One control-plane read of a deferred task's actual outcome.
-
-        The deferral bounds a turn because the result was unobserved (no stacking of tasks
-        the operator has not seen the result of). By the time the wrapper builds the handback the
-        task has often already completed; a single bounded read at that boundary either delivers
-        the real outcome — removing both the false "unconfirmed" label and the pointless forced
-        end — or confirms the task is still in flight, in which case the caller keeps today's
-        designed cap. Read-only: this never issues, re-issues, or mutates target state.
-
-        Output rows can land in the same second the handback runs, after the task record already says
-        it finished, so an unfinished or row-less observation is re-read a few times within a short
-        bounded window, and a row-less read takes completion from the task record itself.
-
-        Returns {"status", "completed", "excerpt"} or None when the outcome is still unresolved.
-        """
-        mythic_client = getattr(self, "mythic_client", None)
-        task_id = receipt.get("task_display_id")
-        if mythic_client is None or task_id is None:
-            return None
-        # The internal row reader bypasses the model-facing re-read clamp, which would otherwise count
-        # these reconciliation reads against the worker's own later read of the same failed task.
-        rows_reader = getattr(mythic_client, "_task_output_rows", None)
-        reader = getattr(mythic_client, "get_all_task_output_by_task_id", None)
-        if not callable(rows_reader) and reader is None:
-            return None
-        record_reader = getattr(mythic_client, "_task_record_state", None)
-        observed: dict[str, Any] | None = None
-        observed_rows = False
-        for delay in (0.0, *_DEFERRED_RECONCILE_RETRY_DELAYS):
-            if delay:
-                await asyncio.sleep(delay)
-            try:
-                if callable(rows_reader):
-                    raw, _cache_hit = await asyncio.wait_for(rows_reader(task_id), timeout=15)
-                else:
-                    raw = await asyncio.wait_for(reader(task_id=task_id), timeout=15)
-            except Exception as e:
-                logger.warning(f"Deferred-task receipt reconciliation read failed for task {task_id}: {type(e).__name__}: {e}")
-                return observed
-            try:
-                rows = json.loads(raw) if isinstance(raw, str) else raw
-            except (TypeError, ValueError) as e:
-                logger.warning(f"Deferred-task receipt reconciliation read returned unparseable output for task {task_id}: {e}")
-                return observed
-            # The output tool wraps its rows as {"provenance": ..., "task_output": [rows]}.
-            if isinstance(rows, dict):
-                rows = rows.get("task_output")
-            if isinstance(rows, list) and rows:
-                task_fields = rows[-1].get("task") if isinstance(rows[-1], dict) else None
-                status = str((task_fields or {}).get("status") or "").strip().casefold()
-                completed = (task_fields or {}).get("completed")
-                if type(completed) is not bool:
-                    completed = status in {"success", "completed", "complete"}
-                excerpt_parts = [
-                    str(row.get("response_text") or "").strip()
-                    for row in rows
-                    if isinstance(row, dict) and str(row.get("response_text") or "").strip()
-                ]
-                observed = {"status": status, "completed": completed,
-                            "excerpt": "\n".join(excerpt_parts).strip()}
-                observed_rows = True
-            elif callable(record_reader):
-                try:
-                    record = await asyncio.wait_for(record_reader(task_id), timeout=15)
-                except Exception as e:
-                    logger.warning(f"Deferred-task record read failed for task {task_id}: {type(e).__name__}: {e}")
-                    record = None
-                if isinstance(record, dict) and record.get("completed") is not None:
-                    observed = {"status": str(record.get("status") or ""),
-                                "completed": record["completed"] is True, "excerpt": ""}
-            # Finished with its output in hand: done. A record-only completion keeps re-reading so the
-            # handback can still carry the output if its rows land within the window. Mythic sets the completed
-            # flag before it runs the agent's completion function, so a settling status keeps re-reading too.
-            if observed is not None and observed_rows and not _task_evidence.is_settling(
-                _task_evidence.TaskRecord(
-                    task_id=str(task_id), completed=observed["completed"], status=observed["status"],
-                )
-            ):
-                break
-        return observed
 
     def _install_turn_authority(self, authority: TurnAuthority) -> None:
         self._turn_authority = authority
@@ -13406,7 +13306,7 @@ class Model:
                 # no-stacking rationale does not hold once the result is in hand, and any
                 # next action still passes its own HITL card). A genuinely pending/failed-read
                 # task keeps the designed turn cap.
-                reconcile = await self._reconcile_deferred_task_receipt(pending_receipt)
+                reconcile = await self.mythic_client._reconcile_deferred_task_receipt(pending_receipt)
                 if reconcile is not None and reconcile.get("completed") is True:
                     reconcile_status = str(reconcile.get("status") or "")
                     outcome = _reconciled_task_outcome(reconcile_status)
@@ -13453,7 +13353,9 @@ class Model:
                     )
                     _tag_msg(resolved_msg, self._next_seq())
                     try:
-                        self.mythic_client._deferred_task_receipt = None
+                        self.mythic_client._clear_deferred_task_receipt(
+                            pending_receipt, reconcile, outcome,
+                        )
                     except Exception:
                         pass
                     reconciled_deferred = {

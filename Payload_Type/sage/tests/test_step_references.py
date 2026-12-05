@@ -390,7 +390,9 @@ def test_a_pending_step_keeps_its_checkpoint_and_references_the_running_task(mon
     from langchain_core.messages import HumanMessage
     from tests.test_supervised_pending_handoff import _handback_model, _operator_wrapped
 
-    monkeypatch.setattr(model_module, "_DEFERRED_RECONCILE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    from ai.langgraph import mythic_tools as mythic_tools_module
+
+    monkeypatch.setattr(mythic_tools_module, "_DEFERRED_RECONCILE_RETRY_DELAYS", (0.0, 0.0, 0.0))
 
     async def run():
         model, tools = _handback_model("chat:step-references:request:pending")

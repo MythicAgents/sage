@@ -184,6 +184,27 @@ def is_settling(record: TaskRecord | None) -> bool:
     return record.completed is not True or record.status.strip().casefold() in MYTHIC_SETTLING_STATES
 
 
+# A finished task whose agent-side completion function raised: the task ran and returned output, but the agent's
+# post-processing (for example registering credentials or files in Mythic) did not complete.
+RECONCILED_COMPLETED_WITH_AGENT_ERROR = "completed_with_agent_error"
+
+# A task Mythic marked completed but was still finishing when the last read ended (Mythic sets the completed flag
+# before it runs the agent's completion function): its output is in hand, its post-processing result is not.
+RECONCILED_COMPLETION_FUNCTION_RUNNING = "completed_completion_function_running"
+
+
+def reconciled_task_outcome(status: str) -> str:
+    """Classify a finished deferred task's Mythic status (the handback summary and the deferral cap share it)."""
+    text = str(status or "").strip().casefold()
+    if text in MYTHIC_SETTLING_STATES:
+        return RECONCILED_COMPLETION_FUNCTION_RUNNING
+    if text.startswith("error") and "completion function" in text:
+        return RECONCILED_COMPLETED_WITH_AGENT_ERROR
+    if text in {"error", "failed", "timeout"} or text.startswith(("error:", "error ")):
+        return "failed"
+    return "completed"
+
+
 # --- canonical effect identity ----------------------------------------------------------------------------------
 
 ACCOUNT_SECRET = "account-secret"

@@ -17,12 +17,13 @@ from langgraph.graph import END
 from langgraph.types import Command
 
 from ai.langgraph import model as model_module
+from ai.langgraph import mythic_tools as mythic_tools_module
 from tests.test_supervised_pending_handoff import _handback_model, _operator_wrapped
 
 
 @pytest.fixture(autouse=True)
 def _no_wait(monkeypatch):
-    monkeypatch.setattr(model_module, "_DEFERRED_RECONCILE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(mythic_tools_module, "_DEFERRED_RECONCILE_RETRY_DELAYS", (0.0, 0.0, 0.0))
 
 
 def _rows(text, *, status="success", completed=True):
@@ -85,7 +86,7 @@ def test_record_says_finished_with_no_rows_in_the_window_still_continues():
     result, tools = _handback("record-only", reader, record)
     assert isinstance(result, Command) and result.goto == "Supervisor"
     assert "returned no output text" in str(_reconciled(result)[0].content)
-    assert reader.await_count == 1 + len(model_module._DEFERRED_RECONCILE_RETRY_DELAYS)
+    assert reader.await_count == 1 + len(mythic_tools_module._DEFERRED_RECONCILE_RETRY_DELAYS)
 
 
 def test_failed_completion_function_is_its_own_outcome_and_the_turn_continues():
@@ -174,18 +175,14 @@ def test_record_read_is_scoped_to_the_exact_task_display_id():
 
 def test_public_output_tool_envelope_is_unwrapped_when_only_it_is_available():
     """The model-facing tool wraps rows as {"provenance", "task_output"}; the fallback reads through it."""
-    from ai.langgraph.model import Model
-
     envelope = json.dumps({"provenance": {"task_id": 4242}, "task_output": json.loads(
         _rows("[*] replicated account output")
     )})
 
-    class _Client:
-        get_all_task_output_by_task_id = AsyncMock(return_value=envelope)
-
-    model = object.__new__(Model)
-    model.mythic_client = _Client()
-    observed = asyncio.run(model._reconcile_deferred_task_receipt({"task_display_id": 4242}))
+    tools = mythic_tools_module.MythicTools(agent_task_id="envelope-only")
+    tools._task_output_rows = None  # only the model-facing output tool is available
+    tools.get_all_task_output_by_task_id = AsyncMock(return_value=envelope)
+    observed = asyncio.run(tools._reconcile_deferred_task_receipt({"task_display_id": 4242}))
     assert observed["completed"] is True and observed["status"] == "success"
     assert "replicated account output" in observed["excerpt"]
 
@@ -209,7 +206,7 @@ def test_production_shape_through_the_real_tools_reaches_the_excerpt(monkeypatch
 
     async def run():
         model, tools = _handback_model("chat:deferred-reconcile:request:real-shape")
-        observed = await model._reconcile_deferred_task_receipt({"task_display_id": 4242})
+        observed = await tools._reconcile_deferred_task_receipt({"task_display_id": 4242})
         return observed, tools
 
     observed, tools = asyncio.run(run())
@@ -307,7 +304,7 @@ def test_task_still_settling_for_the_whole_window_continues_with_its_own_outcome
     assert "may not be in Mythic yet" in content
     assert "replicated account output" in content
     assert "not reached a terminal state" not in content
-    assert reader.await_count == 1 + len(model_module._DEFERRED_RECONCILE_RETRY_DELAYS)
+    assert reader.await_count == 1 + len(mythic_tools_module._DEFERRED_RECONCILE_RETRY_DELAYS)
 
 
 @pytest.mark.parametrize("settling", sorted(MYTHIC_SETTLING_STATES))
