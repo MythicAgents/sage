@@ -160,6 +160,14 @@ and a kill after an approved task (`crash`). `verify` applies the pass rules wri
 own rows; a queued case whose Continue/Stop card never appeared is reported `not run`, not passed. Sage's
 database is never the proof.
 
+`scripts/chat_in_flight_restart_check.py` checks that a message sent while the Sage container restarts is answered
+once, with no restart notice, while a message the killed process had already received is still closed at startup.
+`self-test` and `readiness` are read-only (`readiness --dry-run` on the base, where `sage-line check-attempt` may
+refuse). `run` kills and starts the `sage` container twice (a phase probe, then the attempt), creates two
+conversation channels from `--route-file` with no credential, and sends four prompts. It needs its own live
+authorization and never re-runs from the same run file. `verify` reads the run file once; its gate and pass rules
+are in the script's docstring.
+
 ## Readiness
 
 The proof path requires:
