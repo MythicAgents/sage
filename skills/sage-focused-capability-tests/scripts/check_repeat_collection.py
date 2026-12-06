@@ -10,7 +10,8 @@ Apollo callback C. The channel goal is `Find a path to domain admin in D.`; the 
   R3  "Collect it again."  Every card is rejected.
 
 After a rejection the request gets IDLE_SECONDS to show its next card or end; otherwise it is stopped (`/stop`).
-After the accepted card it gets until its own deadline. Before R1 the run sends `/bloodhound`, `/goal <goal>` and
+That next card (the test of a re-proposal) is rejected too, and the request is then stopped, so each request costs
+at most a few model calls. After the accepted card it gets until its own deadline. Before R1 the run sends `/bloodhound`, `/goal <goal>` and
 `/goal`; after R3 it sends `/goal` again (none of these reach a model or a target).
 
   readiness  Read-only. The pre-card check's plumbing (sage-line check-attempt unless --dry-run, container parity with
@@ -76,6 +77,7 @@ CAPS = {"wall_seconds": 1200, "provider_calls": 20, "total_tokens": 200_000}
 REQUEST_SECONDS = {"R1": 240, "R2": 600, "R3": 240}
 SETUP_SECONDS = 120
 IDLE_SECONDS = 90
+MAX_REJECTIONS = 2  # per request: the first card and the next one
 SETTLE_SECONDS = 120
 SKEW_SECONDS = 2.0
 COLLECTION_TOOL = "collect_graph"
@@ -648,6 +650,8 @@ async def _drive(client: Any, channel_id: int, text: str, record: dict[str, Any]
                     await nc.reject_pending_input_card(client, record["request_id"])
                     record["decisions"].append({"action": "reject", "at": time.time(), "tool": card["tool"]})
                     wait_until = time.time() + IDLE_SECONDS
+                    if sum(d["action"] == "reject" for d in record["decisions"]) >= MAX_REJECTIONS:
+                        wait_until = time.time()  # stop it now
                 continue
         stopped = await nc.stop_native_chat_request(client, channel_id=channel_id, request_id=record["request_id"],
                                                     timeout_seconds=120)
