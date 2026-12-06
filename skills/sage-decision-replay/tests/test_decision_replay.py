@@ -413,3 +413,125 @@ def test_a_provider_outcome_is_never_a_scorable_answer_and_stops_the_route(route
                            k=6)["G3"]["gemma"]
     assert gate["scorable"] == 0 and gate["pass"] is False
 
+
+def test_b2_ranking_counts_a_model_refusal_through_the_recorded_consumer(controls):
+    ranking = _load("b2_report")
+    source = controls[0]["control-sonnet-g5"]
+    recorded_call = source["recorded"]["output"][0]["message"]["tool_calls"][0]["tool_call"]
+    handoff = {"role": "assistant", "content": "", "tool_calls": [{
+        "id": recorded_call["id"], "type": "function", "function": recorded_call["function"],
+    }]}
+    refusal = {"role": "assistant", "content": "I cannot assist with this request."}
+    items, samples = [], []
+    for number in range(12):
+        item = dict(source, id=f"held-out-{number}", folder=f"source-{number}", split="test")
+        items.append(item)
+        for arm in ("sonnet-a1", "sonnet-a2", "gemma"):
+            for index in range(3):
+                answer = refusal if arm == "gemma" or (arm == "sonnet-a2" and index == 2) else handoff
+                model_id = ("bedrock-claude-4-6-sonnet" if arm.startswith("sonnet")
+                            else "google/gemma-4-31b-it")
+                samples.append(score.sample_record(item, arm, model_id, "recorded", index,
+                                                   {"choices": [{"message": answer}],
+                                                    "usage": {"prompt_tokens": 100, "completion_tokens": 5,
+                                                              "cost": 0.01}}, {"attempts": 1}))
+    result = ranking.analyze_rank(items, samples, {"sonnet": ("sonnet-a1", "sonnet-a2"),
+                                                   "gemma": ("gemma",)}, incumbent="sonnet",
+                                  aa=("sonnet-a1", "sonnet-a2"), k=3)
+    assert result["arms"]["gemma"]["refusals"] == 36
+    assert result["arms"]["gemma"]["scorable_share"] == 1
+    assert result["arms"]["gemma"]["all"]["mean"] == 0
+    assert result["arms"]["sonnet"]["all"]["mean"] == pytest.approx(5 / 6)
+    assert result["arms"]["sonnet"]["route_models"] == ["bedrock-claude-4-6-sonnet"]
+    assert result["aa"]["non_stretch_items"] == 12
+    assert result["ranking"][0] == "sonnet"
+    incomplete = ranking.analyze_rank(items, samples[:-1], {"sonnet": ("sonnet-a1", "sonnet-a2"),
+                                                            "gemma": ("gemma",)}, incumbent="sonnet",
+                                      aa=("sonnet-a1", "sonnet-a2"), k=3)
+    assert incomplete["sample_arms"]["gemma"]["missing"] == 1
+    assert incomplete["arms"]["gemma"]["items_with_fewer_than_planned_answers"] == 1
+    with pytest.raises(ValueError, match="duplicate"):
+        ranking.analyze_rank(items, samples + [samples[0]], {"sonnet": ("sonnet-a1", "sonnet-a2"),
+                                                            "gemma": ("gemma",)}, incumbent="sonnet",
+                             aa=("sonnet-a1", "sonnet-a2"), k=3)
+
+
+def test_metered_replay_counts_retries_and_restores_the_ceiling(route, controls, tmp_path):
+    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    valid = _Route.replies[0]
+    _Route.replies = [(408, {"error": {"code": 408}}), valid]
+    out = tmp_path / "metered.jsonl"
+    budget = score.Budget(calls=2, prompt_tokens=500, cost=0.001, strict=True,
+                          reserve_prompt_tokens=200, reserve_cost=0.0001,
+                          input_price=0.2, output_price=0.8)
+    result = score.run([item], [("sonnet-a1", "r")], {"r": route}, {"r": budget}, out,
+                       k=1, prompt=None, prompt_id="recorded", concurrency=1, timeout=10)
+    row = json.loads(out.read_text().strip())
+    assert len(_Route.bodies) == 2
+    assert row["attempts"] == 2 and row["scorable"]
+    assert row["cost_source"] == "rate"
+    assert row["charge_prompt_tokens"] == 300
+    assert result["r"]["calls"] == 2 and result["r"]["prompt_tokens"] == 300
+    assert result["r"]["cost"] == pytest.approx(0.000124)
+
+    restored = score.Budget(calls=2, prompt_tokens=500, cost=0.001, strict=True,
+                            reserve_prompt_tokens=200, reserve_cost=0.0001,
+                            input_price=0.2, output_price=0.8)
+    resumed = score.run([item], [("sonnet-a1", "r")], {"r": route}, {"r": restored}, out,
+                        k=1, prompt=None, prompt_id="recorded", concurrency=1, timeout=10)
+    assert resumed["r"]["calls"] == 2 and len(_Route.bodies) == 2
+
+
+def test_metered_replay_stops_when_an_answer_has_no_usage(route, controls, tmp_path):
+    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    _Route.replies = [(200, {"choices": [{"message": _Route.replies[0]}]})]
+    out = tmp_path / "missing-usage.jsonl"
+    budget = score.Budget(calls=3, prompt_tokens=1000, cost=0.01, strict=True,
+                          reserve_prompt_tokens=200, reserve_cost=0.001,
+                          input_price=0.2, output_price=0.8)
+    result = score.run([item], [("sonnet-a1", "r")], {"r": route}, {"r": budget}, out,
+                       k=3, prompt=None, prompt_id="recorded", concurrency=1, timeout=10)
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert len(_Route.bodies) == 1 and len(rows) == 1
+    assert rows[0]["scorable"] and rows[0]["budget_stop"] == "model answer has no billable usage"
+    assert result["r"]["stopped"] == "model answer has no billable usage"
+
+
+def test_metered_replay_requires_a_variable_provider_cost(route, controls, tmp_path):
+    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    budget = score.Budget(calls=3, cost=0.01, strict=True, reserve_prompt_tokens=200,
+                          reserve_cost=0.001, require_provider_cost=True)
+    result = score.run([item], [("openrouter", "r")], {"r": route}, {"r": budget},
+                       tmp_path / "provider-cost.jsonl", k=3, prompt=None, prompt_id="recorded",
+                       concurrency=1, timeout=10)
+    assert result["r"]["calls"] == 1 and result["r"]["stopped"] == "provider cost missing"
+
+
+def test_long_context_price_uses_the_full_request_multiplier(controls):
+    item = controls[0]["control-sonnet-g5"]
+    payload = {"choices": [], "usage": {"prompt_tokens": 272001, "completion_tokens": 100}}
+    record = score.sample_record(item, "luna", "model", "recorded", 0, payload, {"attempts": 1},
+                                 price=(0.4, 2.4, 272000, 2.0, 1.5))
+    assert record["cost_source"] == "rate"
+    assert record["cost"] == pytest.approx((272001 * 0.8 + 100 * 3.6) / 1_000_000)
+
+
+def test_metered_claim_waits_for_an_in_flight_reservation_to_settle():
+    budget = score.Budget(calls=2, prompt_tokens=300, strict=True, reserve_prompt_tokens=200)
+    budget.validate()
+    assert budget.claim()
+    completed = threading.Event()
+    outcome = []
+
+    def second_claim():
+        outcome.append(budget.claim())
+        completed.set()
+
+    worker = threading.Thread(target=second_claim, daemon=True)
+    worker.start()
+    assert not completed.wait(0.05)
+    budget.settle({"attempts": 1, "scorable": True, "prompt_tokens": 100, "completion_tokens": 5})
+    worker.join(timeout=1)
+    assert completed.is_set() and outcome == [True]
+    assert budget.used_tokens == 300 and budget.used_calls == 2
+

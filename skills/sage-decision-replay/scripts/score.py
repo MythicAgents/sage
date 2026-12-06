@@ -4,7 +4,8 @@
   score.py ready  --route NAME=ENV_FILE:BLOCK:MODEL [...] [--certs-dir DIR]
   score.py run    --items items.jsonl --out samples.jsonl --arm ARM=ROUTE [...] --route ... [--split val]
                   [--k 3] [--prompt supervisor=FILE] [--budget ROUTE=CALLS:PROMPT_TOKENS:COST_USD ...]
-                  [--concurrency 4] [--timeout 120]
+                  [--reserve ROUTE=PROMPT_TOKENS:COST_USD ...] [--price ROUTE=INPUT:OUTPUT ...]
+                  [--require-provider-cost ROUTE ...] [--concurrency 4] [--timeout 120]
   score.py pseudo --items items.jsonl --out samples.jsonl --arm ARM [...] [--split val] [--k 3]
 
 `ready` proves each route with a keyed `GET <endpoint>/models` (status code and whether the model is listed; never
@@ -15,11 +16,17 @@ calls), which exercises the analyzer end to end.
 
 A route is `ENV_FILE:BLOCK:MODEL`: the provider block's `API_ENDPOINT` and `API_KEY` are read from that env file
 (keys may be commented out within the block). Paths come from the operator; none is written here.
+`--reserve` activates metered accounting for that route. Its per-HTTP-attempt prompt and dollar reservations cover
+concurrent calls and retries before they start; returned usage settles them. An answer without usable usage stops the
+route. `--price` supplies uncached per-million input/output rates when the provider returns token counts but no cost.
+Variable-price routes use `--require-provider-cost` to require their returned `usage.cost`. A resumed metered run
+restores the prior charges before accepting another call.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import ssl
 import sys
@@ -129,12 +136,15 @@ def request_body(item: dict, route: Route, messages: list[dict]) -> dict:
     return body
 
 
-def send(route: Route, body: dict, timeout: float) -> tuple[dict | None, dict]:
+def send(route: Route, body: dict, timeout: float, retry_claim: Any = None) -> tuple[dict | None, dict]:
     """(response json or None, meta) with one retry on a transport error, timeout (408), 429 or 5xx. Any HTTP error
     returns None: only a model's answer is scorable, never a provider's refusal of the request."""
     data = json.dumps(body).encode()
     meta: dict[str, Any] = {"attempts": 0}
     for attempt in range(2):
+        if attempt and retry_claim is not None and not retry_claim():
+            meta["error"] = "budget exhausted before retry"
+            return None, meta
         meta["attempts"] = attempt + 1
         request = urllib.request.Request(route.endpoint + "/chat/completions", data=data, headers={
             "Authorization": "Bearer " + route.key, "Content-Type": "application/json"})
@@ -159,26 +169,47 @@ def send(route: Route, body: dict, timeout: float) -> tuple[dict | None, dict]:
 
 
 def sample_record(item: dict, arm: str, model: str, prompt_id: str, index: int, payload: dict | None,
-                  meta: dict) -> dict:
+                  meta: dict, price: tuple[float, float, int | None, float, float] | None = None) -> dict:
     """One sample: the raw choice, the consumer's verdict, pass/fail and accounting. Never raises."""
     record: dict[str, Any] = {"item": item["id"], "folder": item["folder"], "arm": arm, "model": model,
                               "prompt": prompt_id, "sample": index, "latency_ms": meta.get("latency_ms"),
                               "attempts": meta.get("attempts")}
-    usage = (payload or {}).get("usage") or {}
-    record.update({"prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
-                   "cost": usage.get("cost")})
-    choices = (payload or {}).get("choices")
+    payload = payload if isinstance(payload, dict) else {}
+    usage = payload.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    try:
+        prompt_tokens = int(usage["prompt_tokens"]) if usage.get("prompt_tokens") is not None else None
+        completion_tokens = int(usage["completion_tokens"]) if usage.get("completion_tokens") is not None else None
+        cost = float(usage["cost"]) if usage.get("cost") is not None else None
+        if prompt_tokens is not None and prompt_tokens < 0 or completion_tokens is not None and completion_tokens < 0:
+            raise ValueError("negative token usage")
+        if cost is not None and (cost < 0 or not math.isfinite(cost)):
+            raise ValueError("invalid cost")
+    except (TypeError, ValueError):
+        prompt_tokens = completion_tokens = cost = None
+    cost_source = "provider" if cost is not None else None
+    if cost is None and price is not None and prompt_tokens is not None and completion_tokens is not None:
+        input_rate, output_rate, long_threshold, input_multiplier, output_multiplier = price
+        if long_threshold is not None and prompt_tokens > long_threshold:
+            input_rate *= input_multiplier
+            output_rate *= output_multiplier
+        cost = (prompt_tokens * input_rate + completion_tokens * output_rate) / 1_000_000
+        cost_source = "rate"
+    record.update({"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                   "cost": cost, "cost_source": cost_source})
+    choices = payload.get("choices")
     choice = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
-    if not isinstance(choice, dict) or (payload or {}).get("error"):
+    if not isinstance(choice, dict) or payload.get("error"):
         # Scorable means the model answered: a 2xx response carrying a choice. Anything else counts toward the
         # route's consecutive-error stop and against G3.
-        error = meta.get("error") or ("provider error in a 2xx response" if (payload or {}).get("error")
+        error = meta.get("error") or ("provider error in a 2xx response" if payload.get("error")
                                       else "no choice in the response")
         record.update({"scorable": False, "pass": False, "verdict": {"admitted": False, "errors": [error]},
                        "verdict_text": f"not scorable: {error}", "error": error})
         return record
     try:
-        record["raw"] = {"content": choice.get("content"), "tool_calls": choice.get("tool_calls")}
+        record["raw"] = {"content": choice.get("content"), "tool_calls": choice.get("tool_calls"),
+                         "refusal": choice.get("refusal")}
         verdict = consumer.judge(consumer.ConsumerState.from_json(item["state"]),
                                  consumer.message_from_response(choice))
         record.update({"scorable": True, "verdict": verdict, "pass": consumer.passes(item["oracle"], verdict),
@@ -198,38 +229,144 @@ class Budget:
     calls: int | None = None
     prompt_tokens: int | None = None
     cost: float | None = None
+    strict: bool = False
+    reserve_prompt_tokens: int = 0
+    reserve_cost: float = 0.0
+    input_price: float | None = None
+    output_price: float | None = None
+    require_provider_cost: bool = False
+    long_context_threshold: int | None = None
+    long_input_multiplier: float = 1.0
+    long_output_multiplier: float = 1.0
     used_calls: int = 0
     used_tokens: int = 0
     used_cost: float = 0.0
     consecutive_errors: int = 0
     stopped: str = ""
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    condition: threading.Condition = field(init=False, repr=False)
+    in_flight: int = 0
 
-    def claim(self) -> bool:
-        with self.lock:
-            if self.stopped:
-                return False
-            if self.calls is not None and self.used_calls >= self.calls:
-                self.stopped = "call ceiling"
-            elif self.prompt_tokens is not None and self.used_tokens >= self.prompt_tokens:
-                self.stopped = "prompt-token ceiling"
-            elif self.cost is not None and self.used_cost >= self.cost:
-                self.stopped = "cost ceiling"
-            if self.stopped:
-                return False
-            self.used_calls += 1
-            return True
+    def __post_init__(self) -> None:
+        self.condition = threading.Condition(self.lock)
+
+    def validate(self) -> None:
+        numbers = (self.cost, self.reserve_cost, self.input_price, self.output_price,
+                   self.long_input_multiplier, self.long_output_multiplier)
+        if any(value is not None and (not math.isfinite(value) or value < 0) for value in numbers):
+            raise ValueError("metered replay prices and dollar ceilings must be finite and nonnegative")
+        if self.strict and (self.calls is None or self.reserve_prompt_tokens <= 0 or
+                            (self.cost is not None and self.reserve_cost <= 0)):
+            raise ValueError("metered replay needs a call ceiling and positive per-attempt reservations")
+        if self.strict and self.cost is not None and not self.require_provider_cost and (
+                self.input_price is None or self.output_price is None):
+            raise ValueError("metered replay with a dollar ceiling needs input and output prices")
+        if self.strict and (self.input_price is not None and self.input_price < 0 or
+                            self.output_price is not None and self.output_price < 0 or
+                            self.long_context_threshold is not None and self.long_context_threshold <= 0 or
+                            self.long_input_multiplier < 1 or self.long_output_multiplier < 1):
+            raise ValueError("metered prices and long-context multipliers must be conservative")
+
+    def claim(self, *, wait_for_in_flight: bool = True, deadline: float | None = None,
+              max_attempt_duration: float = 0.0) -> bool:
+        with self.condition:
+            while not self.stopped:
+                if deadline is not None and time.monotonic() + max_attempt_duration > deadline:
+                    self.stopped = "wall ceiling"
+                    break
+                if self.calls is not None and self.used_calls >= self.calls:
+                    self.stopped = "call ceiling"
+                    break
+                token_full = self.prompt_tokens is not None and (
+                    self.used_tokens + self.reserve_prompt_tokens > self.prompt_tokens
+                    if self.strict else self.used_tokens >= self.prompt_tokens)
+                cost_full = self.cost is not None and (
+                    self.used_cost + self.reserve_cost > self.cost
+                    if self.strict else self.used_cost >= self.cost)
+                if token_full or cost_full:
+                    if self.strict and self.in_flight:
+                        if wait_for_in_flight:
+                            remaining = (deadline - time.monotonic() - max_attempt_duration
+                                         if deadline is not None else None)
+                            self.condition.wait(timeout=remaining)
+                            continue
+                        return False
+                    self.stopped = "prompt-token ceiling" if token_full else "cost ceiling"
+                    break
+                self.used_calls += 1
+                if self.strict:
+                    self.used_tokens += self.reserve_prompt_tokens
+                    self.used_cost += self.reserve_cost
+                    self.in_flight += 1
+                return True
+            self.condition.notify_all()
+            return False
 
     def settle(self, record: dict) -> None:
-        with self.lock:
-            self.used_tokens += int(record.get("prompt_tokens") or 0)
-            self.used_cost += float(record.get("cost") or 0.0)
+        with self.condition:
+            if self.strict:
+                attempts = int(record.get("attempts") or 0)
+                prompt = record.get("prompt_tokens")
+                completion = record.get("completion_tokens")
+                cost = record.get("cost")
+                has_usage = prompt is not None and completion is not None and (
+                    self.cost is None or cost is not None) and (
+                    not self.require_provider_cost or record.get("cost_source") == "provider")
+                if has_usage:
+                    prompt = int(prompt)
+                    self.used_tokens += prompt - self.reserve_prompt_tokens
+                    if cost is not None:
+                        self.used_cost += float(cost) - self.reserve_cost
+                    if prompt > self.reserve_prompt_tokens or (
+                            cost is not None and float(cost) > self.reserve_cost):
+                        self.stopped = "per-attempt reservation exceeded"
+                elif record.get("scorable"):
+                    self.stopped = ("provider cost missing" if self.require_provider_cost and
+                                    record.get("cost_source") != "provider"
+                                    else "model answer has no billable usage")
+                record["charge_prompt_tokens"] = (
+                    (attempts - 1) * self.reserve_prompt_tokens + int(prompt)
+                    if has_usage else attempts * self.reserve_prompt_tokens)
+                record["charge_cost"] = (
+                    (attempts - 1) * self.reserve_cost + float(cost)
+                    if has_usage and cost is not None else attempts * self.reserve_cost)
+                if self.prompt_tokens is not None and self.used_tokens > self.prompt_tokens:
+                    self.stopped = "prompt-token ceiling exceeded"
+                if self.cost is not None and self.used_cost > self.cost:
+                    self.stopped = "cost ceiling exceeded"
+                self.in_flight -= attempts
+                if self.in_flight < 0:
+                    raise ValueError("metered replay settled more attempts than it claimed")
+            else:
+                self.used_tokens += int(record.get("prompt_tokens") or 0)
+                self.used_cost += float(record.get("cost") or 0.0)
             if record.get("scorable"):
                 self.consecutive_errors = 0
             else:
                 self.consecutive_errors += 1
                 if self.consecutive_errors >= STOP_AFTER_ERRORS:
                     self.stopped = f"{STOP_AFTER_ERRORS} consecutive errors"
+            if self.strict:
+                record["budget_stop"] = self.stopped
+            self.condition.notify_all()
+
+    def restore(self, record: dict) -> None:
+        if not self.strict:
+            return
+        if "charge_prompt_tokens" not in record or "charge_cost" not in record:
+            raise ValueError("existing sample lacks metered charges; cannot resume under a ceiling")
+        self.used_calls += int(record.get("attempts") or 0)
+        self.used_tokens += int(record["charge_prompt_tokens"])
+        self.used_cost += float(record["charge_cost"])
+        self.consecutive_errors = 0 if record.get("scorable") else self.consecutive_errors + 1
+        if record.get("budget_stop"):
+            self.stopped = str(record["budget_stop"])
+        if self.consecutive_errors >= STOP_AFTER_ERRORS:
+            self.stopped = f"{STOP_AFTER_ERRORS} consecutive errors"
+        if ((self.calls is not None and self.used_calls > self.calls) or
+            (self.prompt_tokens is not None and self.used_tokens > self.prompt_tokens) or
+            (self.cost is not None and self.used_cost > self.cost)):
+            raise ValueError("existing samples exceed the route ceiling")
 
 
 def parse_budget(spec: str) -> tuple[str, Budget]:
@@ -266,14 +403,38 @@ def plan_tasks(items: Iterable[dict], arms: list[tuple[str, str]], k: int,
 
 
 def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route], budgets: dict[str, Budget],
-        out: Path, *, k: int, prompt: str | None, prompt_id: str, concurrency: int, timeout: float) -> dict:
+        out: Path, *, k: int, prompt: str | None, prompt_id: str, concurrency: int, timeout: float,
+        wall_seconds: float | None = None) -> dict:
     for _arm, route_name in arms:
         budgets.setdefault(route_name, Budget())
+        budgets[route_name].validate()
+    arm_routes = dict(arms)
+    if len(arm_routes) != len(arms):
+        raise ValueError("arm names must be unique")
+    ids = {item["id"] for item in items}
+    seen_existing: set[tuple[str, str, int]] = set()
+    if out.exists():
+        for line in out.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            previous = json.loads(line)
+            route_name = arm_routes.get(previous["arm"])
+            if route_name is not None:
+                key = (previous["item"], previous["arm"], int(previous["sample"]))
+                if previous["item"] not in ids or not 0 <= int(previous["sample"]) < k or key in seen_existing:
+                    raise ValueError("existing sample has an unknown or duplicate item or sample index")
+                seen_existing.add(key)
+            if route_name is not None and budgets[route_name].strict:
+                if previous.get("route") != route_name or previous.get("model") != routes[route_name].model or \
+                        previous.get("prompt") != prompt_id:
+                    raise ValueError("existing sample has a different route, model or prompt")
+                budgets[route_name].restore(previous)
     tasks = plan_tasks(items, arms, k, done_keys(out))
     by_route: dict[str, list] = defaultdict(list)
     for task in tasks:
         by_route[task[2]].append(task)
     write_lock = threading.Lock()
+    deadline = time.monotonic() + wall_seconds if wall_seconds is not None else None
     out.parent.mkdir(parents=True, exist_ok=True)
     handle = out.open("a", encoding="utf-8")
 
@@ -281,10 +442,19 @@ def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route]
         item, arm, route_name, index = task
         route = routes[route_name]
         budget = budgets[route_name]
-        if not budget.claim():
+        body = request_body(item, route, apply_prompt(item, prompt))
+        json.dumps(body)
+        if not budget.claim(deadline=deadline, max_attempt_duration=2 * timeout):
             return
-        payload, meta = send(route, request_body(item, route, apply_prompt(item, prompt)), timeout)
-        record = sample_record(item, arm, route.model, prompt_id, index, payload, meta)
+        def retry_claim() -> bool:
+            return budget.claim(wait_for_in_flight=False, deadline=deadline, max_attempt_duration=timeout)
+        payload, meta = send(route, body, timeout,
+                             retry_claim=retry_claim if budget.strict else None)
+        price = (budget.input_price, budget.output_price, budget.long_context_threshold,
+                 budget.long_input_multiplier, budget.long_output_multiplier) if budget.input_price is not None and \
+            budget.output_price is not None else None
+        record = sample_record(item, arm, route.model, prompt_id, index, payload, meta, price=price)
+        record["route"] = route_name
         budget.settle(record)
         with write_lock:
             handle.write(json.dumps(record, sort_keys=True) + "\n")
@@ -300,7 +470,7 @@ def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route]
             pool.shutdown(wait=True)
         handle.close()
     return {name: {"calls": budget.used_calls, "prompt_tokens": budget.used_tokens,
-                   "cost": round(budget.used_cost, 4), "stopped": budget.stopped}
+                   "cost": round(budget.used_cost, 8 if budget.strict else 4), "stopped": budget.stopped}
             for name, budget in budgets.items()}
 
 
@@ -348,8 +518,15 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--k", type=int, default=3)
     run_parser.add_argument("--prompt", help="supervisor=FILE: render FILE as prompts/supervisor.md is rendered")
     run_parser.add_argument("--budget", action="append", default=[])
+    run_parser.add_argument("--reserve", action="append", default=[],
+                            help="ROUTE=PROMPT_TOKENS:COST_USD reserved per HTTP attempt, including retries")
+    run_parser.add_argument("--price", action="append", default=[],
+                            help="ROUTE=INPUT_USD_PER_M:OUTPUT_USD_PER_M[:LONG_THRESHOLD:INPUT_MULT:OUTPUT_MULT]")
+    run_parser.add_argument("--require-provider-cost", action="append", default=[],
+                            help="ROUTE whose variable provider price must be returned as usage.cost")
     run_parser.add_argument("--concurrency", type=int, default=4)
     run_parser.add_argument("--timeout", type=float, default=120.0)
+    run_parser.add_argument("--wall-seconds", type=float, default=14400.0)
     pseudo_parser = sub.add_parser("pseudo")
     pseudo_parser.add_argument("--items", type=Path, required=True)
     pseudo_parser.add_argument("--out", type=Path, required=True)
@@ -377,8 +554,38 @@ def main(argv: list[str] | None = None) -> int:
         prompt_id = Path(path).name
     budgets = dict(parse_budget(spec) for spec in args.budget)
     arms = [tuple(spec.split("=", 1)) for spec in args.arm]
+    for spec in args.reserve:
+        name, sep, rest = spec.partition("=")
+        if not sep or name not in budgets:
+            parser.error("--reserve requires a route with --budget")
+        prompt_reserve, sep, cost_reserve = rest.partition(":")
+        if not sep:
+            parser.error("--reserve needs ROUTE=PROMPT_TOKENS:COST_USD")
+        budgets[name].strict = True
+        budgets[name].reserve_prompt_tokens = int(prompt_reserve)
+        budgets[name].reserve_cost = float(cost_reserve)
+    for spec in args.price:
+        name, sep, rest = spec.partition("=")
+        if not sep or name not in budgets:
+            parser.error("--price requires a route with --budget")
+        parts = rest.split(":")
+        if len(parts) not in (2, 5):
+            parser.error("--price needs ROUTE=INPUT:OUTPUT[:LONG_THRESHOLD:INPUT_MULT:OUTPUT_MULT]")
+        budgets[name].input_price = float(parts[0])
+        budgets[name].output_price = float(parts[1])
+        if len(parts) == 5:
+            budgets[name].long_context_threshold = int(parts[2])
+            budgets[name].long_input_multiplier = float(parts[3])
+            budgets[name].long_output_multiplier = float(parts[4])
+    for name in args.require_provider_cost:
+        if name not in budgets:
+            parser.error("--require-provider-cost needs a route with --budget")
+        budgets[name].require_provider_cost = True
+    if args.reserve and (args.concurrency > 4 or args.timeout > 120):
+        parser.error("metered replay is limited to four workers per route and 120 seconds per request")
     summary = run(load_items(args.items, args.split), arms, routes, budgets, args.out, k=args.k, prompt=prompt,
-                  prompt_id=prompt_id, concurrency=args.concurrency, timeout=args.timeout)
+                  prompt_id=prompt_id, concurrency=args.concurrency, timeout=args.timeout,
+                  wall_seconds=args.wall_seconds if args.reserve else None)
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 
