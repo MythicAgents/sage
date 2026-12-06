@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Score decision replay items against model routes, through Sage's own handoff consumer.
+
+  score.py ready  --route NAME=ENV_FILE:BLOCK:MODEL [...] [--certs-dir DIR]
+  score.py run    --items items.jsonl --out samples.jsonl --arm ARM=ROUTE [...] --route ... [--split val]
+                  [--k 3] [--prompt supervisor=FILE] [--budget ROUTE=CALLS:PROMPT_TOKENS:COST_USD ...]
+                  [--concurrency 4] [--timeout 120]
+  score.py pseudo --items items.jsonl --out samples.jsonl --arm ARM [...] [--split val] [--k 3]
+
+`ready` proves each route with a keyed `GET <endpoint>/models` (status code and whether the model is listed; never
+a key). `run` re-sends each item's recorded input (only `model` replaced) k times per arm, judges every response
+with `consumer.judge` and writes one JSON line per sample. Arms are interleaved by item, so a stop leaves comparable
+partial arms; an existing sample line is never re-sent. `pseudo` writes the recorded output as every sample (no
+calls), which exercises the analyzer end to end.
+
+A route is `ENV_FILE:BLOCK:MODEL`: the provider block's `API_ENDPOINT` and `API_KEY` are read from that env file
+(keys may be commented out within the block). Paths come from the operator; none is written here.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import consumer  # noqa: E402
+
+RETRY_STATUSES = {429, 500, 502, 503, 504}
+STOP_AFTER_ERRORS = 10
+
+
+# ── routes ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def read_block(path: Path, name: str) -> dict[str, str]:
+    """The KEY=value pairs under the comment header `# <name>` in an env file; commented keys count."""
+    section = None
+    values: dict[str, str] = {}
+    for raw in Path(path).read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith("#") and "=" not in line and re.match(r"#+\s*[A-Za-z]", line):
+            section = line.lstrip("#").strip()
+            continue
+        match = re.match(r"#?\s*([A-Za-z0-9_]+)\s*=\s*(.*)", line)
+        if match and section == name:
+            values[match.group(1).upper()] = match.group(2).strip().strip('"').strip("'")
+    return values
+
+
+@dataclass
+class Route:
+    name: str
+    endpoint: str
+    key: str = field(repr=False)
+    model: str
+    context: ssl.SSLContext = field(repr=False)
+
+
+def ssl_context(certs_dir: Path | None, scratch: Path) -> ssl.SSLContext:
+    """Sage's trust selection (`ssl_bootstrap.configure_sage_ssl_cert_file`) as an explicit verified context; the
+    combined bundle is written to `scratch`, never into the certs directory."""
+    if certs_dir is None:
+        return ssl.create_default_context()
+    import ssl_bootstrap
+    selected = ssl_bootstrap.configure_sage_ssl_cert_file(
+        certs_dir=certs_dir, combined_bundle_path=scratch / "combined-bundle.pem", environ={})
+    return ssl.create_default_context(cafile=selected) if selected else ssl.create_default_context()
+
+
+def parse_route(spec: str, context: ssl.SSLContext) -> Route:
+    name, _, rest = spec.partition("=")
+    env_file, block, model = rest.split(":", 2)
+    values = read_block(Path(env_file), block)
+    if not values.get("API_ENDPOINT") or not values.get("API_KEY"):
+        raise SystemExit(f"route {name}: block {block!r} has no API_ENDPOINT/API_KEY")
+    return Route(name=name, endpoint=values["API_ENDPOINT"].rstrip("/"), key=values["API_KEY"], model=model,
+                 context=context)
+
+
+def readiness(route: Route) -> dict[str, Any]:
+    """Keyed `GET /models`: status code and whether the route's model is listed. No key is returned."""
+    request = urllib.request.Request(route.endpoint + "/models", headers={"Authorization": "Bearer " + route.key})
+    try:
+        with urllib.request.urlopen(request, context=route.context, timeout=30) as response:
+            body = json.load(response)
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        return {"route": route.name, "status": exc.code, "model_listed": False}
+    except Exception as exc:  # noqa: BLE001 - reported, never raised
+        return {"route": route.name, "status": None, "error": type(exc).__name__, "model_listed": False}
+    ids = {str(row.get("id")) for row in (body.get("data") or []) if isinstance(row, dict)}
+    return {"route": route.name, "status": status, "model_listed": route.model in ids}
+
+
+# ── requests ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def apply_prompt(item: dict, rendered: str | None) -> list[dict]:
+    """The item's messages with the Supervisor prompt (the slot's prefix) replaced by `rendered`; Sage's runtime
+    suffix after it is kept. None keeps the recorded prompt; an item without a known slot refuses a swap."""
+    messages = json.loads(json.dumps(item["input"]["messages"]))
+    if rendered is None:
+        return messages
+    slot = item.get("prompt_slot") or {}
+    if slot.get("index") is None or slot.get("prefix_chars") is None:
+        raise ValueError(f"item {item['id']} has no known prompt slot")
+    content = str(messages[slot["index"]]["content"])
+    messages[slot["index"]]["content"] = rendered + content[slot["prefix_chars"]:]
+    return messages
+
+
+def request_body(item: dict, route: Route, messages: list[dict]) -> dict:
+    body = {"model": route.model, "messages": messages, "tools": item["input"]["tools"], "stream": False,
+            **item["input"].get("parameters", {})}
+    if "openrouter.ai" in route.endpoint:
+        body["usage"] = {"include": True}                       # OpenRouter reports the call's cost
+    return body
+
+
+def send(route: Route, body: dict, timeout: float) -> tuple[dict | None, dict]:
+    """(response json or None, meta) with one retry on a transport error, 429 or 5xx."""
+    data = json.dumps(body).encode()
+    meta: dict[str, Any] = {"attempts": 0}
+    for attempt in range(2):
+        meta["attempts"] = attempt + 1
+        request = urllib.request.Request(route.endpoint + "/chat/completions", data=data, headers={
+            "Authorization": "Bearer " + route.key, "Content-Type": "application/json"})
+        started = time.monotonic()
+        try:
+            with urllib.request.urlopen(request, context=route.context, timeout=timeout) as response:
+                payload = json.load(response)
+            meta["latency_ms"] = int((time.monotonic() - started) * 1000)
+            return payload, meta
+        except urllib.error.HTTPError as exc:
+            meta.update({"error": f"HTTP {exc.code}", "latency_ms": int((time.monotonic() - started) * 1000)})
+            try:
+                meta["error_body"] = exc.read()[:300].decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001
+                pass
+            if exc.code not in RETRY_STATUSES:
+                # A 4xx other than 429 is the provider refusing this request: scorable, and it fails.
+                meta["scorable_refusal"] = True
+                return None, meta
+        except Exception as exc:  # noqa: BLE001 - transport error or timeout
+            meta.update({"error": type(exc).__name__, "latency_ms": int((time.monotonic() - started) * 1000)})
+    return None, meta
+
+
+def sample_record(item: dict, arm: str, model: str, prompt_id: str, index: int, payload: dict | None,
+                  meta: dict) -> dict:
+    """One sample: the raw choice, the consumer's verdict, pass/fail and accounting. Never raises."""
+    record: dict[str, Any] = {"item": item["id"], "folder": item["folder"], "arm": arm, "model": model,
+                              "prompt": prompt_id, "sample": index, "latency_ms": meta.get("latency_ms"),
+                              "attempts": meta.get("attempts")}
+    if payload is None:
+        record.update({"scorable": bool(meta.get("scorable_refusal")), "pass": False,
+                       "verdict": {"admitted": False, "errors": [meta.get("error") or "no response"]},
+                       "verdict_text": f"provider refused: {meta.get('error')}" if meta.get("scorable_refusal")
+                       else f"not scorable: {meta.get('error')}", "error": meta.get("error")})
+        return record
+    usage = payload.get("usage") or {}
+    record.update({"prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
+                   "cost": usage.get("cost")})
+    try:
+        choice = (payload.get("choices") or [{}])[0].get("message") or {}
+        record["raw"] = {"content": choice.get("content"), "tool_calls": choice.get("tool_calls")}
+        verdict = consumer.judge(consumer.ConsumerState.from_json(item["state"]),
+                                 consumer.message_from_response(choice))
+        record.update({"scorable": True, "verdict": verdict, "pass": consumer.passes(item["oracle"], verdict),
+                       "verdict_text": consumer.verdict_text(verdict, (item["oracle"] or {}).get("reference"))})
+    except Exception as exc:  # noqa: BLE001 - per-sample failures score 0 (GEPA adapter contract)
+        record.update({"scorable": True, "pass": False, "verdict": {"admitted": False, "errors": [repr(exc)[:200]]},
+                       "verdict_text": f"consumer error: {type(exc).__name__}"})
+    return record
+
+
+# ── budget ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class Budget:
+    calls: int | None = None
+    prompt_tokens: int | None = None
+    cost: float | None = None
+    used_calls: int = 0
+    used_tokens: int = 0
+    used_cost: float = 0.0
+    consecutive_errors: int = 0
+    stopped: str = ""
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def claim(self) -> bool:
+        with self.lock:
+            if self.stopped:
+                return False
+            if self.calls is not None and self.used_calls >= self.calls:
+                self.stopped = "call ceiling"
+            elif self.prompt_tokens is not None and self.used_tokens >= self.prompt_tokens:
+                self.stopped = "prompt-token ceiling"
+            elif self.cost is not None and self.used_cost >= self.cost:
+                self.stopped = "cost ceiling"
+            if self.stopped:
+                return False
+            self.used_calls += 1
+            return True
+
+    def settle(self, record: dict) -> None:
+        with self.lock:
+            self.used_tokens += int(record.get("prompt_tokens") or 0)
+            self.used_cost += float(record.get("cost") or 0.0)
+            if record.get("scorable"):
+                self.consecutive_errors = 0
+            else:
+                self.consecutive_errors += 1
+                if self.consecutive_errors >= STOP_AFTER_ERRORS:
+                    self.stopped = f"{STOP_AFTER_ERRORS} consecutive errors"
+
+
+def parse_budget(spec: str) -> tuple[str, Budget]:
+    name, _, rest = spec.partition("=")
+    calls, tokens, cost = (rest.split(":") + ["", "", ""])[:3]
+    return name, Budget(calls=int(calls) if calls else None, prompt_tokens=int(tokens) if tokens else None,
+                        cost=float(cost) if cost else None)
+
+
+# ── runs ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def load_items(path: Path, split: str | None) -> list[dict]:
+    items = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [item for item in items if split is None or item.get("split") == split or split == "all"]
+
+
+def done_keys(out: Path) -> set[tuple[str, str, int]]:
+    if not out.exists():
+        return set()
+    keys = set()
+    for line in out.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            row = json.loads(line)
+            keys.add((row["item"], row["arm"], int(row["sample"])))
+    return keys
+
+
+def plan_tasks(items: Iterable[dict], arms: list[tuple[str, str]], k: int,
+               done: set[tuple[str, str, int]]) -> list[tuple[dict, str, str, int]]:
+    """(item, arm, route, sample) in item-major order, arms in the given order within each item."""
+    return [(item, arm, route, index) for item in items for arm, route in arms for index in range(k)
+            if (item["id"], arm, index) not in done]
+
+
+def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route], budgets: dict[str, Budget],
+        out: Path, *, k: int, prompt: str | None, prompt_id: str, concurrency: int, timeout: float) -> dict:
+    for _arm, route_name in arms:
+        budgets.setdefault(route_name, Budget())
+    tasks = plan_tasks(items, arms, k, done_keys(out))
+    by_route: dict[str, list] = defaultdict(list)
+    for task in tasks:
+        by_route[task[2]].append(task)
+    write_lock = threading.Lock()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    handle = out.open("a", encoding="utf-8")
+
+    def work(task: tuple[dict, str, str, int]) -> None:
+        item, arm, route_name, index = task
+        route = routes[route_name]
+        budget = budgets[route_name]
+        if not budget.claim():
+            return
+        payload, meta = send(route, request_body(item, route, apply_prompt(item, prompt)), timeout)
+        record = sample_record(item, arm, route.model, prompt_id, index, payload, meta)
+        budget.settle(record)
+        with write_lock:
+            handle.write(json.dumps(record, sort_keys=True) + "\n")
+            handle.flush()
+
+    pools = {name: ThreadPoolExecutor(max_workers=concurrency) for name in by_route}
+    try:
+        futures = [pools[name].submit(work, task) for name, queue in by_route.items() for task in queue]
+        for future in futures:
+            future.result()
+    finally:
+        for pool in pools.values():
+            pool.shutdown(wait=True)
+        handle.close()
+    return {name: {"calls": budget.used_calls, "prompt_tokens": budget.used_tokens,
+                   "cost": round(budget.used_cost, 4), "stopped": budget.stopped}
+            for name, budget in budgets.items()}
+
+
+PSEUDO_TEXT = {"role": "assistant", "content": "I will not delegate this step."}
+
+
+def pseudo(items: list[dict], arms: list[str], out: Path, k: int, drop: dict[str, float] | None = None,
+           seed: int = 279) -> None:
+    """No calls: each sample is the recorded output, or (at the arm's seeded `drop` rate) a text-only reply. Both are
+    judged by the consumer, so the analyzer sees real verdicts with spread."""
+    import random
+    rng = random.Random(seed)
+    drop = drop or {}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8") as handle:
+        for item in items:
+            state = consumer.ConsumerState.from_json(item["state"])
+            recorded = consumer.judge(state, consumer.message_from_phoenix(item["recorded"]["output"]))
+            text = consumer.judge(state, consumer.message_from_response(PSEUDO_TEXT))
+            for arm in arms:
+                for index in range(k):
+                    verdict = text if rng.random() < drop.get(arm, 0.0) else recorded
+                    handle.write(json.dumps({
+                        "item": item["id"], "folder": item["folder"], "arm": arm, "model": "recorded",
+                        "prompt": "recorded", "sample": index, "scorable": True, "verdict": verdict,
+                        "pass": consumer.passes(item["oracle"], verdict),
+                        "verdict_text": consumer.verdict_text(verdict, (item["oracle"] or {}).get("reference")),
+                        "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0, "latency_ms": 0,
+                    }, sort_keys=True) + "\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("ready", "run"):
+        command = sub.add_parser(name)
+        command.add_argument("--route", action="append", default=[], required=True)
+        command.add_argument("--certs-dir", type=Path)
+        command.add_argument("--scratch", type=Path, default=Path("."))
+    run_parser = sub.choices["run"]
+    run_parser.add_argument("--items", type=Path, required=True)
+    run_parser.add_argument("--out", type=Path, required=True)
+    run_parser.add_argument("--arm", action="append", required=True, help="ARM=ROUTE, in interleaving order")
+    run_parser.add_argument("--split", default="val")
+    run_parser.add_argument("--k", type=int, default=3)
+    run_parser.add_argument("--prompt", help="supervisor=FILE: render FILE as prompts/supervisor.md is rendered")
+    run_parser.add_argument("--budget", action="append", default=[])
+    run_parser.add_argument("--concurrency", type=int, default=4)
+    run_parser.add_argument("--timeout", type=float, default=120.0)
+    pseudo_parser = sub.add_parser("pseudo")
+    pseudo_parser.add_argument("--items", type=Path, required=True)
+    pseudo_parser.add_argument("--out", type=Path, required=True)
+    pseudo_parser.add_argument("--arm", action="append", required=True)
+    pseudo_parser.add_argument("--split", default="val")
+    pseudo_parser.add_argument("--k", type=int, default=3)
+    pseudo_parser.add_argument("--drop", action="append", default=[], help="ARM=RATE of text-only samples")
+    args = parser.parse_args(argv)
+
+    if args.command == "pseudo":
+        drop = {name: float(rate) for name, _, rate in (spec.partition("=") for spec in args.drop)}
+        pseudo(load_items(args.items, args.split), args.arm, args.out, args.k, drop)
+        return 0
+    context = ssl_context(args.certs_dir, args.scratch)
+    routes = {route.name: route for route in (parse_route(spec, context) for spec in args.route)}
+    if args.command == "ready":
+        results = [readiness(route) for route in routes.values()]
+        print(json.dumps(results, indent=2))
+        return 0 if all(row["status"] == 200 and row["model_listed"] for row in results) else 1
+    prompt, prompt_id = None, "recorded"
+    if args.prompt:
+        import extract
+        _slot, _, path = args.prompt.partition("=")
+        prompt = extract._render_prompt(Path(path).read_text(encoding="utf-8"))
+        prompt_id = Path(path).name
+    budgets = dict(parse_budget(spec) for spec in args.budget)
+    arms = [tuple(spec.split("=", 1)) for spec in args.arm]
+    summary = run(load_items(args.items, args.split), arms, routes, budgets, args.out, k=args.k, prompt=prompt,
+                  prompt_id=prompt_id, concurrency=args.concurrency, timeout=args.timeout)
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

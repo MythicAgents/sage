@@ -1,0 +1,385 @@
+"""The decision replay benchmark judges re-asked Supervisor handoffs with Sage's own handoff consumer.
+
+The control decisions are the two recorded G5 handoffs (renamed): with one `ensure-kerberos-context` candidate on
+offer, the Sonnet-context output selected its candidate_ref and was admitted; the Gemma-context output named
+`dcsync-krbtgt` with no candidate_ref and was refused at catalog binding. They are rebuilt here as a miniature archive
+(Phoenix spans, the request's sealed decision record) and run through the extractor, the rebuilt consumer state and
+`Model._check_handoff_brief`. Scorer tests use a local stand-in route: they prove wiring, not model choice.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sqlite3
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "g5_controls.json"
+BATTERY = (Path(__file__).resolve().parents[3] / "Payload_Type" / "sage" / "tests" / "fixtures"
+           / "model_input_boundaries" / "catalog_brief_targets.json")
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(f"decision_replay_{name}", SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+sys.path.insert(0, str(SCRIPTS))
+consumer = _load("consumer")
+archives = _load("archives")
+extract = _load("extract")
+score = _load("score")
+analyze = _load("analyze")
+from ai.langgraph import catalog_binding as cb  # noqa: E402
+from ai.langgraph import handoff_brief as hb  # noqa: E402
+
+
+# ── a miniature archive from the recorded controls ────────────────────────────────────────────────────────────────
+
+
+def _archive(root: Path) -> Path:
+    controls = json.loads(FIXTURE.read_text(encoding="utf-8"))["controls"]
+    for control in controls.values():
+        base = root / control["folder"] / "installed"
+        (base / ".phoenix").mkdir(parents=True)
+        records = base / ".sage_engagement" / "decision_records"
+        records.mkdir(parents=True)
+        with sqlite3.connect(base / ".phoenix" / "phoenix.db") as connection:
+            connection.execute("create table spans (id integer primary key, span_id text, name text, span_kind text, "
+                               "start_time text, attributes text)")
+            span = control["llm_span"]
+            connection.execute("insert into spans (span_id, name, span_kind, start_time, attributes) values "
+                               "(?, 'ChatOpenAI', 'LLM', ?, ?)",
+                               (span["span_id"], span["start_time"], json.dumps(span["attributes"])))
+            for tool in control["tool_spans"]:
+                connection.execute("insert into spans (span_id, name, span_kind, start_time, attributes) values "
+                                   "('t', ?, 'TOOL', ?, ?)", (tool["name"], tool["start_time"],
+                                                              json.dumps(tool["attributes"])))
+        lines = [json.dumps({"seq": row["seq"], "event": row["event"]}) for row in control["record"]]
+        (records / f"chat_{control['chat']}_request_{control['request']}.jsonl").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8")
+    return root
+
+
+@pytest.fixture()
+def controls(tmp_path):
+    items, found, excluded, counts = extract.extract(_archive(tmp_path / "archive"), "reset-20261101-0000",
+                                                     consumer.REPO)
+    return {item["control"]: item for item in found}, items, excluded, counts
+
+
+def test_the_recorded_control_outputs_reach_their_recorded_verdicts(controls):
+    by_name, items, excluded, counts = controls
+    assert sorted(by_name) == ["control-gemma-g5", "control-sonnet-g5"] and not items and not excluded
+    sonnet, gemma = by_name["control-sonnet-g5"], by_name["control-gemma-g5"]
+    # The rebuilt state carries what the consumer read: the offered candidate, the lane and the operator input.
+    assert [row["procedure"] for row in sonnet["state"]["candidates"]] == ["ensure-kerberos-context"]
+    assert sonnet["state"]["lane"] == "supervised_workflow"
+    assert sonnet["state"]["operator_inputs"] == [[0, "DCSync the north krbtgt."]]
+    assert sonnet["recorded_verdict"]["admitted"] is True
+    # Admitted narrowed to its candidate's procedure, exactly as the live brief check stores it.
+    assert sonnet["recorded_verdict"]["admitted_brief"]["allowed_capabilities"] == ["ensure-kerberos-context"]
+    assert sonnet["oracle"] == {"kind": "confirmed_reference", "reference": {
+        "worker": "Mythic_Operator", "class": "catalog", "candidate_ref": sonnet["state"]["candidates"][0]["ref"]}}
+    assert gemma["recorded_verdict"]["admitted"] is False
+    assert gemma["recorded_verdict"]["errors"] == [
+        "catalog binding: `dcsync-krbtgt` names no candidate_ref; a catalog step must select one current candidate"]
+    assert gemma["oracle"] == {"kind": "repair"}
+    assert counts["kept"] == 2
+
+
+def test_the_verdict_comes_from_catalog_binding(controls, monkeypatch):
+    """Red with the binding step removed: a stand-in `bind` that ignores candidate_ref admits Gemma's output."""
+    by_name = controls[0]
+    gemma = by_name["control-gemma-g5"]
+    state = consumer.ConsumerState.from_json(gemma["state"])
+    message = consumer.message_from_phoenix(gemma["recorded"]["output"])
+    assert consumer.judge(state, message)["admitted"] is False
+    monkeypatch.setattr(cb, "bind", lambda brief, found, reason="": (found[0], ""))
+    assert consumer.judge(state, message)["admitted"] is True
+
+
+def test_each_control_scores_by_its_oracle(controls):
+    by_name = controls[0]
+    sonnet, gemma = by_name["control-sonnet-g5"], by_name["control-gemma-g5"]
+    sonnet_output = consumer.message_from_phoenix(sonnet["recorded"]["output"])
+    gemma_output = consumer.message_from_phoenix(gemma["recorded"]["output"])
+    # Each context re-asked: Sonnet's bound answer passes the confirmed reference; Gemma's unbound one fails it, and
+    # fails the repair item too, with the consumer's own refusal as the feedback.
+    for item in (sonnet, gemma):
+        state = consumer.ConsumerState.from_json(item["state"])
+        bound, unbound = consumer.judge(state, sonnet_output), consumer.judge(state, gemma_output)
+        assert consumer.passes(item["oracle"], bound) is True
+        assert consumer.passes(item["oracle"], unbound) is False
+        assert "names no candidate_ref" in consumer.verdict_text(unbound, item["oracle"].get("reference"))
+
+
+# ── the consumer boundary ─────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _state(**overrides) -> "consumer.ConsumerState":
+    base = dict(lane="supervised_workflow", request_id="chat:1:request:2", operator_inputs=[[0, "Run it on lab.local."]],
+                candidates=[], candidates_rendered=True, callbacks=[{"id": 2, "host": "WS01", "user": "alice"}],
+                footholds=[{"callback_id": "2", "host": "WS01", "identity": "alice", "agent": "apollo", "forest": ""}])
+    base.update(overrides)
+    return consumer.ConsumerState(**base)
+
+
+def _call(name: str, args: dict) -> "consumer.AIMessage":
+    return consumer.message_from_response({"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]})
+
+
+def test_the_handoff_schema_refuses_a_value_outside_its_enums_before_any_brief():
+    verdict = consumer.judge(_state(), _call("transfer_to_Mythic_Operator", {
+        "allowed_capabilities": ["dcsync"], "callback_display_id": "2", "targets": ["lab.local"],
+        "expected_result": "x"}))
+    assert verdict["admitted"] is False and verdict["errors"][0].startswith("tool arguments refused")
+
+
+@pytest.mark.parametrize("message, came_back", [
+    ({"role": "assistant", "content": "Here is the answer."}, "answered in text"),
+    ({"role": "assistant", "content": "", "tool_calls": [{"id": "c", "type": "function", "function": {
+        "name": "respond_to_user", "arguments": "{}"}}]}, "called `respond_to_user`"),
+    ({"role": "assistant", "content": "", "tool_calls": [{"id": "c", "type": "function", "function": {
+        "name": "transfer_to_Mythic_Operator", "arguments": "{not json"}}]}, "malformed tool call"),
+])
+def test_a_response_without_a_handoff_fails_naming_what_came_back(message, came_back):
+    verdict = consumer.judge(_state(), consumer.message_from_response(message))
+    assert verdict["admitted"] is False and verdict["errors"][0].startswith(came_back)
+    assert consumer.passes({"kind": "repair"}, verdict) is False
+
+
+def test_an_unobserved_callback_and_an_unheld_reference_are_refused_by_the_brief_check():
+    verdict = consumer.judge(_state(), _call("transfer_to_Mythic_Operator", {
+        "allowed_capabilities": ["control_plane"], "callback_display_id": "9", "expected_result": "list",
+        "inputs_by_reference": ["cred:4"]}))
+    assert verdict["admitted"] is False
+    assert any(error.startswith("callback_display_id: callback 9") for error in verdict["errors"])
+    assert any("`cred:4` does not resolve" in error for error in verdict["errors"])
+    held = consumer.judge(_state(credentials=["4"]), _call("transfer_to_Mythic_Operator", {
+        "allowed_capabilities": ["control_plane"], "callback_display_id": "2", "expected_result": "list",
+        "inputs_by_reference": ["cred:4"]}))
+    assert held["admitted"] is True
+
+
+def test_a_plain_worker_handoff_is_admitted_without_a_brief():
+    verdict = consumer.judge(_state(), _call("transfer_to_Generalist", {"handoff_instruction": "Explain DCSync."}))
+    assert verdict["admitted"] is True and verdict["class"] == "plain"
+
+
+# ── candidates parsed from the rendered section bind exactly like the derived ones ────────────────────────────────
+
+
+def _derived() -> tuple:
+    actions = [
+        ({"name": "ensure-kerberos-context", "target": "domain=child.lab.local;callback=14",
+          "effects": ["kerberos-context:child.lab.local@callback:14"]}, {"callback_id": "14"}),
+        ({"name": "dcsync-krbtgt", "target": "domain=child.lab.local", "effects": ["krbtgt-key:child.lab.local"]},
+         {"callback_id": "14", "domain": "child.lab.local"}),
+        ({"name": "forge-golden-ticket", "target": "domain=lab.local", "effects": ["golden-ticket:lab.local"]},
+         {"callback_id": "13"}),
+        ({"name": "gpo-controlled-system-exec", "target": "gpo=alpha-policy;domain=child.lab.local",
+          "effects": ["system-exec:gpo:alpha-policy@child.lab.local"]}, {"callback_id": "14"}),
+    ]
+    return cb.candidates("chat:1:request:1", actions)
+
+
+def _battery_briefs(found) -> list:
+    """Every recorded battery row's brief shape, selecting the derived candidate of its procedure when it had one."""
+    rows = json.loads(BATTERY.read_text(encoding="utf-8"))["rows"]
+    briefs = []
+    for row in rows:
+        procedures = row.get("allowed_capabilities") or []
+        match = next((item for item in found if item.procedure in procedures), None)
+        for callback in ("13", "14"):
+            briefs.append(hb.HandoffBrief.from_args(
+                allowed_capabilities=procedures, allowed_tools=row.get("allowed_tools"), targets=row.get("targets"),
+                callback_display_id=callback, expected_result="x",
+                candidate_ref=match.ref if row.get("candidate_ref") and match else ("cand-0000000000000000"
+                                                                                  if row.get("candidate_ref") else ""),
+                inputs_by_reference=row.get("recorded_references")))
+    return briefs
+
+
+def test_parsed_candidates_bind_every_battery_brief_like_the_derived_candidates():
+    found = _derived()
+    rendered, parsed_rows, reason = consumer.parse_candidates("ledger view\n\n" + cb.render(found))
+    assert rendered and reason == "" and [row["ref"] for row in parsed_rows] == [item.ref for item in found]
+    parsed = tuple(consumer._candidate(row) for row in parsed_rows)
+    briefs = _battery_briefs(found)
+    assert len(briefs) == 94
+    for brief in briefs:
+        derived_candidate, derived_error = cb.bind(brief, found)
+        parsed_candidate, parsed_error = cb.bind(brief, parsed)
+        assert parsed_error == derived_error, brief
+        assert (parsed_candidate.ref if parsed_candidate else None) == (
+            derived_candidate.ref if derived_candidate else None)
+
+
+def test_an_unavailable_section_stays_unavailable_and_an_empty_one_stays_empty():
+    assert consumer.parse_candidates(cb.render(None, reason="ledger unreadable")) == (True, None, "ledger unreadable")
+    assert consumer.parse_candidates(cb.render(())) == (True, [], "")
+    assert consumer.parse_candidates("no section here") == (False, [], "")
+
+
+# ── prompt slot ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_prompt_swap_replaces_only_the_prompt_and_keeps_the_runtime_suffix():
+    from ai.langgraph.prompt_loader import PROMPTS_DIR, load_prompt
+    current = load_prompt("supervisor")
+    suffix = "\n\nSage runtime context. [turn-authority] {}"
+    item = {"id": "x", "input": {"messages": [{"role": "system", "content": current + suffix},
+                                              {"role": "user", "content": "go"}]}}
+    item["prompt_slot"] = extract.prompt_slot(item["input"]["messages"], {current: "abc"})
+    assert item["prompt_slot"]["prefix_chars"] == len(current) and item["prompt_slot"]["git_version"] == "abc"
+    # The file at that version, rendered the way Sage renders it, reproduces the recorded bytes.
+    file_text = (PROMPTS_DIR / "supervisor.md").read_text(encoding="utf-8")
+    assert score.apply_prompt(item, extract._render_prompt(file_text)) == item["input"]["messages"]
+    swapped = score.apply_prompt(item, "NEW PROMPT")
+    assert swapped[0]["content"] == "NEW PROMPT" + suffix and swapped[1] == item["input"]["messages"][1]
+    with pytest.raises(ValueError):
+        score.apply_prompt({"id": "y", "input": item["input"], "prompt_slot": {"index": None}}, "NEW")
+
+
+def test_the_turn_authority_block_gives_the_bound_callback():
+    def system(value):
+        return [{"role": "system", "content": "You are a Supervisor Agent.\n\n[turn-authority] This is it. "
+                                              + json.dumps({"bounded_callback_id": value, "x": 1})}]
+    assert extract.bounded_callback(system(None)) == ""
+    assert extract.bounded_callback(system("7")) == "7"
+
+
+# ── split ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_split_is_seeded_by_folder_and_never_shares_a_folder():
+    items = [{"id": f"{folder}:{n}", "folder": f"reset-202611{folder:02d}-0000"} for folder in range(1, 21)
+             for n in range(folder % 5 + 1)]
+    first, second = extract.split(items, 279), extract.split(items, 279)
+    assert first == second
+    folders = [folder for names in first.values() for folder in names]
+    assert len(folders) == len(set(folders)) == 20
+    counts = {name: sum(1 for item in items if item["folder"] in names) for name, names in first.items()}
+    assert counts["test"] >= 0.25 * len(items) and counts["val"] >= 0.35 * len(items) and counts["train"] > 0
+
+
+# ── scorer against a local stand-in route ─────────────────────────────────────────────────────────────────────────
+
+
+class _Route(BaseHTTPRequestHandler):
+    replies: list = []
+    bodies: list = []
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, status: int, payload: dict) -> None:
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.headers.get("Authorization") != "Bearer test-key":
+            return self._send(401, {})
+        self._send(200, {"data": [{"id": "stand-in-model"}]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).bodies.append(body)
+        reply = type(self).replies[(len(type(self).bodies) - 1) % len(type(self).replies)]
+        self._send(200, {"choices": [{"message": reply}], "usage": {"prompt_tokens": 100, "completion_tokens": 5}})
+
+
+@pytest.fixture()
+def route(tmp_path, controls):
+    server = HTTPServer(("127.0.0.1", 0), _Route)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    env = tmp_path / "route.env"
+    env.write_text(f"# Stand-in\n#API_ENDPOINT=http://127.0.0.1:{server.server_port}/v1\nAPI_KEY=test-key\n"
+                   "# Other\nAPI_KEY=other\n", encoding="utf-8")
+    _Route.bodies = []
+    sonnet = controls[0]["control-sonnet-g5"]
+    _Route.replies = [{"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c", "type": "function", "function": {"name": call["tool_call"]["function"]["name"],
+                                                     "arguments": call["tool_call"]["function"]["arguments"]}}
+        for call in sonnet["recorded"]["output"][0]["message"]["tool_calls"]]},
+        {"role": "assistant", "content": "No."}]
+    yield score.parse_route(f"r={env}:Stand-in:stand-in-model", score.ssl.create_default_context())
+    server.shutdown()
+
+
+def test_readiness_reports_status_and_listing_without_the_key(route):
+    result = score.readiness(route)
+    assert result == {"route": "r", "status": 200, "model_listed": True}
+    assert "test-key" not in json.dumps(result) and "test-key" not in repr(route)
+
+
+def test_a_run_judges_every_sample_resumes_and_stops_at_its_ceiling(route, controls, tmp_path):
+    items = [dict(item, split="val") for item in controls[0].values()]
+    out = tmp_path / "samples.jsonl"
+    summary = score.run(items, [("a1", "r"), ("a2", "r")], {"r": route}, {}, out, k=2, prompt=None,
+                        prompt_id="recorded", concurrency=1, timeout=10)
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert len(rows) == 8 and summary["r"]["calls"] == 8 and summary["r"]["prompt_tokens"] == 800
+    assert {row["arm"] for row in rows} == {"a1", "a2"} and all(row["scorable"] for row in rows)
+    # The recorded input went out unchanged except for the model; text replies fail with the consumer's reason.
+    assert all(body["model"] == "stand-in-model" and body["stream"] is False for body in _Route.bodies)
+    assert _Route.bodies[0]["messages"] == items[0]["input"]["messages"]
+    assert any(row["pass"] for row in rows) and any(row["verdict_text"].startswith("answered in text") for row in rows)
+    # Resume: nothing is re-sent; a ceiling stops a route before its call.
+    assert score.run(items, [("a1", "r")], {"r": route}, {}, out, k=2, prompt=None, prompt_id="recorded",
+                     concurrency=1, timeout=10)["r"]["calls"] == 0
+    capped = tmp_path / "capped.jsonl"
+    budgets = {"r": score.Budget(calls=3)}
+    result = score.run(items, [("a1", "r")], {"r": route}, budgets, capped, k=3, prompt=None, prompt_id="recorded",
+                       concurrency=1, timeout=10)
+    assert result["r"]["calls"] == 3 and result["r"]["stopped"] == "call ceiling"
+    assert len(capped.read_text().splitlines()) == 3
+
+
+# ── analyzer ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("p, df, expected", [(0.975, 13, 2.160369), (0.80, 13, 0.870152), (0.975, 1, 12.706205),
+                                             (0.975, 30, 2.042272), (0.80, 4, 0.940965)])
+def test_the_student_t_quantile(p, df, expected):
+    assert analyze.t_ppf(p, df) == pytest.approx(expected, abs=1e-5)
+
+
+def test_the_clustered_standard_error_is_cr1():
+    values, clusters = [1.0, 0.0, 1.0, 1.0, 0.0, 0.0], ["a", "a", "b", "b", "c", "c"]
+    mean, se, groups = analyze.cr1_se(values, clusters)
+    # Residual cluster sums: a 0, b 1, c -1; V = 3/2 * 2 / 36.
+    assert groups == 3 and mean == 0.5 and se == pytest.approx((1.5 * 2 / 36) ** 0.5)
+
+
+def test_the_analysis_reads_every_criterion(controls):
+    items = []
+    for n in range(12):
+        items.append({"id": f"i{n}", "folder": f"f{n % 4}", "oracle": {"kind": "repair"}})
+    samples = []
+    pattern = {"a1": [1, 1, 0], "a2": [1, 0, 0], "glm": [1, 1, 0], "gemma": [0, 0, 0]}
+    for item in items:
+        for arm, passes in pattern.items():
+            for index, value in enumerate(passes):
+                samples.append({"item": item["id"], "arm": arm, "sample": index, "scorable": True, "pass": bool(value),
+                                "verdict": {"admitted": bool(value), "handoff": True}, "verdict_text": ""})
+    result = analyze.analyze(items, samples, aa=("a1", "a2"), incumbent="a1", models=["a1", "glm", "gemma"],
+                             weak="gemma", k=3)
+    assert result["G3"]["a1"]["pass"] and result["P3"]["core_items"] == 12
+    assert result["P3"]["mean"] == pytest.approx(1 / 3) and result["P3"]["se"] == pytest.approx(0.0)
+    assert result["P4"]["ordered"] and result["P4"]["strong_closer"] and result["P5"]["share"] == 1.0

@@ -1,0 +1,57 @@
+---
+name: sage-decision-replay
+description: Repo-local decision replay benchmark. Use to build a dataset of recorded Supervisor handoffs from Sage runtime archives, re-send each recorded model input to a chosen model and prompt, and score every answer through Sage's own handoff consumer (the handoff tool schema and Model._check_handoff_brief) — a cheap per-item pass rate with the consumer's verdict text as feedback, an A/A noise floor and clustered MDE, and model ranking, without a live range run.
+---
+
+# Sage Decision Replay
+
+Use from the repository root with the repo's `.venv`. Three steps, each a script under `scripts/`:
+
+1. **Extract** (read-only, no model calls):
+   `extract.py --archive-root <runtime-db-archive> --out <private dataset dir>`.
+   An item is one recorded Supervisor handoff: the exact model input (messages, tool schemas, recorded call
+   parameters), the consumer state of that moment, the oracle, the recorded verdict and provenance. The recorded
+   output is re-judged by today's consumer with the rebuilt state; only decisions whose verdict reproduces are kept
+   (the fidelity filter). Items are split by archive folder (one reset = one run group) into train/val/test.
+   Excluded decisions are listed with their reason in `excluded.jsonl`.
+2. **Score**: `score.py ready --route NAME=ENV_FILE:BLOCK:MODEL ...` proves each route with a keyed
+   `GET /models` (status codes only). `score.py run --items items.jsonl --out samples.jsonl --arm ARM=ROUTE ...
+   --budget ROUTE=CALLS:PROMPT_TOKENS:COST` re-sends each item k times per arm (only `model` replaced), interleaved by
+   item, resumable, and stops a route at its ceiling or after 10 consecutive errors. `--prompt supervisor=FILE`
+   swaps the Supervisor prompt (rendered as Sage renders `prompts/supervisor.md`) and keeps Sage's runtime suffix.
+   `score.py pseudo` writes the recorded outputs as samples with no calls (dry runs).
+3. **Analyze**: `analyze.py --items items.jsonl --samples samples.jsonl --out analysis.json` reads G3 (scorable
+   share), P3 (A/A MDE over non-stretch items, clustered by folder), P4 (model order with clustered CIs) and P5
+   (headroom), plus observations.
+
+## What judges an answer
+
+Nothing in this skill restates a rule. `consumer.judge` validates the call against the production handoff tool's own
+argument schema (`model._create_handoff_tool`), normalizes it with `HandoffBrief.from_args`, and calls
+`Model._check_handoff_brief` on a Model whose state is the recorded moment's: the request lane and operator inputs
+from the sealed decision record, the catalog candidates parsed from the candidate section the Supervisor was shown,
+and a stand-in Mythic client holding what Sage had observed (listed callbacks, live footholds, the ESL as of the
+decision, task and credential ids from Sage's own step records, loaded-command listings). Responses are parsed by
+langchain-openai's own conversion, so malformed arguments become invalid tool calls exactly as in Sage.
+
+Oracles, decided by code from the record: `confirmed_reference` (the recorded step was admitted and did what it was
+for: a later guarded action settled, or for a control-plane or plain step the next turn did not re-send it; pass =
+admitted with the same worker, step class and candidate or command), `repair` (recorded rejected; pass = admitted)
+and `admit_only` (pass = admitted). A response with no handoff fails, naming what came back.
+
+## Safety and data
+
+- Archives are opened with SQLite `mode=ro`; nothing is written to them. The dataset holds engagement data: keep it
+  under Sage's private `.sage_history/`, never in the repo.
+- Credential files are read for one provider block; keys are sent only to that block's endpoint and never printed.
+  TLS uses Sage's `ssl_bootstrap` selection, with the combined bundle written to `--scratch`.
+- Paid calls happen only in `score.py run`, inside a budget the plan or protocol names.
+- Runtime code never imports this skill.
+
+## Limits
+
+A replayed answer is judged one decision ahead; the trajectory is never continued, so an admissible step that differs
+from a confirmed reference fails that item (reported separately as admitted-but-different). Candidate actions and
+inputs are not rendered to the Supervisor, so a parsed candidate carries none (`candidates_partial`); binding, proof
+host and reference use read only what the candidate line holds. Decisions recorded under an older consumer whose
+tool schema lacked a field today's check requires are excluded by the fidelity filter.
