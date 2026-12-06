@@ -2,14 +2,65 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
+from collections.abc import Callable
 import hashlib
 import os
 from pathlib import Path
 import sqlite3
+from typing import Any, TypeVar
 
 
 DATABASE_ENV = "SAGE_DATABASE_PATH"
+WRITE_BUSY_TIMEOUT_SECONDS = 5.0
+_T = TypeVar("_T")
+
+
+def _write_transaction(
+    path: str | Path,
+    body: Callable[[sqlite3.Connection], _T],
+    row_factory: Any,
+    foreign_keys: bool,
+) -> _T:
+    connection = sqlite3.connect(str(path), timeout=WRITE_BUSY_TIMEOUT_SECONDS, isolation_level=None)
+    try:
+        if row_factory is not None:
+            connection.row_factory = row_factory
+        if foreign_keys:
+            connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            result = body(connection)
+        except BaseException:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        connection.execute("COMMIT")
+        return result
+    finally:
+        connection.close()
+
+
+async def run_write_transaction(
+    path: str | Path,
+    body: Callable[[sqlite3.Connection], _T],
+    *,
+    row_factory: Any = None,
+    foreign_keys: bool = False,
+) -> _T:
+    """Run ``body(connection)`` as one ``BEGIN IMMEDIATE … COMMIT`` transaction wholly inside a worker thread.
+
+    A write transaction that stays open across an ``await`` keeps sage.db's write lock while its coroutine is
+    suspended. A synchronous writer on the event-loop thread (the engagement ledger) then blocks the loop waiting for
+    that lock, so the coroutine can never run to commit: the loop freezes until the busy timeout and the synchronous
+    write fails. Here the event loop takes no part in the transaction. ``body`` is synchronous; an exception in it
+    rolls everything back and propagates. A write that is one statement can use an autocommit connection
+    (``isolation_level=None``) instead.
+    """
+    return await asyncio.to_thread(_write_transaction, path, body, row_factory, foreign_keys)
+
+
 _ROOT = Path(__file__).resolve().parent
 _LEGACY_NAME = "sage_operation_memory.db"
 _MIGRATION_TABLE = "sage_operation_memory_migrations"

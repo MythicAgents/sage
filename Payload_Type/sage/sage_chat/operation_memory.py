@@ -14,11 +14,15 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+import sqlite3
+from typing import Any, Iterable, Mapping, TypeVar
 
 import aiosqlite
-from runtime_db import assert_legacy_migrated, database_path
+from runtime_db import assert_legacy_migrated, database_path, run_write_transaction
+
+_T = TypeVar("_T")
 
 
 def _utc_now() -> str:
@@ -405,22 +409,29 @@ class OperationMemoryStore:
             await self._db.close()
             self._db = None
 
+    async def _write(self, body: Callable[[sqlite3.Connection], _T]) -> _T:
+        """One write transaction, whole in a worker thread (``runtime_db.run_write_transaction``), with this store's
+        connection settings. Callers hold ``self._lock``; reads keep the long-lived async connection."""
+        self._connection()  # fails closed before initialize(), as the async writes did
+        return await run_write_transaction(self.db_path, body, row_factory=sqlite3.Row, foreign_keys=True)
+
     def _connection(self) -> aiosqlite.Connection:
         if self._db is None:
             raise RuntimeError("OperationMemoryStore.initialize() must be called first")
         return self._db
 
-    async def _ensure_operation(self, db: aiosqlite.Connection, operation_id: str) -> None:
+    @staticmethod
+    def _ensure_operation(db: sqlite3.Connection, operation_id: str) -> None:
         now = _utc_now()
-        await db.execute(
+        db.execute(
             """INSERT INTO operations(operation_id, created_at, updated_at)
                VALUES (?, ?, ?) ON CONFLICT(operation_id) DO NOTHING""",
             (operation_id, now, now),
         )
 
-    async def _mark_degraded(
+    def _mark_degraded(
         self,
-        db: aiosqlite.Connection,
+        db: sqlite3.Connection,
         operation_id: str,
         *,
         bound_name: str,
@@ -429,9 +440,9 @@ class OperationMemoryStore:
         deferred_units: int,
         detail: str,
     ) -> None:
-        await self._ensure_operation(db, operation_id)
-        row = await (
-            await db.execute(
+        self._ensure_operation(db, operation_id)
+        row = (
+            db.execute(
                 "SELECT degraded_reasons_json FROM operations WHERE operation_id = ?",
                 (operation_id,),
             )
@@ -446,13 +457,13 @@ class OperationMemoryStore:
         if reason not in reasons:
             reasons.append(reason)
         now = _utc_now()
-        await db.execute(
+        db.execute(
             """UPDATE operations SET degraded = 1, rescan_required = 1,
                deferred_count = deferred_count + ?, degraded_reasons_json = ?, updated_at = ?
                WHERE operation_id = ?""",
             (max(0, deferred_units), _json(reasons), now, operation_id),
         )
-        await db.execute(
+        db.execute(
             """INSERT INTO budget_events(
                operation_id, bound_name, limit_value, observed_value,
                deferred_units, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -525,78 +536,75 @@ class OperationMemoryStore:
         }
         now = _utc_now()
         await self.initialize()
-        async with self._lock:
-            db = self._connection()
-            await db.execute("BEGIN IMMEDIATE")
-            try:
-                await self._ensure_operation(db, op)
-                existing = await (
-                    await db.execute(
-                        "SELECT * FROM watcher_profiles WHERE operation_id = ?", (op,)
-                    )
-                ).fetchone()
-                current_generation = int(existing["generation"]) if existing is not None else 0
-                if (
-                    expected_generation is not None
-                    and current_generation != int(expected_generation)
-                ):
-                    raise WatcherOwnerConflict(
-                        "Watcher generation changed before profile apply"
-                    )
-                if (
-                    existing is not None
-                    and int(existing["owner_channel_id"]) != channel_id
-                    and str(existing["lifecycle_state"]) != "controller-missing"
-                ):
-                    raise WatcherOwnerConflict(
-                        "a different active locked Watcher owner already controls this operation"
-                    )
-                next_generation = current_generation + 1
-                if generation is not None and int(generation) != next_generation:
-                    raise WatcherOwnerConflict(
-                        "Watcher prospective generation is not the next generation"
-                    )
-                next_generation = int(generation) if generation is not None else next_generation
-                paused = bool(existing["paused"]) if existing is not None else False
-                await db.execute(
-                    """INSERT INTO watcher_profiles(
-                           operation_id, owner_channel_id, owner_channel_name, generation,
-                           provider, model, config_sources_json, profile_binding_sha256, interval_seconds, paused,
-                           lifecycle_state, credentials_required, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(operation_id) DO UPDATE SET
-                           owner_channel_id = excluded.owner_channel_id,
-                           owner_channel_name = excluded.owner_channel_name,
-                           generation = excluded.generation,
-                           provider = excluded.provider,
-                           model = excluded.model,
-                           config_sources_json = excluded.config_sources_json,
-                           profile_binding_sha256 = excluded.profile_binding_sha256,
-                           interval_seconds = excluded.interval_seconds,
-                           paused = excluded.paused,
-                           lifecycle_state = excluded.lifecycle_state,
-                           credentials_required = excluded.credentials_required,
-                           updated_at = excluded.updated_at""",
-                    (
-                        op,
-                        channel_id,
-                        str(owner_channel_name or "").strip(),
-                        next_generation,
-                        str(provider).strip(),
-                        str(model).strip(),
-                        _json(source_labels),
-                        str(profile_binding_sha256),
-                        int(interval_seconds),
-                        int(paused),
-                        "credentials-required" if credentials_required else ("paused" if paused else "starting"),
-                        int(credentials_required),
-                        now,
-                    ),
+
+        def write(db: sqlite3.Connection) -> Any:  # one transaction, in a worker thread
+            self._ensure_operation(db, op)
+            existing = (
+                db.execute(
+                    "SELECT * FROM watcher_profiles WHERE operation_id = ?", (op,)
                 )
-                await db.commit()
-            except Exception:
-                await db.rollback()
-                raise
+            ).fetchone()
+            current_generation = int(existing["generation"]) if existing is not None else 0
+            if (
+                expected_generation is not None
+                and current_generation != int(expected_generation)
+            ):
+                raise WatcherOwnerConflict(
+                    "Watcher generation changed before profile apply"
+                )
+            if (
+                existing is not None
+                and int(existing["owner_channel_id"]) != channel_id
+                and str(existing["lifecycle_state"]) != "controller-missing"
+            ):
+                raise WatcherOwnerConflict(
+                    "a different active locked Watcher owner already controls this operation"
+                )
+            next_generation = current_generation + 1
+            if generation is not None and int(generation) != next_generation:
+                raise WatcherOwnerConflict(
+                    "Watcher prospective generation is not the next generation"
+                )
+            next_generation = int(generation) if generation is not None else next_generation
+            paused = bool(existing["paused"]) if existing is not None else False
+            db.execute(
+                """INSERT INTO watcher_profiles(
+                       operation_id, owner_channel_id, owner_channel_name, generation,
+                       provider, model, config_sources_json, profile_binding_sha256, interval_seconds, paused,
+                       lifecycle_state, credentials_required, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(operation_id) DO UPDATE SET
+                       owner_channel_id = excluded.owner_channel_id,
+                       owner_channel_name = excluded.owner_channel_name,
+                       generation = excluded.generation,
+                       provider = excluded.provider,
+                       model = excluded.model,
+                       config_sources_json = excluded.config_sources_json,
+                       profile_binding_sha256 = excluded.profile_binding_sha256,
+                       interval_seconds = excluded.interval_seconds,
+                       paused = excluded.paused,
+                       lifecycle_state = excluded.lifecycle_state,
+                       credentials_required = excluded.credentials_required,
+                       updated_at = excluded.updated_at""",
+                (
+                    op,
+                    channel_id,
+                    str(owner_channel_name or "").strip(),
+                    next_generation,
+                    str(provider).strip(),
+                    str(model).strip(),
+                    _json(source_labels),
+                    str(profile_binding_sha256),
+                    int(interval_seconds),
+                    int(paused),
+                    "credentials-required" if credentials_required else ("paused" if paused else "starting"),
+                    int(credentials_required),
+                    now,
+                ),
+            )
+
+        async with self._lock:
+            await self._write(write)
         record = await self.watcher_profile(op)
         if record is None:  # pragma: no cover - fail closed on impossible storage loss
             raise RuntimeError("applied Watcher profile was not retained")
@@ -614,37 +622,34 @@ class OperationMemoryStore:
     ) -> WatcherProfileRecord:
         op = _required_text(operation_id, "operation_id")
         await self.initialize()
+
+        def write(db: sqlite3.Connection) -> Any:  # one transaction, in a worker thread
+            row = (
+                db.execute(
+                    "SELECT * FROM watcher_profiles WHERE operation_id = ?", (op,)
+                )
+            ).fetchone()
+            if row is None or int(row["generation"]) != int(expected_generation):
+                raise WatcherOwnerConflict("Watcher generation changed before lifecycle update")
+            next_interval = int(interval_seconds) if interval_seconds is not None else int(row["interval_seconds"])
+            if not 5 <= next_interval <= 86_400:
+                raise ValueError("watcher interval must be between 5 and 86400 seconds")
+            next_paused = bool(paused) if paused is not None else bool(row["paused"])
+            next_required = (
+                bool(credentials_required)
+                if credentials_required is not None
+                else bool(row["credentials_required"])
+            )
+            next_state = str(lifecycle_state or ("paused" if next_paused else row["lifecycle_state"]))
+            db.execute(
+                """UPDATE watcher_profiles SET interval_seconds = ?, paused = ?,
+                   lifecycle_state = ?, credentials_required = ?, updated_at = ?
+                   WHERE operation_id = ? AND generation = ?""",
+                (next_interval, int(next_paused), next_state, int(next_required), _utc_now(), op, int(expected_generation)),
+            )
+
         async with self._lock:
-            db = self._connection()
-            await db.execute("BEGIN IMMEDIATE")
-            try:
-                row = await (
-                    await db.execute(
-                        "SELECT * FROM watcher_profiles WHERE operation_id = ?", (op,)
-                    )
-                ).fetchone()
-                if row is None or int(row["generation"]) != int(expected_generation):
-                    raise WatcherOwnerConflict("Watcher generation changed before lifecycle update")
-                next_interval = int(interval_seconds) if interval_seconds is not None else int(row["interval_seconds"])
-                if not 5 <= next_interval <= 86_400:
-                    raise ValueError("watcher interval must be between 5 and 86400 seconds")
-                next_paused = bool(paused) if paused is not None else bool(row["paused"])
-                next_required = (
-                    bool(credentials_required)
-                    if credentials_required is not None
-                    else bool(row["credentials_required"])
-                )
-                next_state = str(lifecycle_state or ("paused" if next_paused else row["lifecycle_state"]))
-                await db.execute(
-                    """UPDATE watcher_profiles SET interval_seconds = ?, paused = ?,
-                       lifecycle_state = ?, credentials_required = ?, updated_at = ?
-                       WHERE operation_id = ? AND generation = ?""",
-                    (next_interval, int(next_paused), next_state, int(next_required), _utc_now(), op, int(expected_generation)),
-                )
-                await db.commit()
-            except Exception:
-                await db.rollback()
-                raise
+            await self._write(write)
         record = await self.watcher_profile(op)
         if record is None:  # pragma: no cover
             raise RuntimeError("Watcher profile disappeared after lifecycle update")
@@ -676,138 +681,137 @@ class OperationMemoryStore:
                 "source_has_more requires one complete bounded source page"
             )
         inserted = revised = unchanged = 0
-        async with self._lock:
-            db = self._connection()
-            await db.execute("BEGIN IMMEDIATE")
-            try:
-                await self._ensure_operation(db, op)
-                if deferred:
-                    await self._mark_degraded(
-                        db,
-                        op,
-                        bound_name="backfill_batch_size",
-                        limit_value=self.limits.backfill_batch_size,
-                        observed_value=received,
-                        deferred_units=deferred,
-                        detail="remaining source records require a subsequent backfill batch",
-                    )
-                elif source_has_more:
-                    await self._mark_degraded(
-                        db,
-                        op,
-                        bound_name="backfill_batch_size",
-                        limit_value=self.limits.backfill_batch_size,
-                        observed_value=received + 1,
-                        deferred_units=1,
-                        detail=(
-                            "at least one additional authoritative Mythic source record "
-                            "requires a subsequent bounded backfill page"
-                        ),
-                    )
-                for record in accepted:
-                    digest = record.content_sha256
-                    head = await (
-                        await db.execute(
-                            """SELECT revision_sha256 FROM record_heads
-                               WHERE operation_id = ? AND record_class = ? AND source_record_id = ?""",
-                            (op, record.record_class, record.source_record_id),
-                        )
-                    ).fetchone()
-                    if head is not None and head[0] == digest:
-                        unchanged += 1
-                        continue
-                    for notice in record.deferrals:
-                        await self._mark_degraded(
-                            db,
-                            op,
-                            bound_name=notice.bound_name,
-                            limit_value=notice.limit_value,
-                            observed_value=notice.observed_value,
-                            deferred_units=notice.deferred_units,
-                            detail=notice.detail,
-                        )
-                    inline_text: str | None = None
-                    if record.content_kind in {"text", "json"}:
-                        if len(record.content) <= self.limits.max_inline_text_bytes:
-                            try:
-                                inline_text = record.content.decode("utf-8")
-                            except UnicodeDecodeError:
-                                inline_text = None
-                        elif not any(
-                            notice.bound_name == "max_inline_text_bytes"
-                            for notice in record.deferrals
-                        ):
-                            await self._mark_degraded(
-                                db,
-                                op,
-                                bound_name="max_inline_text_bytes",
-                                limit_value=self.limits.max_inline_text_bytes,
-                                observed_value=len(record.content),
-                                deferred_units=1,
-                                detail=(
-                                    f"{record.record_class}:{record.source_record_id} content remains "
-                                    "authoritative in Mythic and requires explicit selection/rescan"
-                                ),
-                            )
-                    now = _utc_now()
-                    await db.execute(
-                        """INSERT OR IGNORE INTO source_records(
-                           operation_id, record_class, source_record_id, revision_sha256,
-                           observed_at_utc, callback_display_id, task_display_id,
-                           task_output_id, content_kind, content_size, inline_text,
-                           metadata_json, first_seen_at, last_seen_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                        (
-                            op,
-                            record.record_class,
-                            record.source_record_id,
-                            digest,
-                            record.observed_at_utc,
-                            record.callback_display_id,
-                            record.task_display_id,
-                            record.task_output_id,
-                            record.content_kind,
-                            len(record.content),
-                            inline_text,
-                            _json(record.metadata or {}),
-                            now,
-                            now,
-                        ),
-                    )
-                    await db.execute(
-                        """INSERT INTO record_heads(
-                           operation_id, record_class, source_record_id, revision_sha256, updated_at)
-                           VALUES (?, ?, ?, ?, ?)
-                           ON CONFLICT(operation_id, record_class, source_record_id)
-                           DO UPDATE SET revision_sha256 = excluded.revision_sha256,
-                                         updated_at = excluded.updated_at""",
-                        (op, record.record_class, record.source_record_id, digest, now),
-                    )
-                    if head is None:
-                        inserted += 1
-                    else:
-                        revised += 1
-                watermark = await (
-                    await db.execute(
-                        """SELECT cursor FROM watermarks
-                           WHERE operation_id = ? AND stream_key = ?""",
-                        (op, stream),
+        watermark_advanced = False
+
+        def write(db: sqlite3.Connection) -> None:
+            nonlocal inserted, revised, unchanged, watermark_advanced
+            self._ensure_operation(db, op)
+            if deferred:
+                self._mark_degraded(
+                    db,
+                    op,
+                    bound_name="backfill_batch_size",
+                    limit_value=self.limits.backfill_batch_size,
+                    observed_value=received,
+                    deferred_units=deferred,
+                    detail="remaining source records require a subsequent backfill batch",
+                )
+            elif source_has_more:
+                self._mark_degraded(
+                    db,
+                    op,
+                    bound_name="backfill_batch_size",
+                    limit_value=self.limits.backfill_batch_size,
+                    observed_value=received + 1,
+                    deferred_units=1,
+                    detail=(
+                        "at least one additional authoritative Mythic source record "
+                        "requires a subsequent bounded backfill page"
+                    ),
+                )
+            for record in accepted:
+                digest = record.content_sha256
+                head = (
+                    db.execute(
+                        """SELECT revision_sha256 FROM record_heads
+                           WHERE operation_id = ? AND record_class = ? AND source_record_id = ?""",
+                        (op, record.record_class, record.source_record_id),
                     )
                 ).fetchone()
-                watermark_advanced = not deferred and (
-                    watermark is None or str(watermark[0]) != cursor
-                )
-                if watermark_advanced:
-                    await db.execute(
-                        """INSERT INTO watermarks(operation_id, stream_key, cursor, updated_at)
-                           VALUES (?, ?, ?, ?) ON CONFLICT(operation_id, stream_key)
-                           DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at""",
-                        (op, stream, cursor, _utc_now()),
+                if head is not None and head[0] == digest:
+                    unchanged += 1
+                    continue
+                for notice in record.deferrals:
+                    self._mark_degraded(
+                        db,
+                        op,
+                        bound_name=notice.bound_name,
+                        limit_value=notice.limit_value,
+                        observed_value=notice.observed_value,
+                        deferred_units=notice.deferred_units,
+                        detail=notice.detail,
                     )
-                await db.commit()
-            except BaseException:
-                await db.rollback()
-                raise
+                inline_text: str | None = None
+                if record.content_kind in {"text", "json"}:
+                    if len(record.content) <= self.limits.max_inline_text_bytes:
+                        try:
+                            inline_text = record.content.decode("utf-8")
+                        except UnicodeDecodeError:
+                            inline_text = None
+                    elif not any(
+                        notice.bound_name == "max_inline_text_bytes"
+                        for notice in record.deferrals
+                    ):
+                        self._mark_degraded(
+                            db,
+                            op,
+                            bound_name="max_inline_text_bytes",
+                            limit_value=self.limits.max_inline_text_bytes,
+                            observed_value=len(record.content),
+                            deferred_units=1,
+                            detail=(
+                                f"{record.record_class}:{record.source_record_id} content remains "
+                                "authoritative in Mythic and requires explicit selection/rescan"
+                            ),
+                        )
+                now = _utc_now()
+                db.execute(
+                    """INSERT OR IGNORE INTO source_records(
+                       operation_id, record_class, source_record_id, revision_sha256,
+                       observed_at_utc, callback_display_id, task_display_id,
+                       task_output_id, content_kind, content_size, inline_text,
+                       metadata_json, first_seen_at, last_seen_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        op,
+                        record.record_class,
+                        record.source_record_id,
+                        digest,
+                        record.observed_at_utc,
+                        record.callback_display_id,
+                        record.task_display_id,
+                        record.task_output_id,
+                        record.content_kind,
+                        len(record.content),
+                        inline_text,
+                        _json(record.metadata or {}),
+                        now,
+                        now,
+                    ),
+                )
+                db.execute(
+                    """INSERT INTO record_heads(
+                       operation_id, record_class, source_record_id, revision_sha256, updated_at)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(operation_id, record_class, source_record_id)
+                       DO UPDATE SET revision_sha256 = excluded.revision_sha256,
+                                     updated_at = excluded.updated_at""",
+                    (op, record.record_class, record.source_record_id, digest, now),
+                )
+                if head is None:
+                    inserted += 1
+                else:
+                    revised += 1
+            watermark = (
+                db.execute(
+                    """SELECT cursor FROM watermarks
+                       WHERE operation_id = ? AND stream_key = ?""",
+                    (op, stream),
+                )
+            ).fetchone()
+            watermark_advanced = not deferred and (
+                watermark is None or str(watermark[0]) != cursor
+            )
+            if watermark_advanced:
+                db.execute(
+                    """INSERT INTO watermarks(operation_id, stream_key, cursor, updated_at)
+                       VALUES (?, ?, ?, ?) ON CONFLICT(operation_id, stream_key)
+                       DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at""",
+                    (op, stream, cursor, _utc_now()),
+                )
+
+        async with self._lock:
+            await self._write(write)
         return IngestResult(
             received=received,
             examined=len(accepted),
@@ -830,35 +834,32 @@ class OperationMemoryStore:
             raise ValueError("analysis budget requests cannot be negative")
         allowed_tokens = min(model_input_tokens, self.limits.max_model_input_tokens)
         allowed_calls = min(model_calls, self.limits.max_model_calls_per_update)
+
+        def write(db: sqlite3.Connection) -> Any:  # one transaction, in a worker thread
+            self._ensure_operation(db, op)
+            if model_input_tokens > allowed_tokens:
+                self._mark_degraded(
+                    db,
+                    op,
+                    bound_name="max_model_input_tokens",
+                    limit_value=self.limits.max_model_input_tokens,
+                    observed_value=model_input_tokens,
+                    deferred_units=model_input_tokens - allowed_tokens,
+                    detail="excess model-input tokens require a later bounded analysis",
+                )
+            if model_calls > allowed_calls:
+                self._mark_degraded(
+                    db,
+                    op,
+                    bound_name="max_model_calls_per_update",
+                    limit_value=self.limits.max_model_calls_per_update,
+                    observed_value=model_calls,
+                    deferred_units=model_calls - allowed_calls,
+                    detail="excess model calls require a later bounded analysis",
+                )
+
         async with self._lock:
-            db = self._connection()
-            await db.execute("BEGIN IMMEDIATE")
-            try:
-                await self._ensure_operation(db, op)
-                if model_input_tokens > allowed_tokens:
-                    await self._mark_degraded(
-                        db,
-                        op,
-                        bound_name="max_model_input_tokens",
-                        limit_value=self.limits.max_model_input_tokens,
-                        observed_value=model_input_tokens,
-                        deferred_units=model_input_tokens - allowed_tokens,
-                        detail="excess model-input tokens require a later bounded analysis",
-                    )
-                if model_calls > allowed_calls:
-                    await self._mark_degraded(
-                        db,
-                        op,
-                        bound_name="max_model_calls_per_update",
-                        limit_value=self.limits.max_model_calls_per_update,
-                        observed_value=model_calls,
-                        deferred_units=model_calls - allowed_calls,
-                        detail="excess model calls require a later bounded analysis",
-                    )
-                await db.commit()
-            except BaseException:
-                await db.rollback()
-                raise
+            await self._write(write)
         return BudgetDecision(
             requested_tokens=model_input_tokens,
             allowed_tokens=allowed_tokens,
@@ -876,49 +877,44 @@ class OperationMemoryStore:
     ) -> bool:
         op = _required_text(operation_id, "operation_id")
         key = _required_text(dedupe_key, "dedupe_key")
-        async with self._lock:
-            db = self._connection()
-            await db.execute("BEGIN IMMEDIATE")
-            try:
-                await self._ensure_operation(db, op)
-                existing = await (
-                    await db.execute(
-                        "SELECT 1 FROM update_queue WHERE operation_id = ? AND dedupe_key = ?",
-                        (op, key),
-                    )
-                ).fetchone()
-                if existing is not None:
-                    await db.commit()
-                    return False
-                count_row = await (
-                    await db.execute(
-                        "SELECT COUNT(*) FROM update_queue WHERE operation_id = ? AND state = 'pending'",
-                        (op,),
-                    )
-                ).fetchone()
-                count = int(count_row[0])
-                if count >= self.limits.max_queued_updates:
-                    await self._mark_degraded(
-                        db,
-                        op,
-                        bound_name="max_queued_updates",
-                        limit_value=self.limits.max_queued_updates,
-                        observed_value=count + 1,
-                        deferred_units=1,
-                        detail="source-derived update was not queued; rescan from Mythic source records is required",
-                    )
-                    await db.commit()
-                    return False
-                await db.execute(
-                    """INSERT INTO update_queue(operation_id, dedupe_key, payload_json, created_at)
-                       VALUES (?, ?, ?, ?)""",
-                    (op, key, _json(payload), _utc_now()),
+
+        def write(db: sqlite3.Connection) -> Any:  # one transaction, in a worker thread
+            self._ensure_operation(db, op)
+            existing = (
+                db.execute(
+                    "SELECT 1 FROM update_queue WHERE operation_id = ? AND dedupe_key = ?",
+                    (op, key),
                 )
-                await db.commit()
-                return True
-            except BaseException:
-                await db.rollback()
-                raise
+            ).fetchone()
+            if existing is not None:
+                return False
+            count_row = (
+                db.execute(
+                    "SELECT COUNT(*) FROM update_queue WHERE operation_id = ? AND state = 'pending'",
+                    (op,),
+                )
+            ).fetchone()
+            count = int(count_row[0])
+            if count >= self.limits.max_queued_updates:
+                self._mark_degraded(
+                    db,
+                    op,
+                    bound_name="max_queued_updates",
+                    limit_value=self.limits.max_queued_updates,
+                    observed_value=count + 1,
+                    deferred_units=1,
+                    detail="source-derived update was not queued; rescan from Mythic source records is required",
+                )
+                return False
+            db.execute(
+                """INSERT INTO update_queue(operation_id, dedupe_key, payload_json, created_at)
+                   VALUES (?, ?, ?, ?)""",
+                (op, key, _json(payload), _utc_now()),
+            )
+            return True
+
+        async with self._lock:
+            return await self._write(write)
 
     async def list_records(self, operation_id: Any) -> list[dict[str, Any]]:
         op = _required_text(operation_id, "operation_id")
@@ -1012,38 +1008,35 @@ class OperationMemoryStore:
         if not normalized:
             return
 
-        async with self._lock:
-            db = self._connection()
-            await db.execute("BEGIN IMMEDIATE")
-            try:
-                now = _utc_now()
-                for record_class, source_record_id, revision_sha256 in normalized:
-                    current = await (
-                        await db.execute(
-                            """SELECT 1 FROM record_heads
-                               WHERE operation_id = ? AND record_class = ?
-                               AND source_record_id = ? AND revision_sha256 = ?""",
-                            (op, record_class, source_record_id, revision_sha256),
-                        )
-                    ).fetchone()
-                    if current is None:
-                        raise ValueError(
-                            "analyzed record does not resolve to a current head"
-                        )
-                    await db.execute(
-                        """INSERT INTO analysis_heads(
-                           operation_id, record_class, source_record_id,
-                           revision_sha256, updated_at)
-                           VALUES (?, ?, ?, ?, ?)
-                           ON CONFLICT(operation_id, record_class, source_record_id)
-                           DO UPDATE SET revision_sha256 = excluded.revision_sha256,
-                                         updated_at = excluded.updated_at""",
-                        (op, record_class, source_record_id, revision_sha256, now),
+
+        def write(db: sqlite3.Connection) -> Any:  # one transaction, in a worker thread
+            now = _utc_now()
+            for record_class, source_record_id, revision_sha256 in normalized:
+                current = (
+                    db.execute(
+                        """SELECT 1 FROM record_heads
+                           WHERE operation_id = ? AND record_class = ?
+                           AND source_record_id = ? AND revision_sha256 = ?""",
+                        (op, record_class, source_record_id, revision_sha256),
                     )
-                await db.commit()
-            except BaseException:
-                await db.rollback()
-                raise
+                ).fetchone()
+                if current is None:
+                    raise ValueError(
+                        "analyzed record does not resolve to a current head"
+                    )
+                db.execute(
+                    """INSERT INTO analysis_heads(
+                       operation_id, record_class, source_record_id,
+                       revision_sha256, updated_at)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(operation_id, record_class, source_record_id)
+                       DO UPDATE SET revision_sha256 = excluded.revision_sha256,
+                                     updated_at = excluded.updated_at""",
+                    (op, record_class, source_record_id, revision_sha256, now),
+                )
+
+        async with self._lock:
+            await self._write(write)
 
     async def snapshot(self, operation_id: Any) -> dict[str, Any]:
         op = _required_text(operation_id, "operation_id")
@@ -1104,8 +1097,8 @@ class OperationMemoryStore:
 
     async def wipe_operation(self, operation_id: Any) -> bool:
         op = _required_text(operation_id, "operation_id")
+        def write(db: sqlite3.Connection) -> bool:  # one transaction, in a worker thread
+            return bool(db.execute("DELETE FROM operations WHERE operation_id = ?", (op,)).rowcount)
+
         async with self._lock:
-            db = self._connection()
-            cursor = await db.execute("DELETE FROM operations WHERE operation_id = ?", (op,))
-            await db.commit()
-            return bool(cursor.rowcount)
+            return await self._write(write)

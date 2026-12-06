@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 from typing import Any, Awaitable, Callable, Iterable, Mapping
 
 from .operation_memory import OperationMemoryStore, _json, _required_text, _utc_now
@@ -341,15 +342,17 @@ def _row_to_view(row: Mapping[str, Any]) -> FindingViewItem:
     )
 
 
-async def _read_view(db, operation_id: str) -> tuple[FindingViewItem, ...]:
-    rows = await (
-        await db.execute(
-            """SELECT f.*, v.rank FROM finding_view v JOIN findings f
+_VIEW_QUERY = """SELECT f.*, v.rank FROM finding_view v JOIN findings f
                ON f.operation_id = v.operation_id AND f.finding_id = v.finding_id
-               WHERE v.operation_id = ? ORDER BY v.rank""",
-            (operation_id,),
-        )
-    ).fetchall()
+               WHERE v.operation_id = ? ORDER BY v.rank"""
+
+
+def _read_view_rows(db: sqlite3.Connection, operation_id: str) -> tuple[FindingViewItem, ...]:
+    return tuple(_row_to_view(row) for row in db.execute(_VIEW_QUERY, (operation_id,)).fetchall())
+
+
+async def _read_view(db, operation_id: str) -> tuple[FindingViewItem, ...]:
+    rows = await (await db.execute(_VIEW_QUERY, (operation_id,))).fetchall()
     return tuple(_row_to_view(row) for row in rows)
 
 
@@ -371,172 +374,174 @@ async def reconcile_findings(
             raise ValueError("conflicting duplicate finding candidate")
         unique[candidate.finding_id] = candidate
 
-    async with store._lock:
-        db = store._connection()
-        await db.execute("BEGIN IMMEDIATE")
-        try:
-            await store._ensure_operation(db, operation)
-            for candidate in unique.values():
-                for pointer in candidate.evidence:
-                    resolved = await (
-                        await db.execute(
-                            """SELECT 1 FROM source_records
-                               WHERE operation_id = ? AND record_class = ?
-                               AND source_record_id = ? AND revision_sha256 = ?
-                               LIMIT 1""",
-                            (
-                                operation,
-                                pointer.record_class,
-                                pointer.source_record_id,
-                                pointer.revision_sha256,
-                            ),
-                        )
-                    ).fetchone()
-                    if resolved is None:
-                        raise ValueError(
-                            "finding evidence pointer does not resolve under the same operation"
-                        )
-            before_view = await _read_view(db, operation)
-            before_ids = [item.finding_id for item in before_view]
-            before_members = {item.finding_id for item in before_view}
-            state_changes: list[dict[str, Any]] = []
-            evidence_changes: list[dict[str, Any]] = []
-            now = _utc_now()
-            for candidate in unique.values():
-                existing = await (
-                    await db.execute(
-                        """SELECT finding_id, finding_key, finding_type, title, state,
-                                  score, observed_at_utc, confidence, evidence_json,
-                                  missing_assumptions_json, rationale, suggested_validation
-                           FROM findings
-                           WHERE operation_id = ? AND finding_id = ?""",
-                        (operation, candidate.finding_id),
+    def resolve_evidence(db: sqlite3.Connection) -> None:
+        for candidate in unique.values():
+            for pointer in candidate.evidence:
+                resolved = (
+                    db.execute(
+                        """SELECT 1 FROM source_records
+                           WHERE operation_id = ? AND record_class = ?
+                           AND source_record_id = ? AND revision_sha256 = ?
+                           LIMIT 1""",
+                        (
+                            operation,
+                            pointer.record_class,
+                            pointer.source_record_id,
+                            pointer.revision_sha256,
+                        ),
                     )
                 ).fetchone()
-                evidence_json = candidate.evidence_json()
-                if existing is not None and existing["state"] != candidate.state.value:
-                    state_changes.append(
-                        {
-                            "kind": "state",
-                            "finding_id": candidate.finding_id,
-                            "old": str(existing["state"]),
-                            "new": candidate.state.value,
-                        }
-                    )
-                if existing is not None and existing["evidence_json"] != evidence_json:
-                    evidence_changes.append(
-                        {"kind": "evidence", "finding_id": candidate.finding_id}
-                    )
-                if (
-                    existing is not None
-                    and _stored_candidate_signature(existing)
-                    == _candidate_signature(candidate)
-                ):
-                    continue
-                await db.execute(
-                    """INSERT INTO findings(
-                       operation_id, finding_id, finding_key, finding_type, title,
-                       state, score, observed_at_utc, confidence, evidence_json,
-                       missing_assumptions_json, rationale, suggested_validation,
-                       created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(operation_id, finding_id) DO UPDATE SET
-                         finding_key=excluded.finding_key,
-                         finding_type=excluded.finding_type,
-                         title=excluded.title,
-                         state=excluded.state,
-                         score=excluded.score,
-                         observed_at_utc=excluded.observed_at_utc,
-                         confidence=excluded.confidence,
-                         evidence_json=excluded.evidence_json,
-                         missing_assumptions_json=excluded.missing_assumptions_json,
-                         rationale=excluded.rationale,
-                         suggested_validation=excluded.suggested_validation,
-                         updated_at=excluded.updated_at""",
-                    (
-                        operation,
-                        candidate.finding_id,
-                        candidate.finding_key,
-                        candidate.finding_type,
-                        candidate.title,
-                        candidate.state.value,
-                        candidate.score,
-                        candidate.observed_at_utc,
-                        candidate.confidence,
-                        evidence_json,
-                        candidate.assumptions_json(),
-                        candidate.rationale,
-                        candidate.suggested_validation,
-                        now,
-                        now,
-                    ),
-                )
-
-            active_values = tuple(state.value for state in ACTIVE_STATES)
-            placeholders = ",".join("?" for _ in active_values)
-            ranked = await (
-                await db.execute(
-                    f"""SELECT finding_id FROM findings
-                        WHERE operation_id = ? AND state IN ({placeholders})
-                        ORDER BY score DESC, observed_at_utc DESC, finding_id ASC
-                        LIMIT ?""",
-                    (operation, *active_values, MAX_ACTIVE_FINDINGS),
-                )
-            ).fetchall()
-            after_ids = [str(row["finding_id"]) for row in ranked]
-            after_members = set(after_ids)
-            if after_ids != before_ids:
-                await db.execute("DELETE FROM finding_view WHERE operation_id = ?", (operation,))
-                for rank, finding_id in enumerate(after_ids, start=1):
-                    await db.execute(
-                        """INSERT INTO finding_view(operation_id, finding_id, rank, updated_at)
-                           VALUES (?, ?, ?, ?)""",
-                        (operation, finding_id, rank, now),
+                if resolved is None:
+                    raise ValueError(
+                        "finding evidence pointer does not resolve under the same operation"
                     )
 
-            membership_changes = [
-                {"kind": "membership", "finding_id": finding_id, "old": "absent", "new": "present"}
-                for finding_id in sorted(after_members - before_members)
-            ] + [
-                {"kind": "membership", "finding_id": finding_id, "old": "present", "new": "absent"}
-                for finding_id in sorted(before_members - after_members)
-            ]
-            changes = tuple(
-                sorted(
-                    membership_changes + state_changes + evidence_changes,
-                    key=lambda row: (str(row["finding_id"]), str(row["kind"])),
+    def write(db: sqlite3.Connection) -> tuple[tuple[FindingViewItem, ...], NotificationEvent | None]:
+        # One transaction, in a worker thread; the evidence is resolved again inside it.
+        store._ensure_operation(db, operation)
+        resolve_evidence(db)
+        before_view = _read_view_rows(db, operation)
+        before_ids = [item.finding_id for item in before_view]
+        before_members = {item.finding_id for item in before_view}
+        state_changes: list[dict[str, Any]] = []
+        evidence_changes: list[dict[str, Any]] = []
+        now = _utc_now()
+        for candidate in unique.values():
+            existing = (
+                db.execute(
+                    """SELECT finding_id, finding_key, finding_type, title, state,
+                              score, observed_at_utc, confidence, evidence_json,
+                              missing_assumptions_json, rationale, suggested_validation
+                       FROM findings
+                       WHERE operation_id = ? AND finding_id = ?""",
+                    (operation, candidate.finding_id),
                 )
+            ).fetchone()
+            evidence_json = candidate.evidence_json()
+            if existing is not None and existing["state"] != candidate.state.value:
+                state_changes.append(
+                    {
+                        "kind": "state",
+                        "finding_id": candidate.finding_id,
+                        "old": str(existing["state"]),
+                        "new": candidate.state.value,
+                    }
+                )
+            if existing is not None and existing["evidence_json"] != evidence_json:
+                evidence_changes.append(
+                    {"kind": "evidence", "finding_id": candidate.finding_id}
+                )
+            if (
+                existing is not None
+                and _stored_candidate_signature(existing)
+                == _candidate_signature(candidate)
+            ):
+                continue
+            db.execute(
+                """INSERT INTO findings(
+                   operation_id, finding_id, finding_key, finding_type, title,
+                   state, score, observed_at_utc, confidence, evidence_json,
+                   missing_assumptions_json, rationale, suggested_validation,
+                   created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(operation_id, finding_id) DO UPDATE SET
+                     finding_key=excluded.finding_key,
+                     finding_type=excluded.finding_type,
+                     title=excluded.title,
+                     state=excluded.state,
+                     score=excluded.score,
+                     observed_at_utc=excluded.observed_at_utc,
+                     confidence=excluded.confidence,
+                     evidence_json=excluded.evidence_json,
+                     missing_assumptions_json=excluded.missing_assumptions_json,
+                     rationale=excluded.rationale,
+                     suggested_validation=excluded.suggested_validation,
+                     updated_at=excluded.updated_at""",
+                (
+                    operation,
+                    candidate.finding_id,
+                    candidate.finding_key,
+                    candidate.finding_type,
+                    candidate.title,
+                    candidate.state.value,
+                    candidate.score,
+                    candidate.observed_at_utc,
+                    candidate.confidence,
+                    evidence_json,
+                    candidate.assumptions_json(),
+                    candidate.rationale,
+                    candidate.suggested_validation,
+                    now,
+                    now,
+                ),
             )
-            notification = None
-            if changes:
-                cursor = await db.execute(
-                    """INSERT INTO finding_notification_ledger(
-                       operation_id, changes_json, created_at) VALUES (?, ?, ?)""",
-                    (operation, _json(changes), now),
+
+        active_values = tuple(state.value for state in ACTIVE_STATES)
+        placeholders = ",".join("?" for _ in active_values)
+        ranked = (
+            db.execute(
+                f"""SELECT finding_id FROM findings
+                    WHERE operation_id = ? AND state IN ({placeholders})
+                    ORDER BY score DESC, observed_at_utc DESC, finding_id ASC
+                    LIMIT ?""",
+                (operation, *active_values, MAX_ACTIVE_FINDINGS),
+            )
+        ).fetchall()
+        after_ids = [str(row["finding_id"]) for row in ranked]
+        after_members = set(after_ids)
+        if after_ids != before_ids:
+            db.execute("DELETE FROM finding_view WHERE operation_id = ?", (operation,))
+            for rank, finding_id in enumerate(after_ids, start=1):
+                db.execute(
+                    """INSERT INTO finding_view(operation_id, finding_id, rank, updated_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (operation, finding_id, rank, now),
                 )
-                notification = NotificationEvent(
-                    ledger_id=int(cursor.lastrowid),
-                    operation_id=operation,
-                    changes=changes,
-                    created_at=now,
+
+        membership_changes = [
+            {"kind": "membership", "finding_id": finding_id, "old": "absent", "new": "present"}
+            for finding_id in sorted(after_members - before_members)
+        ] + [
+            {"kind": "membership", "finding_id": finding_id, "old": "present", "new": "absent"}
+            for finding_id in sorted(before_members - after_members)
+        ]
+        changes = tuple(
+            sorted(
+                membership_changes + state_changes + evidence_changes,
+                key=lambda row: (str(row["finding_id"]), str(row["kind"])),
+            )
+        )
+        notification = None
+        if changes:
+            cursor = db.execute(
+                """INSERT INTO finding_notification_ledger(
+                   operation_id, changes_json, created_at) VALUES (?, ?, ?)""",
+                (operation, _json(changes), now),
+            )
+            notification = NotificationEvent(
+                ledger_id=int(cursor.lastrowid),
+                operation_id=operation,
+                changes=changes,
+                created_at=now,
+            )
+            for sink in FINDING_DELIVERY_SINKS:
+                db.execute(
+                    """INSERT INTO finding_delivery_outbox(
+                       operation_id, notification_id, sink, updated_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (operation, notification.ledger_id, sink, now),
                 )
-                for sink in FINDING_DELIVERY_SINKS:
-                    await db.execute(
-                        """INSERT INTO finding_delivery_outbox(
-                           operation_id, notification_id, sink, updated_at)
-                           VALUES (?, ?, ?, ?)""",
-                        (operation, notification.ledger_id, sink, now),
-                    )
-            view = await _read_view(db, operation)
-            # Ownership is external Mythic authority.  Revalidate at the actual
-            # persistence boundary, while every derived finding/view/notification/
-            # outbox mutation is still rollbackable in this transaction.
-            if admission_guard is not None:
-                await admission_guard()
-            await db.commit()
-        except BaseException:
-            await db.rollback()
-            raise
+        view = _read_view_rows(db, operation)
+        return view, notification
+
+    async with store._lock:
+        if admission_guard is not None:
+            # Ownership is external Mythic authority, checked at the persistence boundary: after the evidence
+            # resolves and before anything is written. The check awaits Mythic, so it runs outside the write
+            # transaction; holding sage.db's write lock across it would stall every other writer.
+            await store._write(resolve_evidence)
+            await admission_guard()
+        view, notification = await store._write(write)
     return ReconcileResult(operation_id=operation, view=view, notification=notification)
 
 
@@ -622,9 +627,9 @@ async def record_finding_delivery_attempt(
         raise ValueError("notification_id must be an integer")
     now = _utc_now()
     safe_error = " ".join(str(error or "").split())[:500]
-    async with store._lock:
-        db = store._connection()
-        cursor = await db.execute(
+
+    def write(db: sqlite3.Connection) -> None:  # one transaction, in a worker thread
+        cursor = db.execute(
             """UPDATE finding_delivery_outbox
                SET attempts = attempts + 1,
                    delivered_at = CASE WHEN ? THEN ? ELSE NULL END,
@@ -642,6 +647,7 @@ async def record_finding_delivery_attempt(
             ),
         )
         if cursor.rowcount != 1:
-            await db.rollback()
             raise ValueError("finding delivery outbox row is missing or already delivered")
-        await db.commit()
+
+    async with store._lock:
+        await store._write(write)

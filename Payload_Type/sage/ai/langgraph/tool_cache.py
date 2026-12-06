@@ -42,6 +42,11 @@ class ToolCache:
         self.db_path = str(db_path if db_path is not None else database_path())
         self._initialized = False
 
+    def _connect(self) -> aiosqlite.Connection:
+        """An autocommit connection: each cache write is one statement, so it takes and releases sage.db's write
+        lock inside one call and never holds it across an ``await`` (see ``runtime_db.run_write_transaction``)."""
+        return aiosqlite.connect(self.db_path, timeout=5, isolation_level=None)
+
     async def initialize(self):
         """Initialize the cache database and create tables if needed."""
         # Ensure logger is working before any log calls
@@ -55,7 +60,7 @@ class ToolCache:
         logger.info(f"🗄️  Initializing ToolCache with database: {self.db_path}")
         force_flush_all_handlers()
 
-        async with aiosqlite.connect(self.db_path, timeout=5) as db:
+        async with self._connect() as db:
             await db.execute("""
                 CREATE TABLE IF NOT EXISTS tool_cache (
                     tool_name TEXT NOT NULL,
@@ -121,7 +126,7 @@ class ToolCache:
         cache_key = self._generate_cache_key(params) if params is not None else ""
         logger.debug(f"Cache lookup: tool='{tool_name}', key='{cache_key}'")
 
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             async with db.execute(
                 "SELECT result_json, timestamp, ttl_seconds FROM tool_cache WHERE tool_name = ? AND cache_key = ?",
                 (tool_name, cache_key)
@@ -178,7 +183,7 @@ class ToolCache:
             logger.error(f"Failed to serialize result for caching: {e}")
             return
 
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             await db.execute("""
                 INSERT OR REPLACE INTO tool_cache (tool_name, cache_key, result_json, timestamp, ttl_seconds)
                 VALUES (?, ?, ?, ?, ?)
@@ -198,7 +203,7 @@ class ToolCache:
         if not self._initialized:
             await self.initialize()
 
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             if params is None:
                 # Invalidate all entries for this tool
                 await db.execute("DELETE FROM tool_cache WHERE tool_name = ?", (tool_name,))
@@ -218,7 +223,7 @@ class ToolCache:
         if not self._initialized:
             await self.initialize()
 
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             await db.execute("DELETE FROM tool_cache")
             await db.commit()
 
@@ -231,7 +236,7 @@ class ToolCache:
 
         current_time = time.time()
 
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             # Delete entries where ttl_seconds is not NULL and entry is expired
             result = await db.execute("""
                 DELETE FROM tool_cache
@@ -254,7 +259,7 @@ class ToolCache:
         if not self._initialized:
             await self.initialize()
 
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             # Total entries
             async with db.execute("SELECT COUNT(*) FROM tool_cache") as cursor:
                 total = (await cursor.fetchone())[0]

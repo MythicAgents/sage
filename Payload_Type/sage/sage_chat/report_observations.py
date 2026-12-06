@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import re
+import sqlite3
 from typing import Any, Mapping
 
 from .operation_memory import OperationMemoryStore
@@ -86,41 +87,37 @@ async def admit_observations(
         prepared.append((row["task_id"], source_hash, witness, encoded))
     if not prepared:
         return 0
+    def write(db: sqlite3.Connection) -> int:  # one transaction, in a worker thread
+        store._ensure_operation(db, operation)
+        count = ((db.execute(
+            "SELECT count(*) FROM report_observations WHERE operation_id=? AND engagement_uuid=?",
+            (operation, engagement))).fetchone())[0]
+        written = 0
+        for task_id, source_hash, witness, encoded in prepared:
+            if count >= _MAX_ROWS:
+                break
+            withdrawn = (db.execute(
+                "SELECT 1 FROM report_observations WHERE operation_id=? AND engagement_uuid=? AND task_id=? AND withdrawn=1 LIMIT 1",
+                (operation, engagement, task_id))).fetchone()
+            if withdrawn:
+                continue
+            existing = (db.execute(
+                "SELECT 1 FROM report_observations WHERE operation_id=? AND engagement_uuid=? AND witness_sha256=?",
+                (operation, engagement, witness))).fetchone()
+            if existing:
+                continue
+            db.execute("""INSERT INTO report_observations VALUES
+                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)""",
+                (operation, engagement, task_id, source_hash, witness, channel_id,
+                 request_id, checkpoint_thread,
+                 datetime.now(timezone.utc).isoformat(), encoded))
+            count += 1
+            written += 1
+        return written
+
     await _table(store)
     async with store._lock:
-        db = store._connection()
-        await db.execute("BEGIN IMMEDIATE")
-        try:
-            await store._ensure_operation(db, operation)
-            count = (await (await db.execute(
-                "SELECT count(*) FROM report_observations WHERE operation_id=? AND engagement_uuid=?",
-                (operation, engagement))).fetchone())[0]
-            written = 0
-            for task_id, source_hash, witness, encoded in prepared:
-                if count >= _MAX_ROWS:
-                    break
-                withdrawn = await (await db.execute(
-                    "SELECT 1 FROM report_observations WHERE operation_id=? AND engagement_uuid=? AND task_id=? AND withdrawn=1 LIMIT 1",
-                    (operation, engagement, task_id))).fetchone()
-                if withdrawn:
-                    continue
-                existing = await (await db.execute(
-                    "SELECT 1 FROM report_observations WHERE operation_id=? AND engagement_uuid=? AND witness_sha256=?",
-                    (operation, engagement, witness))).fetchone()
-                if existing:
-                    continue
-                await db.execute("""INSERT INTO report_observations VALUES
-                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)""",
-                    (operation, engagement, task_id, source_hash, witness, channel_id,
-                     request_id, checkpoint_thread,
-                     datetime.now(timezone.utc).isoformat(), encoded))
-                count += 1
-                written += 1
-            await db.commit()
-            return written
-        except Exception:
-            await db.rollback()
-            raise
+        return await store._write(write)
 
 
 async def withdraw_source(store: OperationMemoryStore, operation_id: int,
@@ -129,19 +126,19 @@ async def withdraw_source(store: OperationMemoryStore, operation_id: int,
     operation, engagement = _scope(operation_id, engagement_uuid)
     if type(task_id) is not int or task_id < 0 or not re.fullmatch(r"[0-9a-f]{64}", source_sha256):
         raise ValueError("exact source required")
-    await _table(store)
-    async with store._lock:
-        db = store._connection()
-        exists = await (await db.execute(
+    def write(db: sqlite3.Connection) -> int:  # one transaction, in a worker thread
+        exists = db.execute(
             "SELECT 1 FROM report_observations WHERE operation_id=? AND engagement_uuid=? AND task_id=? AND source_sha256=?",
-            (operation, engagement, task_id, source_sha256))).fetchone()
+            (operation, engagement, task_id, source_sha256)).fetchone()
         if not exists:
             return 0
-        cursor = await db.execute(
+        return db.execute(
             "UPDATE report_observations SET withdrawn=1 WHERE operation_id=? AND engagement_uuid=? AND task_id=?",
-            (operation, engagement, task_id))
-        await db.commit()
-        return cursor.rowcount
+            (operation, engagement, task_id)).rowcount
+
+    await _table(store)
+    async with store._lock:
+        return await store._write(write)
 
 
 async def retained_observations(store: OperationMemoryStore, operation_id: int,

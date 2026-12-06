@@ -148,6 +148,25 @@ def test_admission_guard_failure_rolls_back_entire_reconcile_transaction(tmp_pat
     asyncio.run(scenario())
 
 
+def test_admission_guard_is_not_consulted_when_evidence_does_not_resolve(tmp_path):
+    async def scenario():
+        store = OperationMemoryStore(tmp_path / "guarded-memory.db")
+        await store.initialize()
+        guard_calls = 0
+
+        async def ownership_check():
+            nonlocal guard_calls
+            guard_calls += 1
+
+        with pytest.raises(ValueError, match="does not resolve under the same operation"):
+            await reconcile_findings(store, "7", [_candidate(1)], admission_guard=ownership_check)
+        assert guard_calls == 0
+        assert all(rows == [] for rows in (await _finding_rows(store, "7")).values())
+        await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_identical_finding_replay_is_byte_stable(tmp_path):
     async def scenario():
         store = OperationMemoryStore(tmp_path / "memory.db")

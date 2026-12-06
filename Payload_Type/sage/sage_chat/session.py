@@ -11,6 +11,7 @@ from __future__ import annotations
 import aiosqlite
 import json
 import sqlite3
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -31,6 +32,12 @@ if TYPE_CHECKING:
 _CHANNEL_MARKER_DB_PATH: str | None = None
 
 
+def _connect(path: str | Path) -> aiosqlite.Connection:
+    """An autocommit connection: each write here is one statement, so it takes and releases sage.db's write lock
+    inside one call and never holds it across an ``await`` (see ``runtime_db.run_write_transaction``)."""
+    return aiosqlite.connect(path, timeout=5, isolation_level=None)
+
+
 async def claim_channel_marker(request: ChatRequest) -> bool:
     """Atomically mark a native channel as seen; return True only on its first claim.
 
@@ -40,7 +47,7 @@ async def claim_channel_marker(request: ChatRequest) -> bool:
     """
     path = _CHANNEL_MARKER_DB_PATH or database_path()
     try:
-        async with aiosqlite.connect(path, timeout=5) as db:
+        async with _connect(path) as db:
             await db.execute(
                 "CREATE TABLE IF NOT EXISTS sage_chat_channel_markers ("
                 "operation_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, "
@@ -71,7 +78,7 @@ async def _channels_without_session(db: aiosqlite.Connection) -> None:
 async def mark_channel_without_session(request: ChatRequest) -> None:
     path = channel_session_db_path()
     try:
-        async with aiosqlite.connect(path, timeout=5) as db:
+        async with _connect(path) as db:
             await _channels_without_session(db)
             await db.execute(
                 "INSERT OR IGNORE INTO sage_chat_channels_without_session "
@@ -86,7 +93,7 @@ async def mark_channel_without_session(request: ChatRequest) -> None:
 async def channel_without_session(operation_id: int, channel_id: int) -> bool:
     path = channel_session_db_path()
     try:
-        async with aiosqlite.connect(path, timeout=5) as db:
+        async with _connect(path) as db:
             await _channels_without_session(db)
             cursor = await db.execute(
                 "SELECT 1 FROM sage_chat_channels_without_session WHERE operation_id=? AND channel_id=?",
@@ -102,7 +109,7 @@ async def channel_without_session(operation_id: int, channel_id: int) -> bool:
 async def clear_channel_without_session(request: ChatRequest) -> None:
     path = channel_session_db_path()
     try:
-        async with aiosqlite.connect(path, timeout=5) as db:
+        async with _connect(path) as db:
             await _channels_without_session(db)
             await db.execute(
                 "DELETE FROM sage_chat_channels_without_session WHERE operation_id=? AND channel_id=?",
@@ -129,7 +136,7 @@ async def record_request_receipt(request: ChatRequest, process_id: str) -> None:
     operation_id, request_id = int(request.OperationID or 0), int(request.RequestID or 0)
     if operation_id <= 0 or request_id <= 0 or not process_id:
         return
-    async with aiosqlite.connect(channel_session_db_path(), timeout=5) as db:
+    async with _connect(channel_session_db_path()) as db:
         await _request_receipts(db)
         await db.execute(
             "INSERT INTO sage_chat_request_receipts (operation_id, request_id, channel_id, process_uuid) "
@@ -142,7 +149,7 @@ async def record_request_receipt(request: ChatRequest, process_id: str) -> None:
 
 async def request_receipt_process(operation_id: int, request_id: int) -> str | None:
     """The identity of the process that last received this request, or None if none recorded it."""
-    async with aiosqlite.connect(channel_session_db_path(), timeout=5) as db:
+    async with _connect(channel_session_db_path()) as db:
         await _request_receipts(db)
         cursor = await db.execute(
             "SELECT process_uuid FROM sage_chat_request_receipts WHERE operation_id=? AND request_id=?",
@@ -186,7 +193,7 @@ async def load_channel_session_record(operation_id: int, channel_id: int) -> dic
     """Return the stored record, ``None`` when absent; an unreadable row raises."""
     path = channel_session_db_path()
     try:
-        async with aiosqlite.connect(path, timeout=5) as db:
+        async with _connect(path) as db:
             await _ensure_session_table(db)
             cursor = await db.execute(
                 "SELECT schema_version, payload FROM sage_chat_channel_sessions "
@@ -231,7 +238,7 @@ async def save_channel_session_record(record: dict) -> None:
     path = channel_session_db_path()
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     try:
-        async with aiosqlite.connect(path, timeout=5) as db:
+        async with _connect(path) as db:
             await _ensure_session_table(db)
             await db.execute(
                 "INSERT INTO sage_chat_channel_sessions "
@@ -264,7 +271,7 @@ async def load_acp_binding(operation_id: int, channel_id: int) -> dict[str, str]
     """Return ``{"profile", "model"}`` for the channel, or ``None`` when it has no selection."""
     path = channel_session_db_path()
     try:
-        async with aiosqlite.connect(path, timeout=5) as db:
+        async with _connect(path) as db:
             await _ensure_acp_binding_table(db)
             cursor = await db.execute(
                 "SELECT profile, model FROM sage_acp_channel_bindings WHERE operation_id=? AND channel_id=?",
@@ -282,7 +289,7 @@ async def load_acp_binding(operation_id: int, channel_id: int) -> dict[str, str]
 async def save_acp_binding(operation_id: int, channel_id: int, *, profile: str, model: str = "") -> None:
     path = channel_session_db_path()
     try:
-        async with aiosqlite.connect(path, timeout=5) as db:
+        async with _connect(path) as db:
             await _ensure_acp_binding_table(db)
             await db.execute(
                 "INSERT INTO sage_acp_channel_bindings (operation_id, channel_id, profile, model, updated_at) "
@@ -299,7 +306,7 @@ async def save_acp_binding(operation_id: int, channel_id: int, *, profile: str, 
 async def delete_acp_binding(operation_id: int, channel_id: int) -> bool:
     path = channel_session_db_path()
     try:
-        async with aiosqlite.connect(path, timeout=5) as db:
+        async with _connect(path) as db:
             await _ensure_acp_binding_table(db)
             cursor = await db.execute(
                 "DELETE FROM sage_acp_channel_bindings WHERE operation_id=? AND channel_id=?",
