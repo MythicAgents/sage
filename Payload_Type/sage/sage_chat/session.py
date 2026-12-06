@@ -113,6 +113,46 @@ async def clear_channel_without_session(request: ChatRequest) -> None:
         raise DatabaseUnavailable(unavailable_message(path, exc)) from exc
 
 
+# Which Sage process received each chat request: four ids, no content. ``chat()`` writes it first, before the
+# channel lock, so a request queued behind a busy turn is recorded too. At startup it tells a request an
+# earlier process received (lost with that process) from one Mythic may still be delivering.
+async def _request_receipts(db: aiosqlite.Connection) -> None:
+    await db.execute(
+        "CREATE TABLE IF NOT EXISTS sage_chat_request_receipts ("
+        "operation_id INTEGER NOT NULL, request_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, "
+        "process_uuid TEXT NOT NULL, PRIMARY KEY (operation_id, request_id))"
+    )
+
+
+async def record_request_receipt(request: ChatRequest, process_id: str) -> None:
+    """Record that ``process_id`` received ``request``; a redelivery (a card decision) replaces it."""
+    operation_id, request_id = int(request.OperationID or 0), int(request.RequestID or 0)
+    if operation_id <= 0 or request_id <= 0 or not process_id:
+        return
+    async with aiosqlite.connect(channel_session_db_path(), timeout=5) as db:
+        await _request_receipts(db)
+        await db.execute(
+            "INSERT INTO sage_chat_request_receipts (operation_id, request_id, channel_id, process_uuid) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT (operation_id, request_id) DO UPDATE SET "
+            "channel_id = excluded.channel_id, process_uuid = excluded.process_uuid",
+            (operation_id, request_id, int(request.ChannelID or 0), str(process_id)),
+        )
+        await db.commit()
+
+
+async def request_receipt_process(operation_id: int, request_id: int) -> str | None:
+    """The identity of the process that last received this request, or None if none recorded it."""
+    async with aiosqlite.connect(channel_session_db_path(), timeout=5) as db:
+        await _request_receipts(db)
+        cursor = await db.execute(
+            "SELECT process_uuid FROM sage_chat_request_receipts WHERE operation_id=? AND request_id=?",
+            (int(operation_id), int(request_id)),
+        )
+        row = await cursor.fetchone()
+        await db.commit()
+    return str(row[0]) if row else None
+
+
 # Versioned per-channel restoration record, kept beside the marker in the same runtime file.
 # The LangGraph checkpoint stays the owner of conversation history; this row holds only what the
 # checkpoint does not: which generation the channel uses, the identity/config it was bound to, the

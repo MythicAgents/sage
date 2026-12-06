@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,6 +41,7 @@ from mythic_container.logging import logger
 
 from _version import agent_version
 from ai import phoenix_auth
+from ai.observation_channel import process_uuid
 
 from .channel_goal import (
     CONVERSATION_IGNORES_GOAL_NOTICE,
@@ -130,6 +132,8 @@ from .session import (
     mark_channel_without_session,
     next_channel_thread_id,
     put_channel_session,
+    record_request_receipt,
+    request_receipt_process,
     save_channel_session_record,
     update_channel_session_record,
 )
@@ -145,6 +149,19 @@ _MYTHIC_TERMINAL_REQUEST_STATUSES = frozenset({"complete", "error", "cancelled"}
 _CHANNEL_TURN_LOCKS: dict[str, asyncio.Lock] = {}
 # Mythic may resend on-start for an operation (restarts, file sync, heartbeat gaps); one at a time.
 _ONSTART_RECONCILE_LOCKS: dict[int, asyncio.Lock] = {}
+# Mythic publishes a chat request in up to 3 attempts. Each waits up to RPC_TIMEOUT (10 s) for the broker and
+# sleeps 10 s after a failure, then Mythic marks the request failed (Mythic-v4.0.0 utils_rabbitmq_routing.go
+# SendMessage; chat_webhook.go markChatRequestFailed). So 3 x (10 s + 10 s) = 60 s after a request is created,
+# Mythic has delivered or failed it; 15 s is margin. A pending request that no Sage process received is closed at
+# startup only after this window. This works around Mythic not recording delivery
+# (https://github.com/its-a-feature/Mythic/issues/618); once it does, the receipt and this hold can go.
+_DELIVERY_WINDOW_SECONDS = 75.0
+# Requests held for that window, per operation: request id -> (channel id, monotonic deadline). One task per
+# operation re-checks them, with the newest on-start client (its token lives 5 minutes).
+_ONSTART_HELD: dict[int, dict[int, tuple[int, float]]] = {}
+_ONSTART_HOLD_CLIENTS: dict[int, Any] = {}
+_ONSTART_HOLD_TASKS: dict[int, asyncio.Task[None]] = {}
+_HELD_FOR_DELIVERY = "held: pending with no receipt; re-checked after Mythic's delivery window"
 _WATCHER_TURN_TASKS: dict[tuple[int, int], asyncio.Task[Any]] = {}
 # Restoration outcome for a request it answered itself without a terminal (a held decision re-offered).
 _RESTORE_HANDLED = "\x00restore-handled"
@@ -716,6 +733,14 @@ class SageChat(Chat):
             EventLogErrorMessage="\n\n".join(warnings),
         )
 
+    @staticmethod
+    async def _record_request_receipt(request: ChatRequest) -> None:
+        try:
+            await record_request_receipt(request, process_uuid())
+        except Exception as exc:
+            # The turn goes on; without the receipt, a crash orphan of this request waits for the delivery window.
+            logger.warning("Request receipt not recorded (%s)", type(exc).__name__)
+
     async def _onstart_client(self, message: ContainerOnStartMessage) -> Any:
         """Mythic client for the on-start token, through the Watcher's existing login owner."""
         return await self._findings_watcher().control_plane.login_onstart(
@@ -730,18 +755,88 @@ class SageChat(Chat):
         lock = _ONSTART_RECONCILE_LOCKS.setdefault(operation_id, asyncio.Lock())
         async with lock:
             client = await self._onstart_client(message)
+            # Every request in this read was created before it, so Mythic's publishing of it ends by read_at + window.
+            read_at = time.monotonic()
             rows = await open_container_requests(client, operation_id, self.name)
             for row in rows:
+                channel_id, request_id = int(row["channel_id"]), int(row["id"])
                 try:
                     outcome = await self._reconcile_open_request(
-                        client, operation_id, int(row["channel_id"]), int(row["id"])
+                        client, operation_id, channel_id, request_id, str(row.get("status") or "")
                     )
                 except Exception as exc:
                     outcome = f"failed ({type(exc).__name__})"
+                if outcome == _HELD_FOR_DELIVERY:
+                    self._hold_for_delivery(
+                        client, operation_id, channel_id, request_id, read_at + _DELIVERY_WINDOW_SECONDS
+                    )
                 logger.info(
                     "On-start reconciliation: operation %s channel %s request %s: %s",
-                    operation_id, row["channel_id"], row["id"], outcome,
+                    operation_id, channel_id, request_id, outcome,
                 )
+
+    def _hold_for_delivery(
+        self, client: Any, operation_id: int, channel_id: int, request_id: int, deadline: float
+    ) -> None:
+        """Re-check this request at ``deadline``; a later on-start keeps its earlier deadline and joins the one task."""
+        held = _ONSTART_HELD.setdefault(operation_id, {})
+        earlier = held.get(request_id)
+        held[request_id] = (channel_id, min(deadline, earlier[1]) if earlier else deadline)
+        _ONSTART_HOLD_CLIENTS[operation_id] = client
+        task = _ONSTART_HOLD_TASKS.get(operation_id)
+        if task is None or task.done():
+            _ONSTART_HOLD_TASKS[operation_id] = asyncio.create_task(self._recheck_held_requests(operation_id))
+
+    async def _recheck_held_requests(self, operation_id: int) -> None:
+        """Once each held request's window has passed, reconcile it again if Mythic still shows it open. Never raises."""
+        try:
+            while True:
+                held = _ONSTART_HELD.get(operation_id)
+                if not held:
+                    return
+                wait = min(deadline for _channel, deadline in held.values()) - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                    continue
+                lock = _ONSTART_RECONCILE_LOCKS.setdefault(operation_id, asyncio.Lock())
+                async with lock:
+                    now = time.monotonic()
+                    due = {request_id: channel_id for request_id, (channel_id, deadline) in held.items()
+                           if deadline <= now}
+                    for request_id in due:
+                        held.pop(request_id, None)
+                    client = _ONSTART_HOLD_CLIENTS.get(operation_id)
+                    rows = {int(row["id"]): row
+                            for row in await open_container_requests(client, operation_id, self.name)}
+                    for request_id, channel_id in due.items():
+                        row = rows.get(request_id)
+                        if row is None:
+                            outcome = "left alone: no longer open"
+                        else:
+                            try:
+                                outcome = await self._reconcile_open_request(
+                                    client, operation_id, int(row["channel_id"]), request_id,
+                                    str(row.get("status") or ""), after_window=True,
+                                )
+                            except Exception as exc:
+                                outcome = f"failed ({type(exc).__name__})"
+                        logger.info(
+                            "On-start re-check: operation %s channel %s request %s: %s",
+                            operation_id, channel_id, request_id, outcome,
+                        )
+        except Exception as exc:
+            logger.warning("Held-request re-check failed (%s)", type(exc).__name__)
+        finally:
+            if _ONSTART_HOLD_TASKS.get(operation_id) is asyncio.current_task():
+                _ONSTART_HOLD_TASKS.pop(operation_id, None)
+
+    @staticmethod
+    async def _request_receipt(operation_id: int, request_id: int) -> str | None:
+        try:
+            return await request_receipt_process(operation_id, request_id)
+        except Exception as exc:  # unreadable: treated as no receipt, so the request is held, never closed early
+            logger.warning("Request receipt unreadable (%s)", type(exc).__name__)
+            return None
 
     @staticmethod
     def _request_task_live(request_id: int) -> bool:
@@ -754,6 +849,9 @@ class SageChat(Chat):
         operation_id: int,
         channel_id: int,
         request_id: int,
+        status: str = "",
+        *,
+        after_window: bool = False,
     ) -> str:
         target = ChatRequest(
             container_name=self.name,
@@ -791,6 +889,17 @@ class SageChat(Chat):
                 context = pending.get("context") if isinstance(pending, dict) else None
                 if isinstance(context, dict) and context.get("request_id") == request_key:
                     return await self._offer_or_close(client, target, record, context)
+            # A turn sends nothing to Mythic before its final answer, so ``pending`` alone cannot tell a request
+            # still being delivered from one a dead process received. The receipt can.
+            if status == "pending":
+                received_by = await self._request_receipt(operation_id, request_id)
+                if received_by == process_uuid():
+                    return "left open: received by this process"
+                if received_by is None:
+                    if not after_window:
+                        return _HELD_FOR_DELIVERY
+                    await self._close_open_request(target, TURN_CLOSED_NOTICE)
+                    return "closed: not delivered within Mythic's delivery window"
             await self._close_open_request(target, TURN_CLOSED_NOTICE)
             return "closed: no card"
 
@@ -2398,6 +2507,9 @@ class SageChat(Chat):
         )
 
     async def chat(self, request: ChatRequest) -> None:
+        # First, before the Watcher branch and the channel lock, so a request queued behind a busy turn is
+        # recorded too: after a restart it is closed at once, not held as possibly still on its way.
+        await self._record_request_receipt(request)
         if str(request.Model or "") == "Sage Watcher":
             await self._chat_watcher(request)
             return

@@ -28,6 +28,7 @@ from mythic_container import ChatBase
 from mythic_container.SharedClasses import ContainerOnStartMessage
 
 import sage_chat.service as service
+from ai import observation_channel
 from ai.langgraph import model as model_module
 from ai.langgraph.model import Model
 from ai.langgraph.mythic_tools import MythicTools
@@ -49,7 +50,9 @@ _PROCESSES: list["_Process"] = []
 
 
 @pytest.fixture(autouse=True)
-def _close_processes():
+def _close_processes(monkeypatch):
+    # Each simulated restart takes a new process identity (_restart); the real one comes back afterwards.
+    monkeypatch.setattr(observation_channel, "_process_uuid", "restoration-process-1")
     asyncio.run(chat_session.remove_session(str(CHANNEL)))
     yield
     async def close():
@@ -225,7 +228,10 @@ def _request(prompt, request_id, *, mode="conversation", context_ids=()):
 
 
 async def _restart(process: _Process) -> None:
-    """Process death: close its Models' SQLite connections and clear process-local registries."""
+    """Process death: close its Models' SQLite connections and clear process-local registries.
+
+    The next process is a new process, so it has a new identity (``observation_channel.process_uuid``)."""
+    observation_channel._process_uuid = f"restoration-process-{len(_PROCESSES) + 1}"
     for model in process.models:
         conn = getattr(getattr(model, "memory", None), "conn", None)
         if conn is not None:
@@ -783,6 +789,12 @@ def test_an_open_turn_without_a_card_is_closed_with_a_notice():
     async def scenario():
         first = _Process([AIMessage(content="Noted: amber-seven.")])
         await first.chat.chat(_request(LABEL_PROMPT, 1))
+        # Synthetic receipt, written by the real writer: the first process had received request 3 (a
+        # turn that sends nothing before its final answer stays pending in Mythic) and died with it.
+        await chat_session.record_request_receipt(
+            build_chat_request("Still working.", channel_id=CHANNEL + 1, operation_id=OPERATION, request_id=3),
+            observation_channel.process_uuid(),
+        )
         await _restart(first)
         before = await load_channel_session_record(OPERATION, CHANNEL)
         second = _Process([], open_requests=[_open(2), _open(3, channel=CHANNEL + 1, status="pending")])

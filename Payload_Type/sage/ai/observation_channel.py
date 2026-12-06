@@ -70,6 +70,10 @@ def _reset_after_fork() -> None:
         os.getpid(), uuid4().hex, 0, threading.Lock(), threading.local()
     )
 
+def process_uuid() -> str:
+    """This process's identity: fixed for its lifetime, new in every new process and after a fork."""
+    return _process_uuid
+
 def internal_activity() -> bool:
     """Return whether this thread is executing channel transport internals."""
     return bool(getattr(_local, "active", False))
