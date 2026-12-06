@@ -162,6 +162,7 @@ _ONSTART_HELD: dict[int, dict[int, tuple[int, float]]] = {}
 _ONSTART_HOLD_CLIENTS: dict[int, Any] = {}
 _ONSTART_HOLD_TASKS: dict[int, asyncio.Task[None]] = {}
 _HELD_FOR_DELIVERY = "held: pending with no receipt; re-checked after Mythic's delivery window"
+_RECEIPT_WRITES: set[asyncio.Task[None]] = set()  # running receipt writes, kept until each ends
 _WATCHER_TURN_TASKS: dict[tuple[int, int], asyncio.Task[Any]] = {}
 # Restoration outcome for a request it answered itself without a terminal (a held decision re-offered).
 _RESTORE_HANDLED = "\x00restore-handled"
@@ -732,6 +733,11 @@ class SageChat(Chat):
             ),
             EventLogErrorMessage="\n\n".join(warnings),
         )
+
+    def _start_request_receipt(self, request: ChatRequest) -> None:
+        task = asyncio.get_running_loop().create_task(self._record_request_receipt(request))
+        _RECEIPT_WRITES.add(task)
+        task.add_done_callback(_RECEIPT_WRITES.discard)
 
     @staticmethod
     async def _record_request_receipt(request: ChatRequest) -> None:
@@ -2508,8 +2514,9 @@ class SageChat(Chat):
 
     async def chat(self, request: ChatRequest) -> None:
         # First, before the Watcher branch and the channel lock, so a request queued behind a busy turn is
-        # recorded too: after a restart it is closed at once, not held as possibly still on its way.
-        await self._record_request_receipt(request)
+        # recorded too: after a restart it is closed at once, not held as possibly still on its way. The write
+        # runs beside the turn: awaiting it here would let a later request reach the channel lock first.
+        self._start_request_receipt(request)
         if str(request.Model or "") == "Sage Watcher":
             await self._chat_watcher(request)
             return

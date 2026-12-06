@@ -260,3 +260,27 @@ def test_a_failed_receipt_write_still_answers_and_a_later_orphan_waits_for_the_w
     assert "Request receipt not recorded (OperationalError)" in caplog.text
     assert at_onstart == []
     assert terminals == [(14, "restoration:14:closed")]
+
+
+def test_requests_reach_their_channel_turn_in_delivery_order(monkeypatch):
+    real = service.record_request_receipt
+
+    async def slow_first(request, process_id):
+        if int(request.RequestID) == 21:  # synthetic: a busy sage.db slows the first request's receipt write
+            await asyncio.sleep(0.05)
+        await real(request, process_id)
+
+    monkeypatch.setattr(service, "record_request_receipt", slow_first)
+
+    async def scenario():
+        sage = _Process([AIMessage(content="First answer."), AIMessage(content="Second answer.")],
+                        open_requests=[_open(21, status="pending"), _open(22, status="pending")])
+        terminals = _mythic_terminals(sage)
+        await asyncio.gather(sage.chat.chat(_request("First.", 21)), sage.chat.chat(_request("Second.", 22)))
+        await asyncio.sleep(0.1)  # the slow receipt write ends
+        receipts = [await chat_session.request_receipt_process(OPERATION, request_id) for request_id in (21, 22)]
+        return [request_id for request_id, _ in terminals], receipts
+
+    order, receipts = asyncio.run(scenario())
+    assert order == [21, 22]
+    assert receipts == [observation_channel.process_uuid()] * 2
