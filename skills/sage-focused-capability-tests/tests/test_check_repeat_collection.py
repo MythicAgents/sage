@@ -4,6 +4,7 @@ emits."""
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -69,3 +70,36 @@ def test_the_check_reads_the_goal_answers_sage_renders(tmp_path, monkeypatch):
     channel_goal.handle_goal_command(request(4), "Another goal.")
     changed = check._goal_entry({"rows": [{"message": channel_goal.handle_goal_command(request(5), "")}]})
     assert changed and changed != before
+
+
+def test_the_channel_takes_its_route_from_the_route_file_and_carries_no_credential(monkeypatch, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    sessions = check._sessions()
+    created: dict = {}
+
+    async def create_locked_channel(client, *, name, description, metadata):
+        created.update(metadata)
+        return {"chat_channel_id": 41}
+
+    async def query(client, text, **variables):
+        return {"chat_channel_by_pk": {"id": 41, "ai_metadata": json.dumps(created)}}
+
+    # The checkout's runtime files (read by the real reader) name another model, endpoint and key (synthetic).
+    (tmp_path / ".env.local").write_text("model=other-model\nAPI_ENDPOINT=https://other.invalid/v1\n"
+                                         "API_KEY=from-the-checkout\nAWS_SECRET_ACCESS_KEY=aws-from-the-checkout\n")
+    monkeypatch.setattr(sessions.nc, "SAGE_ENV_PATH", tmp_path / ".env")
+    for key in ("model", "API_ENDPOINT", "API_KEY", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(sessions, "bloodhound_channel_config", lambda **_: ({}, {}))
+    monkeypatch.setattr(sessions.nc, "create_locked_channel", create_locked_channel)
+    monkeypatch.setattr(check._precard()._base(), "_query", query)
+    route = {"MODEL": "planned-model", "API_ENDPOINT": "https://planned.invalid/v1"}
+
+    assert asyncio.run(check._create_channel(SimpleNamespace(), "n", route)) == 41
+    config = created["config"]
+    assert (config["model"], config["API_ENDPOINT"]) == ("planned-model", "https://planned.invalid/v1")
+    assert not any(key in config for key in check.CHANNEL_SECRET_KEYS)
+    assert (config["mode"], config["policy_mode"]) == ("supervised", "hybrid")
+    assert "model" not in __import__("os").environ  # the process environment is restored

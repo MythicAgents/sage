@@ -589,18 +589,43 @@ class _Stop(Exception):
     """The attempt stops here; the reason is recorded."""
 
 
+CHANNEL_SECRET_KEYS = ("API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+CHANNEL_QUERY = "query SageRepeatCollectionChannel($id: Int!) { chat_channel_by_pk(id: $id) { id ai_metadata } }"
+
+
 async def _create_channel(client: Any, name: str, route: dict[str, str]) -> int:
+    """A supervised hybrid channel whose model and endpoint are the route file's and which carries no credential, so
+    the deployed process's installed credential (the plan's) is the one used."""
     sessions = _sessions()
     bloodhound, _report = sessions.bloodhound_channel_config(deployment_mode="container")
-    metadata = sessions._build_metadata("supervised", 50, "hybrid", extra_config=bloodhound)
+    saved = {key: os.environ.get(key) for key in ("model", "API_ENDPOINT")}
+    os.environ.update(model=route["MODEL"], API_ENDPOINT=route["API_ENDPOINT"])  # existing environment wins
+    try:
+        metadata = sessions._build_metadata("supervised", 50, "hybrid", extra_config=bloodhound)
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
     config = metadata.setdefault("config", {})
     config.pop("autonomous_solve", None)
+    for key in CHANNEL_SECRET_KEYS:
+        config.pop(key, None)
     endpoint = hashlib.sha256(str(config.get("API_ENDPOINT") or "").encode()).hexdigest()
     if config.get("model") != route["MODEL"] or endpoint != hashlib.sha256(route["API_ENDPOINT"].encode()).hexdigest():
         raise _Stop("the channel's route differs from the route file")
     created = await sessions.nc.create_locked_channel(client, name=name, description="Repeat collection live check",
                                                       metadata=metadata)
-    return int(created["chat_channel_id"])
+    channel = int(created["chat_channel_id"])
+    stored = _json(((await _precard()._base()._query(client, CHANNEL_QUERY, id=channel)).get("chat_channel_by_pk")
+                    or {}).get("ai_metadata"))
+    stored_config = stored.get("config") if isinstance(stored, dict) and isinstance(stored.get("config"), dict) else {}
+    if any(stored_config.get(key) for key in CHANNEL_SECRET_KEYS):
+        raise _Stop("the stored channel config carries a credential")
+    if stored_config.get("mode") != "supervised" or stored_config.get("policy_mode") != "hybrid":
+        raise _Stop("the stored channel config is not supervised with policy hybrid")
+    return channel
 
 
 async def _slash(client: Any, channel_id: int, text: str, record: dict[str, Any]) -> dict[str, Any]:
