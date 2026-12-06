@@ -457,7 +457,7 @@ def test_b2_ranking_counts_a_model_refusal_through_the_recorded_consumer(control
 
 
 def _b2_review_case(controls, *, provider_error=False, tied_leaders=False,
-                    fourth_candidate=False):
+                    fourth_candidate=False, retry_success=False):
     """Real recorded G5 handoff through the production consumer; only model choices are constructed."""
     source = controls[0]["control-sonnet-g5"]
     recorded_call = source["recorded"]["output"][0]["message"]["tool_calls"][0]["tool_call"]
@@ -469,7 +469,8 @@ def _b2_review_case(controls, *, provider_error=False, tied_leaders=False,
                  "glm": "z-ai/glm-5.3-flash", "gemma": "google/gemma-4-31b-it"}
     if fourth_candidate:
         model_ids["deepseek"] = "deepseek/deepseek-v4.1-flash"
-    costs = {"sonnet-a1": 0.004, "sonnet-a2": 0.004, "glm": 0.001, "gemma": 0.002}
+    costs = {"sonnet-a1": 0.004, "sonnet-a2": 0.004, "glm": 0.001,
+             "gemma": 0.003 if retry_success else 0.002}
     if fourth_candidate:
         costs["deepseek"] = 0.0002
     items, samples = [], []
@@ -485,6 +486,16 @@ def _b2_review_case(controls, *, provider_error=False, tied_leaders=False,
                                           reserve_cost=0.05, require_provider_cost=True)
                     budget.validate()
                     assert budget.claim()
+                    budget.settle(row)
+                elif retry_success and arm == "glm" and number == 0 and index == 2:
+                    row = score.sample_record(item, arm, model_ids[arm], "recorded", index,
+                                              {"choices": [{"message": handoff}],
+                                               "usage": {"prompt_tokens": 100, "completion_tokens": 5,
+                                                         "cost": costs[arm]}}, {"attempts": 2})
+                    budget = score.Budget(calls=2, cost=8, strict=True, reserve_prompt_tokens=160000,
+                                          reserve_cost=0.05, require_provider_cost=True)
+                    budget.validate()
+                    assert budget.claim() and budget.claim()
                     budget.settle(row)
                 else:
                     passes = (1 + int(number % 2 == 0) if arm == "deepseek" else
@@ -512,6 +523,23 @@ def test_b2_unknown_error_charge_cannot_qualify_development_model(controls):
     assert result["arms"]["glm"]["cost_usd"] is None
     assert result["arms"]["glm"]["cost_per_scorable_usd"] is None
     assert "glm" not in result["eligible_development_models"]
+
+
+def test_b2_unknown_retry_charge_cannot_qualify_development_model(controls):
+    ranking = _load("b2_report")
+    items, samples, candidates = _b2_review_case(controls, retry_success=True)
+    result = ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
+                                  aa=("sonnet-a1", "sonnet-a2"), k=3)
+    retried = next(row for row in samples if row["attempts"] == 2)
+    assert retried["scorable"] and retried["cost_source"] == "provider"
+    assert retried["cost"] == 0.001 and retried["charge_cost"] == pytest.approx(0.051)
+    assert result["sample_arms"]["glm"]["pass"] and result["aa"]["pass"]
+    assert result["arms"]["glm"]["cost_usd"] is None
+    assert result["arms"]["glm"]["cost_per_scorable_usd"] is None
+    assert result["arms"]["glm"]["unobserved_retry_attempts"] == 1
+    assert result["arms"]["glm"]["cost_sources"] == ["provider", "unknown"]
+    assert "glm" not in result["eligible_development_models"]
+    assert result["proposed_dev_model"] is None
 
 
 def test_b2_battery_selection_includes_sonnet_as_fourth_distinct_model(controls):

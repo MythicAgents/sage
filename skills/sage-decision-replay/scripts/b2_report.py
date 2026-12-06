@@ -142,7 +142,9 @@ def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, t
         core_rates = {item: rates[item] for item in core if item in rates}
         scorable = sum(bool(row.get("scorable")) for row in candidate_rows)
         charges = [row.get("charge_cost", row.get("cost")) for row in candidate_rows]
-        cost_known = all(value is not None for value in charges) and all(
+        unobserved_retry_attempts = sum(max(int(row.get("attempts") or 1) - 1, 0)
+                                        for row in candidate_rows)
+        cost_known = not unobserved_retry_attempts and all(value is not None for value in charges) and all(
             row.get("cost_source") in ("provider", "rate") for row in candidate_rows)
         cost = sum(float(value) for value in charges) if cost_known and candidate_rows else None
         headroom = sum(0.20 <= rate <= 0.80 for rate in rates.values())
@@ -166,10 +168,12 @@ def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, t
             "provider_errors": sum(not row.get("scorable") for row in candidate_rows),
             "consumer_errors": sum(bool(row.get("consumer_error")) for row in candidate_rows),
             "charged_attempts": sum(int(row.get("attempts") or 1) for row in candidate_rows),
+            "unobserved_retry_attempts": unobserved_retry_attempts,
             "prompt_tokens": sum(int(row.get("prompt_tokens") or 0) for row in candidate_rows),
             "completion_tokens": sum(int(row.get("completion_tokens") or 0) for row in candidate_rows),
             "cost_usd": cost,
-            "cost_sources": sorted({str(row.get("cost_source") or "unknown") for row in candidate_rows}),
+            "cost_sources": sorted({str(row.get("cost_source") or "unknown") for row in candidate_rows} |
+                                   ({"unknown"} if unobserved_retry_attempts else set())),
             "cost_per_scorable_usd": cost / scorable if cost is not None and scorable else None,
         }
     ranking = sorted(candidates, key=lambda name: (
