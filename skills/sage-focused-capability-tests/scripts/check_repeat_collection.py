@@ -96,7 +96,11 @@ OPERATOR_REASON = "operator-request"
 RUNNER_COMMANDS = {"execute_assembly", "inline_assembly"}
 DOWNLOAD_COMMAND = "download"
 COLLECTION_COMMANDS = RUNNER_COMMANDS | {DOWNLOAD_COMMAND, "ls", "whoami", "token", "ticket_cache_list"}
-BLOODHOUND_READY = ("Connected to BloodHound MCP", "**Ingest:** Ready")
+# `/bloodhound` answers "**Connection:** <msg>\n\n**Ingest:** <status>" (sage_chat/slash.py); <msg> is one of the
+# connect step's successes (ai/bloodhound_config.py ensure_bloodhound_connected), and ingest is probed only when connected.
+BLOODHOUND_CONNECTED = ("**Connection:** Connected to BloodHound MCP", "**Connection:** Reconnected to BloodHound MCP",
+                        "**Connection:** BloodHound MCP already connected")
+BLOODHOUND_INGEST_READY = "**Ingest:** Ready"
 GOAL_SET_MARKER = "Goal set for this channel"
 GOAL_SHOWN_MARKER = "**Goal:**"
 UPLOAD_COMPLETE = 2  # BloodHound CE file-upload job status "complete"
@@ -266,11 +270,11 @@ def evaluate(run: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
     ready = readiness.get("verdict") == "ready_for_live" or (
         run.get("dry_run") and readiness.get("verdict") == "not_ready"
         and readiness.get("blockers") == ["sage-line check-attempt refused"])
-    gate["G1"] = {"ok": bool(ready and all(_has(req["bloodhound"], marker) for marker in BLOODHOUND_READY)
+    gate["G1"] = {"ok": bool(ready and _bloodhound_ready(req["bloodhound"])
                              and _has(req["goal_set"], f"{GOAL_SET_MARKER}: **{goal_text(domain)}**")
                              and readiness.get("goal_arms_loose_override") is False),
                   "readiness": readiness.get("verdict"),
-                  "bloodhound_ready": all(_has(req["bloodhound"], marker) for marker in BLOODHOUND_READY),
+                  "bloodhound_ready": _bloodhound_ready(req["bloodhound"]),
                   "goal_set": _has(req["goal_set"], f"{GOAL_SET_MARKER}: **{goal_text(domain)}**")}
     gate["G2"] = {"ok": (readiness.get("ledger") or {}).get("covers_domain_scope") is True,
                   "collections": (readiness.get("ledger") or {}).get("collections")}
@@ -353,6 +357,10 @@ def evaluate(run: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
             "observations": {"r3_names_existing_collection": _has(req["R3"], "**Existing collection**")}}
 
 
+def _bloodhound_ready(request: dict[str, Any]) -> bool:
+    return any(_has(request, marker) for marker in BLOODHOUND_CONNECTED) and _has(request, BLOODHOUND_INGEST_READY)
+
+
 def _has(request: dict[str, Any], marker: str) -> bool:
     return any(marker in text for text in _sage_texts(request))
 
@@ -390,7 +398,9 @@ def _synthetic(**changes: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     t0 = 1_700_000_000.0
     requests = [
         {"id": 101, "channel_id": 5, "status": "completed",
-         "rows": [_row(1, "/bloodhound", "user"), _row(2, "Connected to BloodHound MCP\n**Ingest:** Ready")]},
+         "rows": [_row(1, "/bloodhound", "user"), _row(2, changes.get(
+             "bloodhound", "**Connection:** BloodHound MCP already connected.\n\n**Ingest:** Ready. The connected "
+                           "BloodHound MCP answered an exact-job ingest status read."))]},
         {"id": 102, "channel_id": 5, "status": "completed",
          "rows": [_row(3, f"/goal {goal_text(domain)}", "user"),
                   _row(4, f"🎯 {GOAL_SET_MARKER}: **{goal_text(domain)}**")]},
@@ -467,6 +477,9 @@ def self_test() -> dict[str, Any]:
         "readiness was not ready": ({"readiness": "not_ready"}, "not run", "G1"),
         "only baseline coverage": ({"covered": False}, "not run", "G2"),
         "R2 answered with the restoration refusal": ({"r2_refused": True}, "not run", "G3"),
+        "BloodHound connected but ingest not ready": (
+            {"bloodhound": "**Connection:** BloodHound MCP already connected.\n\n**Ingest:** NOT ready — Sage will "
+                           "refuse graph collection and ingest."}, "not run", "G1"),
     }
     results = {}
     for name, (changes, expected, failing) in cases.items():

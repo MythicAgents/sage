@@ -122,3 +122,41 @@ def test_the_operators_text_is_read_from_the_requests_message():
                "request_message": {"id": 9, "author_type": "user", "message": "  Collect it again. "}}
     assert check._user_texts(request) == ["Collect it again."]
     assert check._user_texts({"rows": [], "request_message": None}) == []
+
+
+# `/bloodhound` replies recorded in the dry runs on 2026-12-05 (dev f635606, container): the first connect in the
+# process, then the same process with the MCP already connected.
+RECORDED_BLOODHOUND_REPLIES = (
+    "**Connection:** Connected to BloodHound MCP (13 tools), verified by a live domain read.\n\n**Ingest:** Ready. "
+    "The connected BloodHound MCP answered an exact-job ingest status read.",
+    "**Connection:** BloodHound MCP already connected.\n\n**Ingest:** Ready. The connected BloodHound MCP answered an "
+    "exact-job ingest status read.",
+)
+
+
+def test_g1_reads_every_recorded_ready_bloodhound_reply_and_refuses_the_others(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from ai import bloodhound_config
+    from sage_chat import slash
+
+    for text in RECORDED_BLOODHOUND_REPLIES:
+        assert check._bloodhound_ready({"rows": [{"author_type": "ai", "message": text}]}), text
+
+    # The real handler's other answers: not connected, and connected with ingest not ready (connect and probe stubbed).
+    async def not_connected(*_a, **_k):
+        return False, "BloodHound MCP not connected and no connection params configured."
+
+    async def connected(*_a, **_k):
+        return True, "BloodHound MCP already connected."
+
+    async def not_ready():
+        return SimpleNamespace(ready=False, reason="", operator_text=lambda: "The ingest status read failed.")
+
+    monkeypatch.setattr(bloodhound_config, "probe_ingest_contract", not_ready)
+    for connect in (not_connected, connected):
+        monkeypatch.setattr(bloodhound_config, "ensure_bloodhound_connected", connect)
+        text = asyncio.run(slash._handle_bloodhound(None, ""))
+        assert text.startswith("**Connection:** ") and "**Ingest:** " in text
+        assert not check._bloodhound_ready({"rows": [{"author_type": "ai", "message": text}]}), text
