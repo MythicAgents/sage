@@ -45,6 +45,32 @@ def test_three():
 '''
 
 
+# A failed setup or call, then a teardown that hangs: pytest cancels faulthandler's timer when a phase fails.
+FAILED_CALL_THEN_HANGING_TEARDOWN = '''
+import time, pytest
+
+@pytest.fixture
+def hangs_on_teardown():
+    yield
+    time.sleep(3600)
+
+def test_fails(hangs_on_teardown):
+    assert False
+'''
+
+FAILED_SETUP_THEN_HANGING_TEARDOWN = '''
+import time, pytest
+
+@pytest.fixture
+def setup_fails(request):
+    request.addfinalizer(lambda: time.sleep(3600))
+    raise RuntimeError("setup fails")
+
+def test_never_runs(setup_fails):
+    pass
+'''
+
+
 def _child(tmp_path: Path, source: str, timeout: str | None, *, watchdog: bool = True) -> subprocess.Popen:
     (tmp_path / "test_child.py").write_text(source)
     env = {key: value for key, value in os.environ.items() if key != hang_watchdog.TIMEOUT_ENV}
@@ -84,6 +110,21 @@ def test_a_test_stuck_after_an_interrupt_exits_with_its_traceback(tmp_path):
     assert child.returncode == 1
     assert "Timeout (0:00:03)!" in output
     assert "test_stuck_after_interrupt" in output  # the traceback names the stuck test
+
+
+@pytest.mark.parametrize("source", [FAILED_CALL_THEN_HANGING_TEARDOWN, FAILED_SETUP_THEN_HANGING_TEARDOWN],
+                         ids=["failed-call", "failed-setup"])
+def test_a_teardown_that_hangs_after_a_failed_phase_still_ends(tmp_path, source):
+    started = time.monotonic()
+    child = _child(tmp_path, source, "3")
+    try:
+        output, _ = child.communicate(timeout=60)
+    finally:
+        _end(child)
+    assert child.returncode == 1, output
+    assert "Timeout (0:00:0" in output  # the watchdog's dump (re-armed with the time left)
+    assert "<lambda>" in output or "hangs_on_teardown" in output  # the traceback points at the hanging teardown
+    assert time.monotonic() - started < 45
 
 
 def test_without_the_watchdog_the_same_test_keeps_running(tmp_path):

@@ -9,7 +9,9 @@ worker exits; xdist reports the test as crashed and starts a replacement worker.
 
 `SAGE_TEST_TIMEOUT` sets the limit in seconds for each test's setup, call and teardown together (default
 300; 0 disables it). It is off under `--pdb` and `--trace`. Within a test it replaces pytest's own
-`faulthandler_timeout` dump timer, because faulthandler keeps only one timer.
+`faulthandler_timeout` dump timer, because faulthandler keeps only one timer. For the same reason it re-arms after
+a failed phase: pytest's faulthandler plugin cancels the timer whenever a phase fails, which would leave a hanging
+teardown after a failed setup or call unguarded.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from __future__ import annotations
 import faulthandler
 import os
 import sys
+import time
 
 import pytest
 
@@ -25,6 +28,7 @@ DEFAULT_TIMEOUT_S = 300.0
 
 _TIMEOUT_KEY = pytest.StashKey[float]()
 _STDERR_FD_KEY = pytest.StashKey[int]()
+_DEADLINE_KEY = pytest.StashKey[float]()  # monotonic deadline of the test whose protocol is running
 
 
 def hang_timeout(config: pytest.Config) -> float:
@@ -68,8 +72,22 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
     timeout = item.config.stash.get(_TIMEOUT_KEY, 0.0)
     if timeout <= 0:
         return (yield)
-    faulthandler.dump_traceback_later(timeout, exit=True, file=item.config.stash[_STDERR_FD_KEY])
+    item.config.stash[_DEADLINE_KEY] = time.monotonic() + timeout
+    _arm(item.config, timeout)
     try:
         return (yield)
     finally:
         faulthandler.cancel_dump_traceback_later()
+        del item.config.stash[_DEADLINE_KEY]
+
+
+@pytest.hookimpl(trylast=True)  # after pytest's faulthandler plugin, whose tryfirst hook cancels the timer
+def pytest_exception_interact(node, call, report) -> None:
+    """Keep the rest of a test whose phase failed, its teardown above all, under the same deadline."""
+    deadline = node.config.stash.get(_DEADLINE_KEY, None)
+    if deadline is not None:  # inside a test's protocol (not a collection error), with the watchdog on
+        _arm(node.config, max(deadline - time.monotonic(), 0.5))
+
+
+def _arm(config: pytest.Config, seconds: float) -> None:
+    faulthandler.dump_traceback_later(seconds, exit=True, file=config.stash[_STDERR_FD_KEY])
