@@ -14,26 +14,31 @@ the route file's and which carry no credential. The operator's live authorizatio
                 record's flip to stopped is one of Mythic's 10 s status polls; Sage's on-start event-log row gives
                 the start-to-sync time.
              2. Create C1 and C2.
-             3. Send R_B in C2. Once Sage has received it (C2's channel metadata changed: a turn publishes it before
-                its first model call) and while it has no Sage row, kill the container KILL_AFTER_POLL s after a
-                predicted Mythic poll, so Mythic keeps showing Sage running for most of the next 10 s.
+             3. Send R_B in C2 RB_LEAD s before a predicted Mythic poll. Kill the container as soon as Sage has
+                received R_B (C2's channel metadata changed: a turn publishes it before its first model call), but
+                not before KILL_AFTER_POLL s after that poll, so R_B is still `pending` with no Sage row (a turn's
+                first model call returns before it posts anything) and Mythic keeps showing Sage running for most
+                of the next 10 s. A receipt later than KILL_LATEST_AFTER_POLL s after the poll stops the run.
              4. Start the container at once. RA_AFTER_KILL s after the kill (--ra-offset), send R_A in C1, so Sage
                 syncs while Mythic is still retrying R_A's delivery.
              5. Wait for R_A and R_B to end, then watch both until WATCH_AFTER_ONSTART s after Sage's on-start row
                 (covers Sage's 75 s delivery window).
              6. Send the follow-up `/mode` in C1 and in C2 (no model call; Mythic refuses any prompt in a channel
                 with an open request) and wait for each to end.
-             7. Capture Mythic's request and message rows, the event log, the Sage container's on-start lines and
-                Phoenix's spans into the run file.
+             7. Capture Mythic's request and message rows, the event log, Phoenix's spans (start time and channel
+                session) and any on-start lines the container printed into the run file.
              Budgets: 2 restarts, 6 requests, 10 model calls, 100k tokens, 20 minutes.
   verify     Reads the capture once, from the run file alone.
 
 Did-it-run gate (read first; any failure is "not run"):
   G1  readiness was ready (or ready apart from the attempt gate, for --dry-run).
   G2  The in-flight condition: R_A was created after the kill and was not yet being served at the reconciliation.
-      Its request id appears in that startup's reconciliation lines with an outcome other than a fence on a live
-      task; Mythic did not mark R_A `error`; and Sage handled R_A after the reconciliation (a Sage row for R_A,
-      other than a restoration row, created after the on-start row).
+      R_A was created at least SEEN_MARGIN s before Sage's on-start row (Sage writes it after the reconciliation,
+      so the reconciliation's read found R_A open); Mythic did not mark R_A `error`; R_A's turn started (C1's
+      earliest Phoenix span, by its `<C1>:` session) at least DELIVERY_MARGIN s after the on-start row, so Mythic
+      delivered R_A after the reconciliation; and a Sage row for R_A other than a restoration row came after it.
+      (The reconciliation's own log lines are INFO on the SDK's `mythic` logger, which the container's
+      `DEBUG_LEVEL=warning` hides; they are kept as an observation when printed.)
   G3  The orphan condition: Sage had received R_B before the kill (C2's metadata changed), and at the kill R_B was
       `pending` with no Sage row.
   G4  Positive control: after the start, Mythic's event log has Sage's on-start response (source `sage_on_start`).
@@ -45,9 +50,9 @@ Pass rule:
   P4  R_B has exactly one `restoration:<R_B>:closed` row, created no later than STARTUP_CLOSE_SECONDS after Sage's
       on-start row (the startup close, not the 75 s hold), and no other Sage row through the watch.
   P5  The follow-up in C2 is accepted and ends `complete`.
-Observations: R_A's delay from creation to Sage's first row, the offset used, the start-to-sync time, the
-reconciliation and re-check outcomes, model calls and tokens. Sage's log lines show the code under test ran; apart
-from G2's condition they never decide the result.
+Observations: R_A's delay from creation to Sage's first row and to its turn start, the offset used, the
+start-to-sync time, the kill's place in Mythic's poll cycle, any reconciliation and re-check lines, model calls and
+tokens. Sage's log lines and spans show when the code under test ran; apart from G2 they never decide the result.
 """
 
 from __future__ import annotations
@@ -59,6 +64,7 @@ import importlib.util
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -71,24 +77,27 @@ REPO_ROOT = _SCRIPTS.parents[2]
 _PRECARD = REPO_ROOT / "skills" / "sage-focused-capability-tests" / "scripts" / "check_precard_capability_refusals.py"
 _SESSIONS = REPO_ROOT / "skills" / "sage-chat-sessions" / "scripts" / "chat_sessions.py"
 
-SCHEMA = "in-flight-request-restart-attempt-v1"
+SCHEMA = "in-flight-request-restart-attempt-v2"
 OFFLINE_TESTS = ("tests/test_in_flight_request_restart.py", "tests/test_chat_session_restoration.py")
 DRY_RUN_OFFLINE_TESTS = ("tests/test_chat_session_restoration.py",)  # the base has no in-flight tests
 CAPS = {"wall_seconds": 1200, "restarts": 2, "requests": 6, "provider_calls": 10, "total_tokens": 100_000}
-R_B_TEXT = "In about 600 words, explain what a Mythic callback is and how an operator uses one. Do not run tools."
+R_B_TEXT = "In three sentences, explain what a Mythic callback is."
 R_A_TEXT = "Reply with the single word READY."
 FOLLOW_UP = "/mode"
 POLL_SECONDS = 10.0  # Mythic's container-status poll (CHECK_CONTAINER_STATUS_DELAY)
-KILL_AFTER_POLL = 1.0
+RB_LEAD = 1.5  # R_B is sent this long before the poll its kill follows
+KILL_AFTER_POLL = 0.3
+KILL_LATEST_AFTER_POLL = 3.0  # R_A at kill + RA_AFTER_KILL must still precede the next poll
 RA_AFTER_KILL = 6.0
 WATCH_AFTER_ONSTART = 120.0
 STARTUP_CLOSE_SECONDS = 5.0
 SKEW_SECONDS = 2.0
+SEEN_MARGIN = 2.0
+DELIVERY_MARGIN = 1.0
 RECEIVED_SECONDS = 180.0
 CONTAINER_SECONDS = 240.0
 REQUEST_SECONDS = 300.0
 ONSTART_SOURCE = "sage_on_start"
-LIVE_FENCE = "fenced: request task live"
 RECONCILE_LINE = re.compile(r"On-start reconciliation: operation (\d+) channel (\d+) request (\d+): (.+?)\s*$")
 RECHECK_LINE = re.compile(r"On-start re-check: operation (\d+) channel (\d+) request (\d+): (.+?)\s*$")
 CHANNEL_SECRET_KEYS = ("API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
@@ -208,14 +217,24 @@ def _onstart_at(capture: dict[str, Any], started_at: float) -> float:
     return min(times) if times else 0.0
 
 
+def _turn_start(capture: dict[str, Any], channel: Any, after: float) -> float:
+    """The start of the channel's earliest Phoenix span at or after ``after`` (its turn's start)."""
+    prefix = f"{channel}:"
+    starts = [_when(span.get("start")) for span in capture.get("spans") or []
+              if str(span.get("session") or "").startswith(prefix)]
+    starts = [start for start in starts if start >= after - SKEW_SECONDS]
+    return min(starts) if starts else 0.0
+
+
 def evaluate(run: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
     attempt = run.get("run") or {}
     ra, rb = (attempt.get("r_a") or {}).get("request_id"), (attempt.get("r_b") or {}).get("request_id")
     f1, f2 = (attempt.get("f1") or {}).get("request_id"), (attempt.get("f2") or {}).get("request_id")
     kill_at, start_at = float(attempt.get("kill_at") or 0), float(attempt.get("start_at") or 0)
     onstart = _onstart_at(capture, start_at) if start_at else 0.0
-    reconcile = [line for line in capture.get("reconcile") or [] if line.get("request") == ra]
     ra_row, rb_row = _request(capture, ra), _request(capture, rb)
+    ra_created = _when(ra_row.get("created_at"))
+    turn = _turn_start(capture, attempt.get("c1"), ra_created)
     ra_sage = [row for row in _sage_rows(capture, ra) if row not in _restoration_rows(capture, ra)]
     rb_closed = _restoration_rows(capture, rb)
     rb_other = [row for row in _sage_rows(capture, rb) if row not in rb_closed]
@@ -225,9 +244,9 @@ def evaluate(run: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
     gate = {
         "G1": readiness.get("verdict") == "ready_for_live" or bool(
             run.get("dry_run") and readiness.get("blockers") == ["sage-line check-attempt refused"]),
-        "G2": bool(ra and kill_at and _when(ra_row.get("created_at")) >= kill_at - SKEW_SECONDS
-                   and reconcile and all(not line["outcome"].startswith(LIVE_FENCE) for line in reconcile)
-                   and ra_row.get("status") != "error" and onstart
+        "G2": bool(ra and kill_at and onstart and ra_created >= kill_at - SKEW_SECONDS
+                   and ra_created <= onstart - SEEN_MARGIN and ra_row.get("status") != "error"
+                   and turn and turn >= onstart + DELIVERY_MARGIN
                    and any(_when(row.get("created_at")) > onstart for row in ra_sage)),
         "G3": bool(rb and attempt.get("r_b_received_at") and float(attempt["r_b_received_at"]) <= kill_at
                    and at_kill.get("status") == "pending" and at_kill.get("sage_rows") == 0),
@@ -252,7 +271,9 @@ def evaluate(run: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
     return {
         "verdict": verdict, "gate": gate, "pass": passes,
         "observations": {
-            "r_a_delay_seconds": round(first_ra - _when(ra_row.get("created_at")), 2) if first_ra and ra_row else None,
+            "r_a_delay_seconds": round(first_ra - ra_created, 2) if first_ra and ra_row else None,
+            "r_a_turn_after_onstart_seconds": round(turn - onstart, 2) if turn and onstart else None,
+            "kill_after_poll_seconds": attempt.get("kill_after_poll"),
             "r_a_offset_after_kill": attempt.get("ra_offset"),
             "start_to_onstart_seconds": round(onstart - start_at, 2) if onstart and start_at else None,
             "probe_start_to_onstart_seconds": (attempt.get("probe") or {}).get("start_to_onstart_seconds"),
@@ -276,7 +297,7 @@ def _synthetic(**changes: Any) -> tuple[dict[str, Any], dict[str, Any]]:
            "run": {"kill_at": kill, "start_at": start, "ra_offset": 6.0, "r_b_received_at": kill - 5,
                    "r_b_at_kill": {"status": "pending", "sage_rows": 0},
                    "r_a": {"request_id": 2}, "r_b": {"request_id": 1}, "f1": {"request_id": 3},
-                   "f2": {"request_id": 4}}}
+                   "f2": {"request_id": 4}, "c1": 7, "c2": 8}}
     capture = {
         "requests": [{"id": 1, "status": "complete", "created_at": at(kill - 8)},
                      {"id": 2, "status": "complete", "created_at": at(kill + 6)},
@@ -290,7 +311,9 @@ def _synthetic(**changes: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         "reconcile": [{"request": 1, "outcome": "closed: no card"},
                       {"request": 2, "outcome": "held: pending with no receipt; re-checked after Mythic's delivery window"}],
         "recheck": [{"request": 2, "outcome": "left alone: no longer open"}],
-        "spans": [],
+        "spans": [{"id": 1, "kind": "CHAIN", "start": at(kill - 6), "session": "8:generation:b", "tokens": 0},
+                  {"id": 2, "kind": "CHAIN", "start": at(start + 26), "session": "7:generation:a", "tokens": 0},
+                  {"id": 3, "kind": "LLM", "start": at(start + 26.1), "session": "7:generation:a", "tokens": 900}],
     }
     for name, value in changes.items():
         if name == "dev":  # the base: R_A also gets the restart notice at startup
@@ -298,8 +321,12 @@ def _synthetic(**changes: Any) -> tuple[dict[str, Any], dict[str, Any]]:
                                         "chat_response_key": "restoration:2:closed", "status": "complete",
                                         "created_at": at(start + 19.9)})
             capture["reconcile"][1]["outcome"] = "closed: no card"
-        elif name == "ra_served_early":
-            capture["reconcile"][1]["outcome"] = LIVE_FENCE
+        elif name == "ra_served_early":  # delivered before the reconciliation read it
+            capture["spans"][1]["start"] = capture["spans"][2]["start"] = at(start + 19.5)
+        elif name == "ra_created_after_onstart":
+            capture["requests"][1]["created_at"] = at(start + 21)
+        elif name == "rb_streaming_at_kill":  # dry run 1: R_B's delegation card had reached Mythic
+            run["run"]["r_b_at_kill"] = {"status": "streaming", "sage_rows": 1}
         elif name == "rb_finished_before_kill":
             run["run"]["r_b_at_kill"] = {"status": "complete", "sage_rows": 1}
         elif name == "no_onstart":
@@ -318,6 +345,8 @@ def self_test() -> dict[str, Any]:
         "pass": ({}, "pass", {}),
         "dev": ({"dev": True}, "fail", {"P1": False, "P2": False}),
         "ra_served_early": ({"ra_served_early": True}, "not run", {}),
+        "ra_created_after_onstart": ({"ra_created_after_onstart": True}, "not run", {}),
+        "rb_streaming_at_kill": ({"rb_streaming_at_kill": True}, "not run", {}),
         "rb_finished_before_kill": ({"rb_finished_before_kill": True}, "not run", {}),
         "no_onstart": ({"no_onstart": True}, "not run", {}),
         "rb_closed_by_hold": ({"rb_closed_by_hold": True}, "fail", {"P4": False}),
@@ -470,30 +499,35 @@ async def _attempt(client: Any, run: dict[str, Any], record: dict[str, Any], rou
     record.update(c1=c1, c2=c2)
     _check_wall(record)
 
-    # R_B: received and in flight at the kill, which lands just after one of Mythic's polls.
+    # R_B: sent RB_LEAD s before a predicted Mythic poll; killed on receipt, while its first model call is in flight.
+    polls = int((time.time() + 1.0 + RB_LEAD - poll_at) // POLL_SECONDS) + 1
+    target_poll = poll_at + polls * POLL_SECONDS
+    record["target_poll_at"] = target_poll
+    await asyncio.sleep(max(0.0, target_poll - RB_LEAD - time.time()))
     before = await _metadata(client, c2)
     rb = await _send(client, record, "r_b", c2, R_B_TEXT)
     if not rb.get("request_id"):
         raise _Stop("Mythic refused R_B")
-    skew = _when((await _request_state(client, rb["request_id"])).get("created_at")) - rb["sent_at"]
-    record["clock_skew_seconds"] = round(skew, 3)
-    if abs(skew) > SKEW_SECONDS:
-        raise _Stop("Mythic's clock differs from this host's by more than SKEW_SECONDS")
     deadline = time.monotonic() + RECEIVED_SECONDS
     while time.monotonic() < deadline and await _metadata(client, c2) == before:
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(0.1)
     if await _metadata(client, c2) == before:
         raise _Stop("Sage never started R_B's turn")
     record["r_b_received_at"] = time.time()
-    polls = int((record["r_b_received_at"] - poll_at) // POLL_SECONDS) + 1
-    kill_at = poll_at + polls * POLL_SECONDS + KILL_AFTER_POLL
-    await asyncio.sleep(max(0.0, kill_at - time.time()))
-    record["r_b_at_kill"] = await _request_state(client, rb["request_id"])
+    if record["r_b_received_at"] > target_poll + KILL_LATEST_AFTER_POLL:
+        raise _Stop("Sage received R_B too late in Mythic's poll cycle for R_A to follow the kill")
+    await asyncio.sleep(max(0.0, target_poll + KILL_AFTER_POLL - time.time()))
     _count_restart(record)
     record["kill"] = _docker("kill", "sage")
     record["kill_at"] = time.time()
+    record["kill_after_poll"] = round(record["kill_at"] - target_poll, 2)
+    record["r_b_at_kill"] = await _request_state(client, rb["request_id"])  # all the dead process sent
     record["start"] = _docker("start", "sage")
     record["start_at"] = time.time()
+    skew = _when(record["r_b_at_kill"].get("created_at")) - rb["sent_at"]
+    record["clock_skew_seconds"] = round(skew, 3)
+    if abs(skew) > SKEW_SECONDS:
+        raise _Stop("Mythic's clock differs from this host's by more than SKEW_SECONDS")
 
     # R_A: created while Mythic still shows Sage running; its delivery is retried until Sage binds its queue.
     record["ra_offset"] = ra_offset
@@ -525,6 +559,25 @@ def _log_lines(since: float) -> dict[str, list[dict[str, Any]]]:
     return lines
 
 
+def _spans(db: Path, after: int) -> list[dict[str, Any]]:
+    """Phoenix's spans after the baseline: start time (UTC), kind, LLM tokens and the channel session."""
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT id, span_kind, start_time, attributes, COALESCE(llm_token_count_prompt, 0)"
+            " + COALESCE(llm_token_count_completion, 0) FROM spans WHERE id > ? ORDER BY id", (after,)).fetchall()
+    finally:
+        conn.close()
+    spans = []
+    for span_id, kind, start, attributes, tokens in rows:
+        parsed = _json(attributes)
+        session = parsed.get("session") if isinstance(parsed, dict) else None
+        session_id = session.get("id") if isinstance(session, dict) else None
+        spans.append({"id": span_id, "kind": kind, "start": str(start), "tokens": int(tokens or 0),
+                      "session": session_id if isinstance(session_id, str) else None})
+    return spans
+
+
 async def _capture(client: Any, run: dict[str, Any], record: dict[str, Any], phoenix_db: Path) -> dict[str, Any]:
     baselines = run["readiness"]["baselines"]
     ids = [entry["request_id"] for name in ("r_a", "r_b", "f1", "f2")
@@ -538,8 +591,8 @@ async def _capture(client: Any, run: dict[str, Any], record: dict[str, Any], pho
     # Only the attempt's restart counts for the reconciliation lines; the probe's startup had no open request.
     capture.update(_log_lines(float(record.get("start_at") or record["started_at"])))
     try:
-        capture["spans"] = _precard().window_spans(phoenix_db, int(baselines["phoenix"]))
-    except Exception as error:  # noqa: BLE001 - observations only
+        capture["spans"] = _spans(phoenix_db, int(baselines["phoenix"]))
+    except Exception as error:  # noqa: BLE001 - recorded; G2 then reads no turn start
         capture["spans"], capture["spans_error"] = [], f"{type(error).__name__}"
     for row in capture["requests"]:
         message = (row.pop("request_message", None) or {}).get("message")
