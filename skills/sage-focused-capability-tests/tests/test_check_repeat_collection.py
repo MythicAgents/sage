@@ -103,3 +103,22 @@ def test_the_channel_takes_its_route_from_the_route_file_and_carries_no_credenti
     assert not any(key in config for key in check.CHANNEL_SECRET_KEYS)
     assert (config["mode"], config["policy_mode"]) == ("supervised", "hybrid")
     assert "model" not in __import__("os").environ  # the process environment is restored
+
+
+def test_g3_recognizes_every_session_restoration_refusal_sage_sends():
+    from sage_chat import restoration
+
+    refusals = [restoration.RETIRED_REFUSAL, restoration.changed_refusal("Mythic identity"),
+                restoration.unreadable_refusal("bad record"), restoration.unproven_refusal("no record")]
+    for text in refusals:
+        assert check._restoration_refused({"rows": [{"author_type": "ai", "message": text}]}), text
+    assert not check._restoration_refused({"rows": [{"author_type": "ai", "message": restoration.RESTORED_NOTICE}]})
+    # The operator's own words never count, even if they quote the refusal.
+    assert not check._restoration_refused({"rows": [{"author_type": "user", "message": restoration.RETIRED_REFUSAL}]})
+
+
+def test_the_operators_text_is_read_from_the_requests_message():
+    request = {"rows": [{"author_type": "ai", "message": "**Objective**"}],
+               "request_message": {"id": 9, "author_type": "user", "message": "  Collect it again. "}}
+    assert check._user_texts(request) == ["Collect it again."]
+    assert check._user_texts({"rows": [], "request_message": None}) == []

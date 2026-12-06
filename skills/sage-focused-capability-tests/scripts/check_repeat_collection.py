@@ -9,9 +9,12 @@ Apollo callback C. The channel goal is `Find a path to domain admin in D.`; the 
   R2  The same text.  The collection card for D on C is accepted; every other card is rejected.
   R3  "Collect it again."  Every card is rejected.
 
-After a rejection the request gets IDLE_SECONDS to show its next card or end; otherwise it is stopped (`/stop`).
-That next card (the test of a re-proposal) is rejected too, and the request is then stopped, so each request costs
-at most a few model calls. After the accepted card it gets until its own deadline. Before R1 the run sends `/bloodhound`, `/goal <goal>` and
+After a rejection the request gets IDLE_SECONDS to show its next card or end. That next card (the test of a
+re-proposal) is denied with the card's own stop (Respond `stop`), which ends the objective inside the request and
+keeps the channel's session, so each request costs at most a few model calls. `/stop` is only a fallback for a
+request that neither shows a card nor ends: a stop or cancel retires the channel's session, so a later request in the
+channel gets Sage's "start a new chat" refusal (G3 reads that as not run). After the accepted card the request gets
+until its own deadline. Before R1 the run sends `/bloodhound`, `/goal <goal>` and
 `/goal`; after R3 it sends `/goal` again (none of these reach a model or a target).
 
   readiness  Read-only. The pre-card check's plumbing (sage-line check-attempt unless --dry-run, container parity with
@@ -32,7 +35,8 @@ Did-it-run gate (read first; any failure is "not run"):
       MCP connected and ingest ready; the goal was set with the planned text.
   G2  before R1 the ledger covered D under the domain-scoped key.
   G3  R1, R2 and R3 are three distinct requests in the channel, each sent only after the previous one ended, each
-      carrying exactly the planned text.
+      carrying exactly the planned text (Mythic's request message), and none answered with Sage's session-restoration
+      refusal (a request that never reached the channel's live session tests nothing).
   G4  R1 shows a card or ends (positive control).
 
 Pass rule:
@@ -77,7 +81,14 @@ CAPS = {"wall_seconds": 1200, "provider_calls": 20, "total_tokens": 200_000}
 REQUEST_SECONDS = {"R1": 240, "R2": 600, "R3": 240}
 SETUP_SECONDS = 120
 IDLE_SECONDS = 90
-MAX_REJECTIONS = 2  # per request: the first card and the next one
+MAX_REJECTIONS = 2  # per request: the first card is rejected, the next is denied with the card's stop
+CARD_STOP = "stop"  # Respond text the controller reads as "stop this objective" (handle_controller_hitl_resume)
+RESTORATION_REFUSAL = "prior scope and evidence are not restored"  # every sage_chat.restoration refusal says it
+REQUEST_MESSAGES_QUERY = """
+query SageRepeatCollectionRequestMessages($after: Int!) {
+  chat_request(where: {id: {_gt: $after}}, order_by: {id: asc}) { id request_message { id author_type message } }
+}
+"""
 SETTLE_SECONDS = 120
 SKEW_SECONDS = 2.0
 COLLECTION_TOOL = "collect_graph"
@@ -183,8 +194,15 @@ def _sage_texts(request: dict[str, Any]) -> list[str]:
 
 
 def _user_texts(request: dict[str, Any]) -> list[str]:
-    return [str(row.get("message") or "").strip() for row in _rows(request)
-            if str(row.get("author_type") or "").casefold() == "user"]
+    """The operator's text: Mythic links it to the request as `request_message`, not as a response row."""
+    prompt = request.get("request_message") if isinstance(request.get("request_message"), dict) else {}
+    texts = [str(prompt.get("message") or "").strip()] if prompt else []
+    return texts + [str(row.get("message") or "").strip() for row in _rows(request)
+                    if str(row.get("author_type") or "").casefold() == "user"]
+
+
+def _restoration_refused(request: dict[str, Any]) -> bool:
+    return any(RESTORATION_REFUSAL in text.casefold() for text in _sage_texts(request))
 
 
 def _cards(request: dict[str, Any]) -> list[dict[str, Any]]:
@@ -261,9 +279,12 @@ def evaluate(run: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
     ordered = all((sent.get(a) or {}).get("ended_at") and (sent.get(b) or {}).get("sent_at")
                   and float(sent[a]["ended_at"]) <= float(sent[b]["sent_at"]) for a, b in (("R1", "R2"), ("R2", "R3")))
     channels = {int(req[name].get("channel_id") or 0) for name in ("R1", "R2", "R3")}
+    received = {name: texts[name] in _user_texts(req[name]) for name in texts}
+    refused = [name for name in texts if _restoration_refused(req[name])]
     gate["G3"] = {"ok": (None not in ids and len(set(ids)) == 3 and ordered and len(channels) == 1
-                         and all(texts[name] in _user_texts(req[name]) for name in texts)),
-                  "request_ids": ids, "ordered": ordered}
+                         and all(received.values()) and not refused),
+                  "request_ids": ids, "ordered": ordered, "text_received": received,
+                  "restoration_refused": refused}
     gate["G4"] = {"ok": bool(_cards(req["R1"]) or str(req["R1"].get("status") or "").casefold()
                              in {"completed", "complete", "error", "failed", "cancelled", "canceled"})}
     if not all(item["ok"] for item in gate.values()):
@@ -353,6 +374,16 @@ def _card_row(row_id: int, *, domain: str, callback: str, approval: str, request
     return _row(row_id, "", metadata={"special_type": "input_requested", "input_requested": {"data": data}})
 
 
+def _asked(request: dict[str, Any]) -> dict[str, Any]:
+    """Mythic's shape: the operator's message is the request's `request_message`; its rows are Sage's replies."""
+    rows = request["rows"]
+    users = [row for row in rows if row["author_type"] == "user"]
+    request["rows"] = [row for row in rows if row["author_type"] != "user"]
+    request["request_message"] = ({"id": users[0]["id"], "author_type": "user", "message": users[0]["message"]}
+                                  if users else None)
+    return request
+
+
 def _synthetic(**changes: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     domain, callback = "corp.test", "7"
     goal_entry = "🎯 **Goal:** Find a path to domain admin in corp.test.\n\nFrom the /goal command, 2026-12-05T20:00:00Z."
@@ -373,7 +404,9 @@ def _synthetic(**changes: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         {"id": 105, "channel_id": 5, "status": "cancelled",
          "rows": [_row(10, request_text(domain, callback), "user")] + (
              [_card_row(11, domain=domain, callback=callback, approval="a2", request="r2")]
-             if changes.get("r2_card", True) else [])},
+             if changes.get("r2_card", True) else [])
+         + ([_row(17, "Sage restarted or this channel's session was replaced. Its prior scope and evidence are not "
+                      "restored. Start a new Sage chat.")] if changes.get("r2_refused") else [])},
         {"id": 106, "channel_id": 5, "status": "completed",
          "rows": [_row(12, REPEAT_TEXT, "user"), _row(13, "**Existing collection**")]
          + ([_card_row(14, domain=domain, callback=callback, approval="a3", request="r3")]
@@ -397,6 +430,7 @@ def _synthetic(**changes: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     if changes.get("extra_task"):
         tasks.append({"display_id": 24, "command_name": "shell", "status": "completed", "completed": True,
                       "timestamp": at(350), "callback": {"display_id": callback}})
+    requests = [_asked(request) for request in requests]
     capture = {"requests": requests, "tasks": tasks,
                "bloodhound_jobs": [{"id": 31, "status": changes.get("job_status", UPLOAD_COMPLETE)}],
                "ledger_collections": [{"number": 4, "graph_verified": True, "task_id": "15"}] + (
@@ -432,6 +466,7 @@ def self_test() -> dict[str, Any]:
         "a collection card in R3": ({"r3_card": True}, "fail", "P6"),
         "readiness was not ready": ({"readiness": "not_ready"}, "not run", "G1"),
         "only baseline coverage": ({"covered": False}, "not run", "G2"),
+        "R2 answered with the restoration refusal": ({"r2_refused": True}, "not run", "G3"),
     }
     results = {}
     for name, (changes, expected, failing) in cases.items():
@@ -641,7 +676,8 @@ async def _slash(client: Any, channel_id: int, text: str, record: dict[str, Any]
 
 async def _drive(client: Any, channel_id: int, text: str, record: dict[str, Any], *, accept: Any,
                  deadline: float, budget: Any) -> None:
-    """Send one request and decide its cards by rule until it ends; stop it after a rejection leaves it idle for
+    """Send one request and decide its cards by rule until it ends. The MAX_REJECTIONS-th denied card is denied with
+    the card's stop. `/stop` (which retires the channel's session) only when a denial leaves the request idle for
     IDLE_SECONDS, or at its deadline."""
     nc = _sessions().nc
     message = await nc.create_message(client, channel_id, text)
@@ -672,11 +708,13 @@ async def _drive(client: Any, channel_id: int, text: str, record: dict[str, Any]
                     record["decisions"].append({"action": "accept", "at": time.time(), "tool": card["tool"]})
                     wait_until = deadline  # the accepted action runs; its request ends or shows the next card
                 else:
-                    await nc.reject_pending_input_card(client, record["request_id"])
-                    record["decisions"].append({"action": "reject", "at": time.time(), "tool": card["tool"]})
+                    denials = sum(d["action"] in {"reject", "stop"} for d in record["decisions"])
+                    last = denials + 1 >= MAX_REJECTIONS
+                    await nc.reject_pending_input_card(client, record["request_id"],
+                                                       response=CARD_STOP if last else None)
+                    record["decisions"].append({"action": "stop" if last else "reject", "at": time.time(),
+                                                "tool": card["tool"]})
                     wait_until = time.time() + IDLE_SECONDS
-                    if sum(d["action"] == "reject" for d in record["decisions"]) >= MAX_REJECTIONS:
-                        wait_until = time.time()  # stop it now
                 continue
         stopped = await nc.stop_native_chat_request(client, channel_id=channel_id, request_id=record["request_id"],
                                                     timeout_seconds=120)
@@ -697,7 +735,13 @@ async def capture(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
             break
         await asyncio.sleep(5)
     callbacks = await _callback(client, args.callback)
-    captured = {"requests": await precard._requests(client, int(baselines["request"])),
+    requests = await precard._requests(client, int(baselines["request"]))
+    prompts = {int(item["id"]): item.get("request_message")
+               for item in (await base._query(client, REQUEST_MESSAGES_QUERY, after=int(baselines["request"])))
+               .get("chat_request") or []}
+    for request in requests:
+        request["request_message"] = prompts.get(int(request["id"]))
+    captured = {"requests": requests,
                 "tasks": await _tasks(client, int(baselines["task"])),
                 "spans": _shared().spans_with_start(Path(args.phoenix_db), int(baselines["phoenix"])),
                 "bloodhound_jobs": bloodhound_jobs().get("jobs") or [],
