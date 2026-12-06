@@ -54,6 +54,11 @@ def pytest_configure(config):
         "markers",
         "serial: timing-sensitive; the offline suite runs it after the parallel pass, with nothing else running",
     )
+    # A hung test exits with its traceback instead of holding its process forever (SAGE_TEST_TIMEOUT).
+    from tests import hang_watchdog
+
+    if not config.pluginmanager.is_registered(hang_watchdog):
+        config.pluginmanager.register(hang_watchdog, "sage-hang-watchdog")
 
 
 def pytest_collection_modifyitems(config, items):
