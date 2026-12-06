@@ -37,7 +37,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import consumer  # noqa: E402
 
-RETRY_STATUSES = {429, 500, 502, 503, 504}
+RETRY_STATUSES = {408, 429, 500, 502, 503, 504}       # 408 is a timeout
 STOP_AFTER_ERRORS = 10
 
 
@@ -130,7 +130,8 @@ def request_body(item: dict, route: Route, messages: list[dict]) -> dict:
 
 
 def send(route: Route, body: dict, timeout: float) -> tuple[dict | None, dict]:
-    """(response json or None, meta) with one retry on a transport error, 429 or 5xx."""
+    """(response json or None, meta) with one retry on a transport error, timeout (408), 429 or 5xx. Any HTTP error
+    returns None: only a model's answer is scorable, never a provider's refusal of the request."""
     data = json.dumps(body).encode()
     meta: dict[str, Any] = {"attempts": 0}
     for attempt in range(2):
@@ -150,8 +151,7 @@ def send(route: Route, body: dict, timeout: float) -> tuple[dict | None, dict]:
             except Exception:  # noqa: BLE001
                 pass
             if exc.code not in RETRY_STATUSES:
-                # A 4xx other than 429 is the provider refusing this request: scorable, and it fails.
-                meta["scorable_refusal"] = True
+                # Credits, context length, moderation, a bad request: the provider never asked the model.
                 return None, meta
         except Exception as exc:  # noqa: BLE001 - transport error or timeout
             meta.update({"error": type(exc).__name__, "latency_ms": int((time.monotonic() - started) * 1000)})
@@ -164,24 +164,28 @@ def sample_record(item: dict, arm: str, model: str, prompt_id: str, index: int, 
     record: dict[str, Any] = {"item": item["id"], "folder": item["folder"], "arm": arm, "model": model,
                               "prompt": prompt_id, "sample": index, "latency_ms": meta.get("latency_ms"),
                               "attempts": meta.get("attempts")}
-    if payload is None:
-        record.update({"scorable": bool(meta.get("scorable_refusal")), "pass": False,
-                       "verdict": {"admitted": False, "errors": [meta.get("error") or "no response"]},
-                       "verdict_text": f"provider refused: {meta.get('error')}" if meta.get("scorable_refusal")
-                       else f"not scorable: {meta.get('error')}", "error": meta.get("error")})
-        return record
-    usage = payload.get("usage") or {}
+    usage = (payload or {}).get("usage") or {}
     record.update({"prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
                    "cost": usage.get("cost")})
+    choices = (payload or {}).get("choices")
+    choice = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+    if not isinstance(choice, dict) or (payload or {}).get("error"):
+        # Scorable means the model answered: a 2xx response carrying a choice. Anything else counts toward the
+        # route's consecutive-error stop and against G3.
+        error = meta.get("error") or ("provider error in a 2xx response" if (payload or {}).get("error")
+                                      else "no choice in the response")
+        record.update({"scorable": False, "pass": False, "verdict": {"admitted": False, "errors": [error]},
+                       "verdict_text": f"not scorable: {error}", "error": error})
+        return record
     try:
-        choice = (payload.get("choices") or [{}])[0].get("message") or {}
         record["raw"] = {"content": choice.get("content"), "tool_calls": choice.get("tool_calls")}
         verdict = consumer.judge(consumer.ConsumerState.from_json(item["state"]),
                                  consumer.message_from_response(choice))
         record.update({"scorable": True, "verdict": verdict, "pass": consumer.passes(item["oracle"], verdict),
                        "verdict_text": consumer.verdict_text(verdict, (item["oracle"] or {}).get("reference"))})
     except Exception as exc:  # noqa: BLE001 - per-sample failures score 0 (GEPA adapter contract)
-        record.update({"scorable": True, "pass": False, "verdict": {"admitted": False, "errors": [repr(exc)[:200]]},
+        record.update({"scorable": True, "pass": False, "consumer_error": True,
+                       "verdict": {"admitted": False, "errors": [repr(exc)[:200]]},
                        "verdict_text": f"consumer error: {type(exc).__name__}"})
     return record
 

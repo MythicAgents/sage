@@ -7,8 +7,8 @@
 Per item and arm, the pass rate is passes / scorable samples. Standard errors are cluster-robust (CR1) by archive
 folder, the run group. Reported:
 
-* G3: the share of planned samples per arm that are scorable (a refusal is scorable and fails; a transport error,
-  timeout or 5xx after the retry is not).
+* G3: the share of planned samples per arm that are scorable: the model answered (a 2xx response with a choice; a
+  text answer or a malformed call is scorable and fails). A provider error, transport error or timeout is not.
 * P3: A/A on the incumbent over the non-stretch items. An item is stretch when the two A/A arms' pooled samples all
   pass (saturated) or all fail (floor); pooling both arms keeps the split symmetric between them. MDE =
   (t_0.975,G-1 + t_0.80,G-1) * SE of the mean per-item difference.
@@ -16,7 +16,8 @@ folder, the run group. Reported:
   models are closer to each other than either is to the weak one.
 * P5: the share of items with a pass rate strictly between 0 and 1 (1/3 or 2/3 at k = 3) for at least one model.
 * Observations: admit and reference-match rates, admitted-but-different by oracle kind, pass^k, the A/A mean
-  difference with its CI, the unclustered MDE, analytic MDEs for the other models, tokens, cost, latency, refusals.
+  difference with its CI, the unclustered MDE, analytic MDEs for the other models, tokens, cost, latency, provider errors
+  (unscorable) and consumer errors.
 """
 from __future__ import annotations
 
@@ -125,7 +126,8 @@ def rates(samples: Iterable[dict]) -> dict[str, dict[str, dict]]:
     table: dict[str, dict[str, dict]] = defaultdict(dict)
     for row in samples:
         cell = table[row["arm"]].setdefault(row["item"], {
-            "n": 0, "scorable": 0, "passes": 0, "admitted": 0, "handoff": 0, "refusals": 0, "prompt_tokens": 0,
+            "n": 0, "scorable": 0, "passes": 0, "admitted": 0, "handoff": 0, "provider_errors": 0, "consumer_errors": 0,
+            "prompt_tokens": 0,
             "cost": 0.0, "latency_ms": []})
         cell["n"] += 1
         cell["prompt_tokens"] += int(row.get("prompt_tokens") or 0)
@@ -133,13 +135,14 @@ def rates(samples: Iterable[dict]) -> dict[str, dict[str, dict]]:
         if row.get("latency_ms") is not None:
             cell["latency_ms"].append(int(row["latency_ms"]))
         if not row.get("scorable"):
+            cell["provider_errors"] += 1
             continue
         cell["scorable"] += 1
         cell["passes"] += int(bool(row.get("pass")))
         verdict = row.get("verdict") or {}
         cell["admitted"] += int(bool(verdict.get("admitted")))
         cell["handoff"] += int(bool(verdict.get("handoff")))
-        cell["refusals"] += int(str(row.get("verdict_text") or "").startswith("provider refused"))
+        cell["consumer_errors"] += int(bool(row.get("consumer_error")))
     for arm in table:
         for cell in table[arm].values():
             cell["rate"] = cell["passes"] / cell["scorable"] if cell["scorable"] else None
@@ -227,7 +230,8 @@ def analyze(items: list[dict], samples: list[dict], *, aa: tuple[str, str], incu
             "prompt_tokens": sum(cell["prompt_tokens"] for cell in cells.values()),
             "cost": round(sum(cell["cost"] for cell in cells.values()), 4),
             "latency_ms_median": latencies[len(latencies) // 2] if latencies else None,
-            "refusals": sum(cell["refusals"] for cell in cells.values()),
+            "provider_errors": sum(cell["provider_errors"] for cell in cells.values()),
+            "consumer_errors": sum(cell["consumer_errors"] for cell in cells.values()),
         }
         values = list(item_rates(arm).values())
         if values:

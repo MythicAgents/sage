@@ -300,6 +300,8 @@ class _Route(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).bodies.append(body)
         reply = type(self).replies[(len(type(self).bodies) - 1) % len(type(self).replies)]
+        if isinstance(reply, tuple):                            # (status, raw payload): a provider-side outcome
+            return self._send(*reply)
         self._send(200, {"choices": [{"message": reply}], "usage": {"prompt_tokens": 100, "completion_tokens": 5}})
 
 
@@ -383,3 +385,31 @@ def test_the_analysis_reads_every_criterion(controls):
     assert result["G3"]["a1"]["pass"] and result["P3"]["core_items"] == 12
     assert result["P3"]["mean"] == pytest.approx(1 / 3) and result["P3"]["se"] == pytest.approx(0.0)
     assert result["P4"]["ordered"] and result["P4"]["strong_closer"] and result["P5"]["share"] == 1.0
+
+
+@pytest.mark.parametrize("reply, retried", [
+    ((402, {"error": {"code": 402, "message": "Insufficient credits"}}), False),
+    ((400, {"error": {"code": 400, "message": "context length exceeded"}}), False),
+    ((403, {"error": {"code": 403, "message": "flagged"}}), False),
+    ((408, {"error": {"code": 408, "message": "timeout"}}), True),
+    ((503, {"error": {"code": 503}}), True),
+    ((200, {"error": {"code": 502, "message": "upstream"}}), False),
+    ((200, {"choices": []}), False),
+])
+def test_a_provider_outcome_is_never_a_scorable_answer_and_stops_the_route(route, controls, tmp_path, reply, retried):
+    """Only a model's answer is scorable. Credits, context length, moderation, timeouts and empty or error bodies are
+    not: they count against G3 and toward the route's stop after 10 consecutive errors."""
+    _Route.replies = [reply]
+    items = [dict(item, split="val") for item in controls[0].values()]
+    out = tmp_path / "errors.jsonl"
+    summary = score.run(items, [("gemma", "r")], {"r": route}, {"r": score.Budget(calls=1000)}, out, k=6,
+                        prompt=None, prompt_id="recorded", concurrency=1, timeout=10)
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert summary["r"]["stopped"] == "10 consecutive errors" and len(rows) == 10
+    assert not any(row["scorable"] for row in rows) and all(row["verdict_text"].startswith("not scorable")
+                                                           for row in rows)
+    assert len(_Route.bodies) == 10 * (2 if retried else 1)
+    gate = analyze.analyze(items, rows, aa=("gemma", "gemma"), incumbent="gemma", models=["gemma"], weak="gemma",
+                           k=6)["G3"]["gemma"]
+    assert gate["scorable"] == 0 and gate["pass"] is False
+
