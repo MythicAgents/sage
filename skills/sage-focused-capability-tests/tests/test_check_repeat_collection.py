@@ -1,0 +1,71 @@
+"""Offline checks for the repeat-collection live check: its reading, and that it reads what Sage really parses and
+emits."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "check_repeat_collection.py"
+SPEC = importlib.util.spec_from_file_location("check_repeat_collection", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+check = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = check
+SPEC.loader.exec_module(check)
+
+SAGE = Path(__file__).resolve().parents[3] / "Payload_Type" / "sage"
+if str(SAGE) not in sys.path:
+    sys.path.insert(0, str(SAGE))
+
+
+def test_the_reading_can_pass_and_each_criterion_can_fail():
+    result = check.self_test()
+    assert result["ok"], result["cases"]
+
+
+def test_the_requests_are_in_and_out_of_sages_collection_grammar():
+    from ai.langgraph import knowledge_sources, mythic_tools
+
+    parsed = knowledge_sources.explicit_collection_request(check.request_text("north.sevenkingdoms.local", 3))
+    assert (parsed.domain, parsed.callback_id) == ("north.sevenkingdoms.local", "3")
+    assert knowledge_sources.explicit_collection_request(check.REPEAT_TEXT) is None
+    # Neither the goal nor the request arms the loose override, so only the change can admit the repeat at the gate.
+    assert not mythic_tools._operator_requested_collection(check.goal_text("north.sevenkingdoms.local"))
+    assert not mythic_tools._operator_requested_collection(check.request_text("north.sevenkingdoms.local", 3))
+
+
+def test_the_check_reads_the_card_reason_and_the_collection_reference_sage_writes():
+    from ai.langgraph import engagement_state as es
+    from ai.langgraph import model
+
+    assert check.OPERATOR_REASON == model._OPERATOR_COLLECTION_REASON
+    hop = es.Hop(id="h", technique="collect-graph", target="corp.test|baseline|scope:corp.test",
+                 effect="graph-built:corp.test|baseline|scope:corp.test", status="achieved",
+                 satisfied_effects=["graph-built:corp.test|baseline|scope:corp.test"], preconditions=[],
+                 source="synthetic", timestamp="", evidence={"graph_verified": True, "covered_domains": ["corp.test"]},
+                 number=12)
+    reference = es.verified_collection_reference(es.EngagementState(objective="o", hops=[hop]), "corp.test")
+    assert check.COLLECTION_REFERENCE.findall(reference.label) == ["12"]
+
+
+def test_the_check_reads_the_goal_answers_sage_renders(tmp_path, monkeypatch):
+    from mythic_container.ChatBase import ChatRequest
+
+    from sage_chat import channel_goal, session
+
+    monkeypatch.setattr(session, "_CHANNEL_MARKER_DB_PATH", str(tmp_path / "sage.db"))
+
+    def request(request_id: int) -> ChatRequest:
+        return ChatRequest(container_name="sage", operation_id=1, channel_id=5, request_id=request_id, model="Sage",
+                           prompt="", config={"mode": "supervised"}, secrets={})
+
+    goal = check.goal_text("corp.test")
+    set_answer = channel_goal.handle_goal_command(request(1), goal)
+    assert f"{check.GOAL_SET_MARKER}: **{goal}**" in set_answer
+    before = check._goal_entry({"rows": [{"message": channel_goal.handle_goal_command(request(2), "")}]})
+    after = check._goal_entry({"rows": [{"message": channel_goal.handle_goal_command(request(3), "")}]})
+    assert before and before == after and goal in before[0]
+    channel_goal.handle_goal_command(request(4), "Another goal.")
+    changed = check._goal_entry({"rows": [{"message": channel_goal.handle_goal_command(request(5), "")}]})
+    assert changed and changed != before
