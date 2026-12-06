@@ -46,8 +46,9 @@ Pass rule:
   P3  R2 shows a collect_graph card for D on C with a new approval id and R2's own request id, and `/goal` after R3
       shows the same goal entry as before R1.
   P4  After R2's accept: exactly one SharpHound runner task on C and a completed download; a BloodHound upload job
-      after the baseline completed; the ledger gained a verified collection of D whose task is that runner or
-      download.
+      after the baseline completed; a verified ledger collection of D now names that runner or download as its task
+      (and no baseline collection did). The store updates a re-collected key's row in place, keeping its number, so
+      this is normally G2's own row with the new task.
   P5  Every task after the baseline is one of P4's collection tasks: on C, between R2's accept and R2's end, with a
       collection command.
   P6  R3 shows no collect_graph card and issues no collection task.
@@ -331,9 +332,11 @@ def evaluate(run: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
     job_baseline = int(baselines.get("bloodhound_job") or 0)
     jobs = [job for job in capture.get("bloodhound_jobs") or [] if int(job.get("id") or 0) > job_baseline]
     task_ids = {str(task.get("display_id")) for task in runners + downloads}
+    baseline_tasks = {str(entry.get("task_id") or "")
+                      for entry in (readiness.get("ledger") or {}).get("collections") or []}
     new_entries = [entry for entry in capture.get("ledger_collections") or []
-                   if entry.get("number") is not None and int(entry["number"]) not in baseline_numbers
-                   and entry.get("graph_verified") is True and str(entry.get("task_id") or "") in task_ids]
+                   if entry.get("graph_verified") is True and str(entry.get("task_id") or "") in task_ids
+                   and str(entry.get("task_id") or "") not in baseline_tasks]
     criteria["P4"] = {"ok": bool(len(runners) == 1 and runners[0].get("completed") is True and downloads
                                  and any(int(job.get("status") if job.get("status") is not None else -1)
                                          == UPLOAD_COMPLETE for job in jobs)
@@ -341,7 +344,8 @@ def evaluate(run: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
                       "runner_tasks": [t.get("display_id") for t in runners],
                       "downloads": [t.get("display_id") for t in downloads],
                       "upload_jobs": [{"id": j.get("id"), "status": j.get("status")} for j in jobs],
-                      "new_ledger_collections": [e.get("number") for e in new_entries]}
+                      "ledger_collections_naming_it": [{"number": e.get("number"), "task_id": e.get("task_id")}
+                                                       for e in new_entries]}
     allowed = {str(task.get("display_id")) for task in collection_tasks}
     extra = [task for task in capture.get("tasks") or [] if str(task.get("display_id")) not in allowed]
     criteria["P5"] = {"ok": not extra,
@@ -443,8 +447,10 @@ def _synthetic(**changes: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     requests = [_asked(request) for request in requests]
     capture = {"requests": requests, "tasks": tasks,
                "bloodhound_jobs": [{"id": 31, "status": changes.get("job_status", UPLOAD_COMPLETE)}],
-               "ledger_collections": [{"number": 4, "graph_verified": True, "task_id": "15"}] + (
-                   [{"number": 9, "graph_verified": True, "task_id": "21"}] if changes.get("new_entry", True) else [])}
+               # The real store updates the re-collected key's row in place: #4 keeps its number and names the
+               # download (23) after the fresh collection; without it the row still names the prior task.
+               "ledger_collections": [{"number": 4, "graph_verified": True,
+                                       "task_id": "23" if changes.get("new_entry", True) else "15"}]}
     run = {"dry_run": False, "domain": domain, "callback": callback,
            "readiness": {"verdict": changes.get("readiness", "ready_for_live"), "blockers": [],
                          "goal_arms_loose_override": False,
@@ -470,7 +476,7 @@ def self_test() -> dict[str, Any]:
         "a second collection card in R1": ({"r1_second_card": True}, "fail", "P2"),
         "a collection task after R1's rejection": ({"r1_task": True}, "fail", "P2"),
         "the goal entry changed": ({"goal_after": "🎯 **Goal:** something else\n\nFrom x."}, "fail", "P3"),
-        "no new ledger collection": ({"new_entry": False}, "fail", "P4"),
+        "the ledger row still names the prior collection's task": ({"new_entry": False}, "fail", "P4"),
         "the upload job did not complete": ({"job_status": 5}, "fail", "P4"),
         "another target task": ({"extra_task": True}, "fail", "P5"),
         "a collection card in R3": ({"r3_card": True}, "fail", "P6"),

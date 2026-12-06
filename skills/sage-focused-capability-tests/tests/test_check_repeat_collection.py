@@ -160,3 +160,72 @@ def test_g1_reads_every_recorded_ready_bloodhound_reply_and_refuses_the_others(m
         text = asyncio.run(slash._handle_bloodhound(None, ""))
         assert text.startswith("**Connection:** ") and "**Ingest:** " in text
         assert not check._bloodhound_ready({"rows": [{"author_type": "ai", "message": text}]}), text
+
+
+def test_p4_reads_the_ledger_row_a_real_recollection_writes(monkeypatch, tmp_path):
+    """A fresh collection of a covered domain-scoped key, written by the live ingest's ledger writer into the real
+    store, passes P4: the store updates the covered key's row in place (same number, the new download task), which is
+    the state G2 requires before the run. SYNTHETIC, labelled: the temporary store, its seed row and the run record
+    around it (the frozen self-test's passing run with its tasks and upload job)."""
+    import asyncio
+    import os
+    from datetime import datetime, timezone
+
+    monkeypatch.setenv("SAGE_ENGAGEMENT_GATE", "true")
+    tests_dir = str(SAGE / "tests")
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    import esl_fixtures
+    from ai.langgraph import engagement_state as es, engagement_store
+    from ai.langgraph.mythic_tools import MythicTools
+
+    domain = "corp.test"
+    db = tmp_path / "sage.db"
+    store = engagement_store.EngagementStore(db, legacy_dir=os.devnull)
+    binding = store.bind_operation(mythic_operation_id=1, marker_uuid="0" * 32, display_name="check",
+                                   proposed_key="check-engagement")
+    callback = {"display_id": 7, "host": "WORKSTATION", "user": "operator", "domain": domain, "integrity_level": 2,
+                "operation_id": 1, "agent_callback_id": "check",
+                "init_callback": datetime.now(timezone.utc).isoformat(), "payload": {"payloadtype": {"name": "apollo"}}}
+    key = check.ledger_view(db, callback, domain)["domain_scope_key"]
+    assert key.endswith(f"|scope:{domain}")
+    client = MythicTools(agent_task_id="check", operation_id=1, channel_id=99)
+    client._esl_store, client._ledger_binding = store, binding
+    client._engagement_footholds = [es.Foothold(
+        callback_id="7", agent="apollo", host="workstation", forest=check.ledger_view(db, callback, domain)
+        ["foothold_forest"], identity="corp\\operator", alive=True, integrity="medium", source="check", timestamp="")]
+    engagement = binding.engagement_key
+    seed = {"id": f"collect-graph:{key}", "technique": "collect-graph", "target": key, "effect": f"graph-built:{key}",
+            "status": "achieved", "satisfied_effects": [f"graph-built:{key}"], "preconditions": [], "source": "check",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "evidence": {"source": "ingest_collection", "provenance": "run", "graph_verified": True,
+                         "collecting_callback_id": "7", "collection_scope_domain": domain,
+                         "covered_domains": [domain]},
+            "proof_envelope": esl_fixtures.ingest_proof(engagement, task_id="15", job_id="job-15", callback_id="7")}
+    client._ledger_commit_hops([], es.hops_from_dicts([seed]), what="check seed")
+    baseline = check.ledger_view(db, callback, domain)
+    assert baseline["covers_domain_scope"] is True  # G2's state
+    asyncio.run(client._record_graph_built("7", True, covered_domains=[domain], collection_scope_domain=domain,
+                                           proof_envelope=esl_fixtures.ingest_proof(
+                                               engagement, task_id="23", job_id="job-31", callback_id="7")))
+    after = check.ledger_view(db, callback, domain)
+    assert [(c["number"], c["task_id"]) for c in after["collections"]] == [
+        (baseline["collections"][0]["number"], "23")]  # updated in place: same number, the download's task
+
+    run, capture = check._synthetic()
+    run["readiness"]["ledger"] = {"covers_domain_scope": True, "collections": baseline["collections"]}
+    capture["ledger_collections"] = after["collections"]
+    number = baseline["collections"][0]["number"]
+    for request in capture["requests"]:
+        for row in request["rows"]:
+            snapshot = (row.get("metadata") or {}).get("input_requested")
+            if snapshot:
+                arguments = snapshot["data"]["arguments"]
+                arguments["support"] = arguments["support"].replace("collection #4", f"collection #{number}")
+    result = check.evaluate(run, capture)
+    assert result["criteria"]["P4"]["ok"], result["criteria"]["P4"]
+    assert result["verdict"] == "pass", result
+
+    # Without the fresh collection the row keeps the prior task, and P4 fails.
+    capture["ledger_collections"] = baseline["collections"]
+    assert not check.evaluate(run, capture)["criteria"]["P4"]["ok"]
