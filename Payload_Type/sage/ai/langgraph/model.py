@@ -64,7 +64,7 @@ from .turn_authority import (
     apply_supervised_semantic_intent,
     authority_from_request_contract,
 )
-from .request_events import RequestEventLedger, exported_content_digest, stable_event_id
+from .request_events import RequestEventLedger, _is_exported_digest, exported_content_digest, stable_event_id
 from .decision_record import seal_request_decision_record
 from .operator_error import (
     operator_error_text,
@@ -958,6 +958,8 @@ class _ControllerCollectionRequest:
     reason: str = ""
     collection_key: str = ""
     support: str = ""
+    # "operator_request" when the operator's explicit request selected it (no policy decision); else "".
+    decision_owner: str = ""
 
 
 @dataclass(frozen=True)
@@ -14649,6 +14651,7 @@ class Model:
             "objective": str(pending.get("objective") or getattr(self, "_controller_hitl_objective", "") or ""),
             "episode_id": str(getattr(self, "_policy_episode_id", "") or ""),
             "policy_model_calls": int(getattr(self, "_policy_model_calls", 0) or 0),
+            "operator_collection": self._saved_controller_operator_collection(),
         }
 
     def _restore_controller_continuation(self, saved: Any) -> None:
@@ -14666,6 +14669,7 @@ class Model:
             or type(saved.get("policy_model_calls")) is not int
         ):
             raise ValueError("saved controller continuation is invalid")
+        self._restore_controller_operator_collection(saved.get("operator_collection"))
         self._controller_hitl_pending = copy.deepcopy(proposal)
         self._controller_hitl_objective = saved["objective"]
         if saved["episode_id"]:
@@ -15640,6 +15644,8 @@ class Model:
         # After Accept the controller continues at the accepted move (its continuation). The continuation only
         # locates that move; the installed claim alone permits running it, once.
         resumed_after_approval = isinstance(getattr(self, "_controller_continuation", None), dict)
+        # A resumed or replanning run follows a card this request already showed.
+        card_shown = resumed_after_approval or bool(getattr(self, "_controller_hitl_replanning", False))
         approved_pending = dict(self._controller_continuation) if resumed_after_approval else {}
         approved_pending_args = (
             approved_pending.get("args") if isinstance(approved_pending.get("args"), dict) else {}
@@ -15677,6 +15683,13 @@ class Model:
                 else:  # a client without a ledger store exposes only its cached graph facts
                     state.graph_facts = list(getattr(self.mythic_client, "_engagement_graph_facts", []) or [])
             snap["state"] = state
+            if state is not None and self.mythic_client is not None:
+                # The explicit-collection binding reads observed callbacks from this cache, which the issue-time
+                # gate also fills from the same reconcile (`_engagement_issue_decision`).
+                try:
+                    self.mythic_client._engagement_footholds = list(getattr(state, "footholds", []) or [])
+                except Exception:
+                    pass
             hops = len(getattr(state, "hops", []) or []) if state is not None else -1
             gf = len(getattr(state, "graph_facts", []) or []) if state is not None else -1
             if state is None:
@@ -15824,6 +15837,11 @@ class Model:
             # _controller_collection_target — so an unsupported-agent missing foothold doesn't trigger a
             # collect()->no_target slot burn. (current_access_collection_missing counts ALL agents.)
             try:
+                # The operator's explicit collection request comes first, whatever the frontier or coverage.
+                requested = self._controller_operator_collection_request(state)
+                if requested is not None:
+                    snap["collection_request"] = requested
+                    return requested
                 if policy_frontier(state):
                     snap["collection_request"] = None
                     return False
@@ -15873,6 +15891,10 @@ class Model:
                     operator_message=self._controller_collection_selection_progress(request),
                 )
             await self._require_controller_hitl_approval(pending)
+            if getattr(request, "decision_owner", "") == _policy.DECISION_OWNER_OPERATOR_REQUEST:
+                plan = self._controller_operator_collection_plan()
+                if plan is not None:
+                    plan["used"] = True  # once per request; saved with any later card of this request
             transaction = self._controller_record_semantic_transaction(
                 kind="collection",
                 capability="collect-graph",
@@ -16313,6 +16335,9 @@ class Model:
             report = self._objective_completion_report(require_autonomous=False)
         if not report:
             report = self._controller_terminal_report(result)
+            note = self._controller_collection_terminal_note(result, snap.get("state"), card_shown=card_shown)
+            if note:
+                report = f"{report}\n\n{note}"
         self._project_private_collection_terminal(result.status, report)
         # Persist the assistant turn to state so a reused Model on a later interactive turn does not see a
         # human prompt with no recorded reply (dangling-turn hazard).
@@ -16524,6 +16549,184 @@ class Model:
         except Exception:
             return False
         return False
+
+    _OPERATOR_COLLECTION_FIELDS = {
+        "request_id": str, "domain": str, "callback_id": str, "source": str, "input_digest": str,
+        "used": bool, "binding_failure": str,
+    }
+
+    def _controller_operator_collection_plan(self) -> dict[str, Any] | None:
+        """The current supervised controller request's explicit collection request, or None.
+
+        Parsed once from the request's opening operator input (revision 0) with the grammar the graph lane uses
+        (`knowledge_sources.explicit_collection_request`). Typed fields only: the request id, the parsed domain and
+        optional callback, the opening input's digest, whether the proposal was used, and a binding failure. It is
+        saved with every controller card (`_controller_continuation_snapshot`), so a restarted process, whose
+        checkpoint never holds a controller request's input, resumes with the same answer. The graph lane's
+        in-memory first-step plan is never read."""
+        if not self._controller_hitl_enabled():
+            return None
+        request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
+        if not request_id:
+            return None
+        plan = getattr(self, "_controller_operator_collection", None)
+        if isinstance(plan, dict) and plan.get("request_id") == request_id:
+            return plan if plan.get("domain") else None
+        try:
+            entries = _assisted_operator_input_entries(getattr(self, "state", None) or {})
+        except RuntimeError:
+            entries = None
+        opening = next((text for revision, text in entries or () if revision == 0), None)
+        if opening is None:
+            return None
+        try:
+            from . import knowledge_sources
+        except ImportError:  # pragma: no cover - flat import layout
+            import knowledge_sources
+        parsed = knowledge_sources.explicit_collection_request(opening)
+        plan = {
+            "request_id": request_id,
+            "domain": parsed.domain if parsed is not None else "",
+            "callback_id": parsed.callback_id if parsed is not None else "",
+            "source": parsed.source if parsed is not None else "",
+            "input_digest": exported_content_digest(opening),
+            "used": False,
+            "binding_failure": "",
+        }
+        self._controller_operator_collection = plan
+        return plan if plan["domain"] else None
+
+    def _saved_controller_operator_collection(self) -> dict[str, Any] | None:
+        """The current request's parsed explicit collection request, as saved beside a controller card."""
+        plan = getattr(self, "_controller_operator_collection", None)
+        request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
+        if not isinstance(plan, dict) or not request_id or plan.get("request_id") != request_id:
+            return None
+        return {key: plan.get(key) for key in self._OPERATOR_COLLECTION_FIELDS}
+
+    def _restore_controller_operator_collection(self, saved: Any) -> None:
+        """Reinstall a saved explicit collection request when it belongs to the restored request: its request id is
+        the restored contract's and its input digest is the request ledger's recorded opening input. Malformed data
+        raises ``ValueError`` (the card is retired); a record of another request or input is dropped."""
+        self._controller_operator_collection = None
+        if saved is None:
+            return
+        if (not isinstance(saved, dict) or set(saved) != set(self._OPERATOR_COLLECTION_FIELDS)
+                or any(type(saved[key]) is not kind for key, kind in self._OPERATOR_COLLECTION_FIELDS.items())):
+            raise ValueError("saved explicit collection request is invalid")
+        request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
+        ledger = getattr(self, "_request_event_ledger", None)
+        opening = next((event.content for event in getattr(ledger, "events", ()) or ()
+                        if event.kind == "operator_input"), None)
+        recorded = (opening if isinstance(opening, str) and _is_exported_digest(opening)
+                    else exported_content_digest(opening) if isinstance(opening, str) else "")
+        if saved["request_id"] != request_id or not recorded or saved["input_digest"] != recorded:
+            logger.warning("🧭 [operator-collection] saved explicit collection request does not match the restored "
+                           "request's recorded input; not reinstalled")
+            return
+        self._controller_operator_collection = dict(saved)
+
+    def _controller_operator_collection_request(self, state):
+        """The operator's explicit collection request as this request's next collection proposal, else None.
+
+        Offered once per request, ahead of the capability frontier and whatever the coverage, because the operator's
+        words are the selection. The callback comes from Sage's one binding of an explicit collection request
+        (`_explicit_collection_binding`) and maps to its supported foothold; a failed binding shows no card and
+        its reason closes the request. A rejected proposal is never offered again in the request (the contract's
+        prohibition, as in `_controller_collection_request`)."""
+        try:
+            from . import engagement_state as _es
+            from . import policy as _policy
+        except ImportError:
+            import engagement_state as _es
+            import policy as _policy
+        plan = self._controller_operator_collection_plan()
+        if plan is None or plan.get("used") or plan.get("binding_failure"):
+            return None
+        brief, _scope, reason = self._explicit_collection_binding(
+            {"domain": plan["domain"], "callback_id": plan["callback_id"]},
+        )
+        foothold = None
+        if brief is not None:
+            callback = brief.callback_display_id
+            foothold = next((candidate for candidate in self._controller_ordered_supported_footholds(state)
+                             if str(getattr(candidate, "callback_id", "") or "").strip() == callback), None)
+            if foothold is None:
+                reason = f"callback {callback} is not a live foothold whose agent has a collection profile"
+        if foothold is None:
+            plan["binding_failure"] = reason or "the request could not be bound to one callback"
+            logger.info(f"🧭 [operator-collection] {plan['domain']} not proposed: {plan['binding_failure']}")
+            return None
+        scope = plan["domain"].strip().casefold()
+        reference = _es.verified_collection_reference(state, scope)
+        request = _ControllerCollectionRequest(
+            foothold=foothold,
+            scope_domain=scope,
+            reason=_OPERATOR_COLLECTION_REASON,
+            collection_key=_es.collection_target_key(state, foothold, scope),
+            support=(f"the operator requested this collection; Sage already holds {reference.label} for {scope}"
+                     if reference is not None
+                     else f"the operator requested this collection; no verified collection exists for {scope}"),
+            decision_owner=_policy.DECISION_OWNER_OPERATOR_REQUEST,
+        )
+        if self._controller_action_prohibited(
+            self._controller_hitl_collection_request(request, getattr(state, "objective", ""))
+        ):
+            plan["used"] = True
+            return None
+        return request
+
+    def _controller_collection_terminal_note(self, result, state, *, card_shown: bool) -> str:
+        """What a supervised controller closing adds about collection: a requested collection Sage could not bind,
+        and, when the request ended `halted_no_action` without any card while verified coverage kept the builder from
+        proposing one, each covered domain's collection and the wording that gets a fresh collection card."""
+        try:
+            from . import autonomous_controller as _ctrl
+            from . import engagement_state as _es
+        except ImportError:
+            import autonomous_controller as _ctrl
+            import engagement_state as _es
+        if not self._controller_hitl_enabled():
+            return ""
+        lines: list[str] = []
+        plan = self._controller_operator_collection_plan()
+        if plan is not None and plan.get("binding_failure"):
+            lines.append(f"Sage did not propose the collection you requested for `{plan['domain']}`: "
+                         f"{plan['binding_failure']}.")
+        if card_shown or getattr(result, "status", "") != _ctrl.STATUS_NO_ACTION or state is None:
+            return "\n".join(lines)
+        try:
+            if self._controller_collection_request(
+                state, include_trusted_scope=True, include_optional_recollection=True,
+            ) is not None:
+                return "\n".join(lines)
+            footholds = self._controller_ordered_supported_footholds(state)
+        except Exception:
+            return "\n".join(lines)
+        domains = [str(getattr(foothold, "forest", "") or "") for foothold in footholds]
+        domains += list(_es._objective_target_domains(getattr(state, "objective", "") or ""))
+        covered, seen = [], set()
+        for domain in domains:
+            key = domain.strip().casefold()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            reference = _es.verified_collection_reference(state, key)
+            if reference is not None:
+                covered.append(reference)
+        if not covered:
+            return "\n".join(lines)
+        callbacks = sorted({str(getattr(foothold, "callback_id", "") or "") for foothold in footholds} - {""})
+        if lines:
+            lines.append("")
+        lines.append("**Existing collection**")
+        lines.extend(f"- `{reference.domain}`: {reference.label}" for reference in covered)
+        lines.append("Sage did not offer another collection because a verified collection already covers this data. "
+                     "To collect again, send "
+                     + " or ".join(f'"Collect BloodHound data for {reference.domain}."' for reference in covered)
+                     + (f' You may name the callback: "Collect BloodHound data for {covered[0].domain} through '
+                        f'callback {callbacks[0]}."' if len(callbacks) == 1 else ""))
+        return "\n".join(lines)
 
     def _controller_collection_request(
         self,
@@ -20457,6 +20660,8 @@ def _assisted_operator_input_entries(
 
 
 _EXPLICIT_COLLECTION_SOURCE = "explicit_collection"
+# The reason an operator-requested controller collection card carries.
+_OPERATOR_COLLECTION_REASON = "operator-request"
 _EXPLICIT_COLLECTION_TITLE = "Collect BloodHound data"
 
 

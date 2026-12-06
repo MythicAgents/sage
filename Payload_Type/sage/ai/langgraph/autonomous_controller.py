@@ -40,10 +40,12 @@ try:
     from . import capabilities as cap
     from . import worker_outcome as wo
     from . import kernel_tracing as _tracing
+    from . import policy as policy_module
 except ImportError:  # flat-import runtimes (mirrors the codebase's relative-then-flat pattern)
     import capabilities as cap
     import worker_outcome as wo
     import kernel_tracing as _tracing
+    import policy as policy_module
 
 
 # NOTE: progress/milestone "wall checkpoints" are deliberately NOT defined here. They are scenario-specific
@@ -152,6 +154,11 @@ class _CollectionCandidate:
     preconditions: list[str] = field(default_factory=list)
     effects: list[str] = field(default_factory=lambda: ["graph-collected"])
     reason: str = "refresh graph observations required by the current state"
+
+
+def _operator_requested(request: Any) -> bool:
+    """Whether a collection request is the operator's explicit request (selected by the operator, not the policy)."""
+    return str(getattr(request, "decision_owner", "") or "") == policy_module.DECISION_OWNER_OPERATOR_REQUEST
 
 
 def _parse_result(value: Any) -> dict:
@@ -445,6 +452,25 @@ class AutonomousController:
         if str(getattr(decision, "selected_target", "") or "") != str(getattr(selected, "target", "")):
             return None, decision
         return selected, decision
+
+    def _operator_requested_decision(self, state: Any, candidate: Any, history: list[Any]) -> Any:
+        """The decision record for a collection the operator explicitly requested: owned by the operator's request,
+        captured like any policy decision, with no model call."""
+        return policy_module.code_owned_decision(
+            self._policy,
+            episode_id=self._episode_id,
+            objective=self._objective,
+            state=state,
+            candidates=[candidate],
+            history=list(history),
+            budgets={
+                "max_cycles": self.config.max_cycles,
+                "wall_clock_budget_s": self.config.wall_clock_budget_s,
+                "token_budget": self.config.token_budget,
+            },
+            owner=policy_module.DECISION_OWNER_OPERATOR_REQUEST,
+            rationale="the operator explicitly requested this collection",
+        )
 
     def _achieved(self, state: Any) -> set[str]:
         """Canonical achieved-effect set, normalized with the SAME fn the frontier uses (cap._canonical_effect)
@@ -759,6 +785,10 @@ class AutonomousController:
                         )
                         if self._policy is None:
                             selected, decision = collect_candidate, None
+                        elif _operator_requested(need):
+                            # The operator's own words selected this collection; no policy model decides it.
+                            selected = collect_candidate
+                            decision = self._operator_requested_decision(state, collect_candidate, decisions)
                         else:
                             selected, decision = await self._policy_select(
                                 state,

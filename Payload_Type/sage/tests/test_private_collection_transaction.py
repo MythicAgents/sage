@@ -30,8 +30,10 @@ from tests.test_bloodhound_ingest_contract import FakeIngestTool
 from tests.goal_lanes import legacy_goal  # noqa: E402
 
 
-@pytest.fixture
-def collection(monkeypatch, tmp_path):
+def install_offline_collection_transport(monkeypatch, tmp_path, client, adapter, *, collected_domains=("corp.test",)):
+    """Replace only the Mythic and BloodHound transport under a real collection on ``client`` (callback 7).
+
+    Every Sage check on the task, registration and ingest path stays real; network access fails the test."""
     def forbidden(*_args, **_kwargs):
         pytest.fail("collection authorization probe attempted network access")
 
@@ -40,55 +42,6 @@ def collection(monkeypatch, tmp_path):
     monkeypatch.setattr(socket, "getaddrinfo", forbidden)
     monkeypatch.setenv("SAGE_ENGAGEMENT_GATE", "false")
     monkeypatch.setattr(mt, "SAGE_MYTHIC_TASK_TIMEOUT", 300)
-    foothold = es.Foothold(
-        callback_id="7", host="workstation", agent="apollo", identity="corp\\operator",
-        forest="corp.test", alive=True, integrity="medium", source="offline-fixture", timestamp="",
-    )
-    state = es.EngagementState(objective="Verify the declared objective", footholds=[foothold])
-    request = model._ControllerCollectionRequest(
-        foothold=foothold, scope_domain="corp.test", reason="baseline",
-        collection_key="corp.test|baseline", support="no verified collection exists",
-    )
-    root = {"name": "collect_graph", "args": {
-        "callback_id": "7", "host": "workstation", "agent": "apollo",
-        "identity": "corp\\operator", "scope_domain": request.scope_domain,
-        "reason": request.reason, "collection_key": request.collection_key, "support": request.support,
-    }}
-    contract = build_request_contract(
-        request_id="request-collection", channel_id="channel-test", operation_id="operation-test",
-        mode="supervised", goal=legacy_goal("supervised", True),
-        requested_actions=(action_spec_from_tool_call(root),),
-    )
-    action_digest = approval_action_digest([root])
-    action_ids = [approval_action_fingerprint(root)]
-    claim = {
-        "approval_id": "approved-collection", "request_id": contract.request_id,
-        "request_contract_digest": contract.digest, "tool_name": "collect_graph",
-        "selection_mode": "single", "actions": [root], "approved_actions": [root],
-        "approved_action_ids": action_ids, "action_digest": action_digest,
-        "proposal_digest": approval_proposal_digest(contract.digest, action_digest),
-        "selection_digest": approval_selection_digest(contract.digest, action_digest, action_ids),
-    }
-    client = mt.MythicTools()
-    client.client = object()
-    client.set_request_contract(contract)
-    client.set_turn_authority(authority_from_request_contract(contract))
-    client.set_approval_claim(claim)
-    owner = object.__new__(model.Model)
-    owner.mythic_client = client
-    owner._turn_authority = client._turn_authority
-    owner._queue_controller_verbose_event = lambda *_args, **_kwargs: None
-    adapter = dict(owner._controller_collection_adapter(foothold))
-    adapter.update({
-        "collection_identity_command": "whoami", "collection_identity_parameters": "",
-        "collection_ticket_command": "ticket_cache_list",
-        "collection_ticket_parameters": {"luid": "", "getSystemTickets": False},
-        "dotnet_runner_command": "execute_assembly", "dotnet_tool_param": "assembly_name",
-        "dotnet_args_param": "assembly_arguments", "collection_ls_command": "ls",
-        "collection_ls_path_param": "path", "collection_download_command": "download",
-        "collection_download_path_param": "path",
-    })
-    owner._controller_collection_adapter = lambda _foothold: adapter
     events = []
     registered = []
     tasks = []
@@ -176,7 +129,7 @@ def collection(monkeypatch, tmp_path):
     monkeypatch.setattr(MCPManager, "get_connected_servers", lambda: ["offline-bloodhound"])
     monkeypatch.setattr(MCPManager, "is_bloodhound_server", lambda _server: True)
     monkeypatch.setattr(MCPManager, "get_tools_by_server", lambda _server: [ingest_tool])
-    monkeypatch.setattr(mt, "_bloodhound_collected_domains", AsyncMock(return_value=["corp.test"]))
+    monkeypatch.setattr(mt, "_bloodhound_collected_domains", AsyncMock(return_value=list(collected_domains)))
     monkeypatch.setattr(client, "_refresh_graph_facts_if_stale", AsyncMock())
     monkeypatch.setattr(client, "_record_graph_built", AsyncMock())
     original_sleep = asyncio.sleep
@@ -185,10 +138,66 @@ def collection(monkeypatch, tmp_path):
         await original_sleep(0)
 
     monkeypatch.setattr(mt.asyncio, "sleep", no_delay)
+    return SimpleNamespace(events=events, registered=registered, tasks=tasks,
+                           selector_overrides=selector_overrides, ingest_tool=ingest_tool)
+
+
+@pytest.fixture
+def collection(monkeypatch, tmp_path):
+    foothold = es.Foothold(
+        callback_id="7", host="workstation", agent="apollo", identity="corp\\operator",
+        forest="corp.test", alive=True, integrity="medium", source="offline-fixture", timestamp="",
+    )
+    state = es.EngagementState(objective="Verify the declared objective", footholds=[foothold])
+    request = model._ControllerCollectionRequest(
+        foothold=foothold, scope_domain="corp.test", reason="baseline",
+        collection_key="corp.test|baseline", support="no verified collection exists",
+    )
+    root = {"name": "collect_graph", "args": {
+        "callback_id": "7", "host": "workstation", "agent": "apollo",
+        "identity": "corp\\operator", "scope_domain": request.scope_domain,
+        "reason": request.reason, "collection_key": request.collection_key, "support": request.support,
+    }}
+    contract = build_request_contract(
+        request_id="request-collection", channel_id="channel-test", operation_id="operation-test",
+        mode="supervised", goal=legacy_goal("supervised", True),
+        requested_actions=(action_spec_from_tool_call(root),),
+    )
+    action_digest = approval_action_digest([root])
+    action_ids = [approval_action_fingerprint(root)]
+    claim = {
+        "approval_id": "approved-collection", "request_id": contract.request_id,
+        "request_contract_digest": contract.digest, "tool_name": "collect_graph",
+        "selection_mode": "single", "actions": [root], "approved_actions": [root],
+        "approved_action_ids": action_ids, "action_digest": action_digest,
+        "proposal_digest": approval_proposal_digest(contract.digest, action_digest),
+        "selection_digest": approval_selection_digest(contract.digest, action_digest, action_ids),
+    }
+    client = mt.MythicTools()
+    client.client = object()
+    client.set_request_contract(contract)
+    client.set_turn_authority(authority_from_request_contract(contract))
+    client.set_approval_claim(claim)
+    owner = object.__new__(model.Model)
+    owner.mythic_client = client
+    owner._turn_authority = client._turn_authority
+    owner._queue_controller_verbose_event = lambda *_args, **_kwargs: None
+    adapter = dict(owner._controller_collection_adapter(foothold))
+    adapter.update({
+        "collection_identity_command": "whoami", "collection_identity_parameters": "",
+        "collection_ticket_command": "ticket_cache_list",
+        "collection_ticket_parameters": {"luid": "", "getSystemTickets": False},
+        "dotnet_runner_command": "execute_assembly", "dotnet_tool_param": "assembly_name",
+        "dotnet_args_param": "assembly_arguments", "collection_ls_command": "ls",
+        "collection_ls_path_param": "path", "collection_download_command": "download",
+        "collection_download_path_param": "path",
+    })
+    owner._controller_collection_adapter = lambda _foothold: adapter
+    transport = install_offline_collection_transport(monkeypatch, tmp_path, client, adapter)
     return SimpleNamespace(
         client=client, owner=owner, request=request, state=state, root=root, contract=contract,
-        claim=claim, adapter=adapter, events=events, registered=registered, tasks=tasks,
-        selector_overrides=selector_overrides, ingest_tool=ingest_tool,
+        claim=claim, adapter=adapter, events=transport.events, registered=transport.registered,
+        tasks=transport.tasks, selector_overrides=transport.selector_overrides, ingest_tool=transport.ingest_tool,
     )
 
 

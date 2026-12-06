@@ -3975,12 +3975,13 @@ class MythicTools:
             return False
 
     def _approved_collection_covers(self, callback_display_id: Any, scope_domain: str) -> bool:
-        """Whether the active approved `execute_capability(collect-graph)` transaction is this collection."""
+        """Whether the active approved collection transaction is this collection: a graph-lane
+        `execute_capability(collect-graph)` or a controller `collect_graph` card the operator accepted."""
         transaction = getattr(self, "_private_collection_transaction", None)
         return bool(
             isinstance(transaction, _PrivateCollectionTransaction)
             and transaction.active_for(self)
-            and transaction.approved_name == "execute_capability"
+            and transaction.approved_name in {"execute_capability", "collect_graph"}
             and transaction.callback_id == str(callback_display_id or "").strip()
             and transaction.scope_domain == str(scope_domain or "").strip().casefold()
         )

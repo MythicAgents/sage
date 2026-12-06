@@ -485,17 +485,41 @@ def graph_collection_covers_foothold(state: "EngagementState", foothold: "Footho
     return graph_collection_covers_scope(state, foothold)
 
 
-def graph_domain_has_verified_collection(state: "EngagementState", domain: str) -> bool:
-    """Return whether any verified collection has covered ``domain`` in any authority epoch.
+@dataclass(frozen=True)
+class CollectionReference:
+    """The admitted ledger row showing that ``domain`` was collected: a verified collection or a coverage fact."""
 
-    This distinguishes an initial baseline collection from an optional recollection after authority changes.
-    The latter is useful only when the objective still needs more graph data; it should not preempt an already
-    visible objective-scoped collection or a grounded executable capability.
+    domain: str
+    kind: str  # "collection" or "fact"
+    label: str  # operator-facing: "collection #15 (task 15, ingest job 4)"
+
+
+def _proof_reference(row: Any) -> str:
+    """The Mythic task and BloodHound ingest job a row's proof envelope names, as "task 15, ingest job 4"."""
+    envelope = getattr(row, "proof_envelope", None) or {}
+    evidence = getattr(row, "evidence", None)
+    if not envelope and isinstance(evidence, dict) and isinstance(evidence.get("proof_envelope"), dict):
+        envelope = evidence["proof_envelope"]
+    envelope = envelope if isinstance(envelope, dict) else {}
+    parts = []
+    if _text(envelope.get("task_id")):
+        parts.append(f"task {_text(envelope.get('task_id'))}")
+    if _text(envelope.get("ingest_job_id")):
+        parts.append(f"ingest job {_text(envelope.get('ingest_job_id'))}")
+    return ", ".join(parts)
+
+
+def verified_collection_reference(state: "EngagementState", domain: str) -> CollectionReference | None:
+    """The admitted row showing that a verified collection covered ``domain`` in any authority epoch, else None.
+
+    The newest matching verified collection wins; a ``domain-collected`` graph fact stands in only when no
+    collection row matches. Names the coverage to the operator (an approval card's support, a halt's explanation).
     """
     try:
         expected_domain = _normalize_key(domain)
         if not expected_domain:
-            return False
+            return None
+        newest = None
         for hop in getattr(state, "hops", []) or []:
             if not _is_admitted_achieved_hop(state, hop):
                 continue
@@ -511,18 +535,39 @@ def graph_domain_has_verified_collection(state: "EngagementState", domain: str) 
                 continue
             covered_domains = evidence.get("covered_domains") or []
             if any(_domains_equivalent(expected_domain, covered) for covered in covered_domains):
-                return True
-        return any(
-            _domains_equivalent(
-                expected_domain,
-                _text(getattr(fact, "predicate", ""))[len("domain-collected:"):],
-            )
-            for fact in getattr(state, "graph_facts", []) or []
-            if _is_admitted_graph_fact(state, fact)
-            if _text(getattr(fact, "predicate", "")).casefold().startswith("domain-collected:")
-        )
+                if newest is None or int(getattr(hop, "number", 0) or 0) >= int(getattr(newest, "number", 0) or 0):
+                    newest = hop
+        if newest is not None:
+            number = int(getattr(newest, "number", 0) or 0)
+            label = f"collection #{number}" if number > 0 else f"collection {_text(getattr(newest, 'id', ''))}"
+            proof = _proof_reference(newest)
+            return CollectionReference(expected_domain, "collection", f"{label} ({proof})" if proof else label)
+        for fact in getattr(state, "graph_facts", []) or []:
+            predicate = _text(getattr(fact, "predicate", ""))
+            if (not predicate.casefold().startswith("domain-collected:")
+                    or not _is_admitted_graph_fact(state, fact)
+                    or not _domains_equivalent(expected_domain, predicate[len("domain-collected:"):])):
+                continue
+            details = ", ".join(part for part in (
+                f"from {_text(getattr(fact, 'source', ''))}" if _text(getattr(fact, "source", "")) else "",
+                _proof_reference(fact),
+            ) if part)
+            label = f"coverage fact `{predicate}`" + (f" ({details})" if details else "")
+            return CollectionReference(expected_domain, "fact", label)
+        return None
     except Exception:
-        return False
+        return None
+
+
+def graph_domain_has_verified_collection(state: "EngagementState", domain: str) -> bool:
+    """Return whether any verified collection has covered ``domain`` in any authority epoch.
+
+    This distinguishes an initial baseline collection from an optional recollection after authority changes.
+    The latter is useful only when the objective still needs more graph data; it should not preempt an already
+    visible objective-scoped collection or a grounded executable capability. ``verified_collection_reference``
+    owns the rule and names the matching row.
+    """
+    return verified_collection_reference(state, domain) is not None
 
 
 def trusted_uncollected_domains(state: "EngagementState") -> list[str]:

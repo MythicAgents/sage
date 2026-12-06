@@ -1289,42 +1289,16 @@ class HybridPolicy(LLMPolicy):
                 history=history,
                 budgets=budgets,
             )
-        decision_packet, decision_packet_hash = _captured_decision_packet(
+        return code_owned_decision(
+            self,
+            episode_id=episode_id,
             objective=objective,
             state=state,
             candidates=candidates,
             history=history,
             budgets=budgets,
-            selection_contract=self.selection_contract,
-            catalog=self.catalog,
-        )
-        selected = candidates[0]
-        return PolicyDecision(
-            episode_id=episode_id,
-            decision_id=f"decision-{uuid4().hex}",
-            policy_mode=self.mode,
-            candidate_hash=candidate_hash(candidates),
-            disposition="select",
-            selected_index=0,
-            selected_capability=str(getattr(selected, "name", "") or ""),
-            selected_target=str(getattr(selected, "target", "") or ""),
+            owner="kernel_singleton",
             rationale="only admissible candidate; kernel-owned singleton selection",
-            candidate_count=1,
-            selected_family=capability_family(getattr(selected, "name", "")),
-            selected_is_first_admissible=True,
-            model_provider=self.provider,
-            model_id=self.model_id,
-            model_response_observed=False,
-            backend_provenance_source="kernel_singleton",
-            decision_packet=decision_packet,
-            decision_packet_hash=decision_packet_hash,
-            **_decision_identity_fields(
-                mode=self.mode,
-                selection_contract=self.selection_contract,
-                candidates=candidates,
-                selected_index=0,
-                decision_owner="kernel_singleton",
-            ),
         )
 
     def request_payload(
@@ -1375,3 +1349,61 @@ class HybridPolicy(LLMPolicy):
         if len(matches) == 1:
             return matches[0], ""
         return None, "hybrid policy returned an invalid frontier selection"
+
+
+DECISION_OWNER_OPERATOR_REQUEST = "operator_request"
+
+
+def code_owned_decision(
+    policy: Any,
+    *,
+    episode_id: str,
+    objective: str,
+    state: Any,
+    candidates: list[Any],
+    history: list[PolicyDecision],
+    budgets: dict[str, Any] | None,
+    owner: str,
+    rationale: str,
+) -> PolicyDecision:
+    """Select the only candidate without a model call: a kernel singleton, or a move the operator's own words
+    selected (``DECISION_OWNER_OPERATOR_REQUEST``). Captured like any decision, owned by ``owner``."""
+    mode = str(getattr(policy, "mode", "") or "")
+    selection_contract = str(getattr(policy, "selection_contract", "") or "")
+    decision_packet, decision_packet_hash = _captured_decision_packet(
+        objective=objective,
+        state=state,
+        candidates=candidates,
+        history=history,
+        budgets=budgets,
+        selection_contract=selection_contract,
+        catalog=getattr(policy, "catalog", None),
+    )
+    selected = candidates[0]
+    return PolicyDecision(
+        episode_id=episode_id,
+        decision_id=f"decision-{uuid4().hex}",
+        policy_mode=mode,
+        candidate_hash=candidate_hash(candidates),
+        disposition="select",
+        selected_index=0,
+        selected_capability=str(getattr(selected, "name", "") or ""),
+        selected_target=str(getattr(selected, "target", "") or ""),
+        rationale=rationale,
+        candidate_count=1,
+        selected_family=capability_family(getattr(selected, "name", "")),
+        selected_is_first_admissible=True,
+        model_provider=str(getattr(policy, "provider", "") or ""),
+        model_id=str(getattr(policy, "model_id", "") or ""),
+        model_response_observed=False,
+        backend_provenance_source=owner,
+        decision_packet=decision_packet,
+        decision_packet_hash=decision_packet_hash,
+        **_decision_identity_fields(
+            mode=mode,
+            selection_contract=selection_contract,
+            candidates=candidates,
+            selected_index=0,
+            decision_owner=owner,
+        ),
+    )
