@@ -143,7 +143,7 @@ def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, t
         scorable = sum(bool(row.get("scorable")) for row in candidate_rows)
         charges = [row.get("charge_cost", row.get("cost")) for row in candidate_rows]
         cost_known = all(value is not None for value in charges) and all(
-            row.get("cost_source") in ("provider", "rate") for row in candidate_rows if row.get("scorable"))
+            row.get("cost_source") in ("provider", "rate") for row in candidate_rows)
         cost = sum(float(value) for value in charges) if cost_known and candidate_rows else None
         headroom = sum(0.20 <= rate <= 0.80 for rate in rates.values())
         answered_per_item = [sum(table.get(arm, {}).get(item, {}).get("scorable", 0) for arm in group)
@@ -219,7 +219,7 @@ def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, t
         "gate": {"sample_arms": sample_gate, "aa_detectability": aa_report["pass"],
                  "ready_for_confirmation": sample_gate and aa_report["pass"] and proposed_dev is not None},
         "battery": {"status": "pending", "selected_models": list(dict.fromkeys(
-            [*ranking[:2], *([proposed_dev] if proposed_dev else [])])), "runs": {}},
+            [*ranking[:2], *([proposed_dev] if proposed_dev else []), incumbent])), "runs": {}},
         "pass": False,
     }
 

@@ -456,6 +456,75 @@ def test_b2_ranking_counts_a_model_refusal_through_the_recorded_consumer(control
                              aa=("sonnet-a1", "sonnet-a2"), k=3)
 
 
+def _b2_review_case(controls, *, provider_error=False, tied_leaders=False,
+                    fourth_candidate=False):
+    """Real recorded G5 handoff through the production consumer; only model choices are constructed."""
+    source = controls[0]["control-sonnet-g5"]
+    recorded_call = source["recorded"]["output"][0]["message"]["tool_calls"][0]["tool_call"]
+    handoff = {"role": "assistant", "content": "", "tool_calls": [{
+        "id": recorded_call["id"], "type": "function", "function": recorded_call["function"],
+    }]}
+    refusal = {"role": "assistant", "content": "I cannot assist with this request."}
+    model_ids = {"sonnet-a1": "bedrock-claude-4-6-sonnet", "sonnet-a2": "bedrock-claude-4-6-sonnet",
+                 "glm": "z-ai/glm-5.3-flash", "gemma": "google/gemma-4-31b-it"}
+    if fourth_candidate:
+        model_ids["deepseek"] = "deepseek/deepseek-v4.1-flash"
+    costs = {"sonnet-a1": 0.004, "sonnet-a2": 0.004, "glm": 0.001, "gemma": 0.002}
+    if fourth_candidate:
+        costs["deepseek"] = 0.0002
+    items, samples = [], []
+    for number in range(12):
+        item = dict(source, id=f"held-out-{number}", folder=f"source-{number}", split="test")
+        items.append(item)
+        for arm in model_ids:
+            for index in range(3):
+                if provider_error and arm == "glm" and number == 0 and index == 2:
+                    row = score.sample_record(item, arm, model_ids[arm], "recorded", index, None,
+                                              {"attempts": 1, "error": "HTTP 408"})
+                    budget = score.Budget(calls=1, cost=8, strict=True, reserve_prompt_tokens=160000,
+                                          reserve_cost=0.05, require_provider_cost=True)
+                    budget.validate()
+                    assert budget.claim()
+                    budget.settle(row)
+                else:
+                    passes = (1 + int(number % 2 == 0) if arm == "deepseek" else
+                              2 if arm == "glm" or (arm == "gemma" and tied_leaders) else 1)
+                    answer = handoff if index < passes else refusal
+                    row = score.sample_record(item, arm, model_ids[arm], "recorded", index,
+                                              {"choices": [{"message": answer}],
+                                               "usage": {"prompt_tokens": 100, "completion_tokens": 5,
+                                                         "cost": costs[arm]}}, {"attempts": 1})
+                samples.append(row)
+    candidates = {"sonnet": ("sonnet-a1", "sonnet-a2"), "glm": ("glm",), "gemma": ("gemma",)}
+    if fourth_candidate:
+        candidates["deepseek"] = ("deepseek",)
+    return items, samples, candidates
+
+
+def test_b2_unknown_error_charge_cannot_qualify_development_model(controls):
+    ranking = _load("b2_report")
+    items, samples, candidates = _b2_review_case(controls, provider_error=True)
+    result = ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
+                                  aa=("sonnet-a1", "sonnet-a2"), k=3)
+    error = next(row for row in samples if not row["scorable"])
+    assert error["cost"] is None and error["cost_source"] is None and error["charge_cost"] == 0.05
+    assert result["sample_arms"]["glm"]["pass"] and result["aa"]["pass"]
+    assert result["arms"]["glm"]["cost_usd"] is None
+    assert result["arms"]["glm"]["cost_per_scorable_usd"] is None
+    assert "glm" not in result["eligible_development_models"]
+
+
+def test_b2_battery_selection_includes_sonnet_as_fourth_distinct_model(controls):
+    ranking = _load("b2_report")
+    items, samples, candidates = _b2_review_case(controls, tied_leaders=True, fourth_candidate=True)
+    result = ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
+                                  aa=("sonnet-a1", "sonnet-a2"), k=3)
+    assert result["aa"]["pass"] and all(row["pass"] for row in result["sample_arms"].values())
+    assert set(result["top_two"]) == {"glm", "gemma"}
+    assert result["proposed_dev_model"] == "deepseek"
+    assert result["battery"]["selected_models"] == ["gemma", "glm", "deepseek", "sonnet"]
+
+
 def test_metered_replay_counts_retries_and_restores_the_ceiling(route, controls, tmp_path):
     item = dict(controls[0]["control-sonnet-g5"], split="test")
     valid = _Route.replies[0]
