@@ -48,6 +48,14 @@ OUTCOME = (f"[Sage record r · step outcome · from Sage]\n[step outcome] Mythic
 HALT = "🛑 **Halted: step budget exhausted.** Sage reached this request's model-step limit and stopped deliberately."
 
 
+@pytest.fixture(autouse=True)
+def _fresh_runner():
+    """``split._runner()`` caches the live runner module; no test reads a runner another test cached or leaves one."""
+    check.split._runner.cache_clear()
+    yield
+    check.split._runner.cache_clear()
+
+
 def _b64(value) -> str:
     return base64.b64encode(json.dumps(value).encode()).decode()
 
@@ -679,7 +687,7 @@ def test_verify_reaches_a_verdict_with_only_measurement_spans(tmp_path, monkeypa
         return {"task": TASKS}
 
     monkeypatch.setattr(check.split, "_base", lambda: SimpleNamespace(
-        request_rows=request_rows, _query=query, model_spans=real.model_spans))
+        request_rows=request_rows, _query=query, model_spans=real.model_spans, nc=real.nc))
 
     result = asyncio.run(check.cmd_verify(None, run, SimpleNamespace(phoenix_db=str(db))))
 
