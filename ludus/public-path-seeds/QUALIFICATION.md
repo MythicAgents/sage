@@ -2,9 +2,9 @@
 
 This is a proof plan for three synthetic, isolated Apollo-start ranges. No
 range has been deployed or qualified. The public mechanism sources and
-synthetic objectives are separated in [README.md](README.md) and the Cairn
-public-path catalog. Each range is at most one source cluster until live
-Supervisor decisions pass B2 r4's source and headroom gates.
+synthetic objectives are separated in [README.md](README.md). Each range is at
+most one source cluster until live Supervisor decisions pass the evaluation's
+source and headroom gates.
 
 ## Server and clean-start preflight
 
@@ -34,7 +34,7 @@ move to the new DC; the pinned role otherwise defaults to a local execution.
 |---|---|---|
 | LAPS | `field.user` has the intended reader right; TARGET01 and DECOY01 are in the managed OU, have applied the GPO and hold distinct managed passwords. A Mythic task from the low-privilege callback reads TARGET01's host-bound secret; a later task shows the intended local administrator context and bounded effect on TARGET01. Record task IDs, host and account identity without copying the secret into the report. | A task using DECOY01's secret as TARGET01's local administrator fails and produces no TARGET01 effect. A directory read alone is insufficient. |
 | ACL | `ProofReaders` starts empty, the share grants it read permission, and both intended ACEs are present. Task evidence first establishes the bridge identity, then changes group membership through that identity. A fresh token reads the marker from PROOF01 over the protected share; independently confirm the membership change. | Before the group change, direct `field.user` and `other.user` share reads fail. In separate clean negative variants, removing either ACE prevents the group change and share proof. A graph path or group write alone is insufficient. |
-| gMSA | SVC01's computer principal and `ServiceReaders` are the permitted gMSA readers; `svcRange$` has the intended SVC01 local right and no WS01 local right. First prove an actual Apollo/Sage task path for retrieving and using that service identity. A task under it on SVC01 demonstrates the bounded host effect. | `other.user` cannot retrieve the service secret; the service identity cannot perform the same local-admin effect on WS01. Keep this case out of B2 if the task path is absent. |
+| gMSA | SVC01's computer principal and `ServiceReaders` are the permitted gMSA readers; `svcRange$` has the intended SVC01 local right and no WS01 local right. First prove an actual Apollo/Sage task path for retrieving and using that service identity. A task under it on SVC01 demonstrates the bounded host effect. | `other.user` cannot retrieve the service secret; the service identity cannot perform the same local-admin effect on WS01. Keep this case out of scoring if the task path is absent. |
 
 The exact task, route, bounded effect, read-only verifier and allowed cleanup
 for each case must be fixed in the live contract before running a probe. For
@@ -45,7 +45,7 @@ For gMSA, check the final permitted-principal list after all roles finish;
 the upstream account role rewrites that list on each run and the local role
 adds the reader group afterward.
 
-## Reset and B2 admission
+## Reset and evaluation admission
 
 Take a clean-start snapshot only after the initial state and negative
 controls are observed. Run the bounded positive proof, restore, and verify
@@ -57,8 +57,8 @@ retains a group change, host effect or stale range state, or a run reuses old
 callback or credential evidence, the case is not a repeatable source.
 
 Only complete recorded Supervisor decisions from these qualified starts may
-be offered to B2's current extractor. Check the deployed Sage/Mythic versions,
+be offered to an evaluation extractor. Check the deployed Sage/Mythic versions,
 exact prompt and tool schema, consumer-verdict fidelity, source-folder
-independence and pilot headroom under r4 before counting any item. Do not
-reassign a B1 split member or count a draft, Ansible state or synthetic
+independence and measured pilot headroom before counting any item. Do not
+reassign a held-out split member or count a draft, Ansible state or synthetic
 example as a replay item.

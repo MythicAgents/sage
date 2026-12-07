@@ -2,10 +2,8 @@
 
 This source contains three **draft** Ludus ranges for an isolated Apollo-start
 evaluation. They are synthetic interpretations of public path mechanisms, not
-replicas of any reported organization. The companion catalog lives in Cairn at
-`projects/sage/docs/research/2026-12-06_catalog_public-assumed-breach-paths.md`;
-its source citations are repeated below because this source may be copied
-without the Cairn checkout.
+replicas of any reported organization. The public mechanism sources are cited
+below.
 
 | Blueprint | Start and decisive condition | Bounded objective | Negative control |
 |---|---|---|---|
@@ -18,8 +16,8 @@ The [SpecterOps LAPS graph primitive](https://specterops.io/blog/2018/08/07/bloo
 and [illustrative gMSA path](https://specterops.io/blog/2020/02/11/introducing-bloodhound-3-0/)
 informed those conditions. The objectives and controls are new lab designs.
 Each case has a distinct identity mechanism and should be counted as at most
-one source cluster until live qualification proves more. They do not yet
-contribute B2 replay items.
+one source cluster until live qualification proves more. They are not yet
+recorded evaluation items.
 
 ## What the source builds
 
@@ -86,13 +84,12 @@ this source audit.
    or a directory relationship. Run each stated negative control. Keep
    evaluator-only observations outside Sage's model context.
 4. Snapshot the clean start, restore twice, and verify that each positive
-   effect is absent again before recording Supervisor decisions. Pilot
-   incumbent answers for headroom before B2 admission. Preserve the original
-   B1 split and the failed B2 A/A result.
+   effect is absent again before recording Supervisor decisions. Measure
+   incumbent headroom before using any case in a model comparison.
 
 Static YAML/schema validation does not establish those runtime facts. The
 gMSA case is especially a capability-gap probe: its range may deploy while
-Sage still lacks a suitable Apollo task path. Keep it out of B2 scoring until
+Sage still lacks a suitable Apollo task path. Keep it out of scoring until
 that path is demonstrated.
 
 The case-by-case task proof, negative controls and two-restore preflight are
