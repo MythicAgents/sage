@@ -57,8 +57,9 @@ resource capacity, and the intended isolated user/range ownership. The
 rendered `source/` follows [Ludus source requirements](https://docs.ludus.cloud/docs/using-ludus/sources/)
 for servers that support sources. Ludus 2.0.6 predates that interface: apply
 only the rendered `range-config.yml` to an explicitly named dedicated range.
-Creating a new range on that version requires its root-run localhost admin
-service; a non-admin API key on the public service cannot create one. Select
+Creating a new range on that version executes in its root-run localhost admin
+service; the authenticated public API forwards that endpoint to the admin
+service. Check the exact new range ID and assigned user before calling it. Select
 `sage_public_gmsa` only for the gMSA case. The collection requirement pins
 the reviewed revision, but the installed server copy must be checked before
 deployment. Config apply and deploy change the Ludus server and require the
