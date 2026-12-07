@@ -1,0 +1,79 @@
+{
+  "provenance": {
+    "kind": "recorded Mythic rows (real deployment, Mythic 4.0.12 at d8a94943, mythic-container 0.7.0rc11)",
+    "recorded_at": "2026-12-06",
+    "description": "The creator's `/model fixture-model-v1` on disposable channel 13 in the sender-scoped model check's dev dry run (request 41): the request's context snapshot, its request message's slash command, the stored channel row and the channel key's owner. On dev Sage wrote through the channel key's owner and Mythic refused the change; the stored row is unchanged.",
+    "reduction": "Identity, config, slash command and stored settings only. The channel's settings are the check's inert fixture values (no API key, an unreachable endpoint). Message text, context and secrets are omitted; channel name and slug are the fixture's.",
+    "roles": "Read-only inventory, 2026-12-06: operator 1 is a global admin and the operation lead; operator 2 is the operation bot, not an admin, in `operator` view mode. Every active Sage channel (ids 3-12) had this layout: created by operator 1, backed by operator 2's normal API key with chat-ai.write.",
+    "wire": "The request body's field names are Mythic's ChatContainerRequestMessage JSON tags (rabbitmq/send_chat_request.go:19-39). The auth-context header value is not recorded: Mythic keeps the context server-side and sends only an opaque token, so tests mint their own synthetic tokens."
+  },
+  "request": {
+    "container_name": "sage",
+    "operation_id": 1,
+    "operator_id": 1,
+    "operator_username": "mythic_admin",
+    "channel_id": 13,
+    "apitokens_id": 4,
+    "channel_name": "Sender model check X 1796609678",
+    "channel_slug": "sender-model-check-x-1796609678",
+    "request_id": 41,
+    "request_message_id": 1204,
+    "model": "Sage",
+    "prompt": "/model fixture-model-v1",
+    "config": {
+      "mode": "conversation",
+      "model": "fixture-model-seed",
+      "provider": "openai",
+      "API_ENDPOINT": "http://127.0.0.1:9/v1",
+      "fixture_nested_sibling": {
+        "keep": "nested"
+      }
+    },
+    "context": [],
+    "secrets": {},
+    "slash_command": {
+      "raw": "/model fixture-model-v1",
+      "name": "model",
+      "source": "model",
+      "argument": "fixture-model-v1"
+    }
+  },
+  "channel": {
+    "id": 13,
+    "created_by": 1,
+    "apitokens_id": 4,
+    "key_owner_operator_id": 2,
+    "chat_model": "Sage",
+    "ai_metadata": {
+      "config": {
+        "mode": "conversation",
+        "model": "fixture-model-seed",
+        "provider": "openai",
+        "API_ENDPOINT": "http://127.0.0.1:9/v1",
+        "fixture_nested_sibling": {
+          "keep": "nested"
+        }
+      },
+      "channel_metadata_display": {
+        "display": "expanded; max=15"
+      },
+      "fixture_top_level_sibling": {
+        "keep": "top-level"
+      }
+    }
+  },
+  "operators": {
+    "1": {
+      "admin": true,
+      "view_mode": "lead"
+    },
+    "2": {
+      "admin": false,
+      "view_mode": "operator"
+    }
+  },
+  "dev_outcome": {
+    "reply_contains": "only the channel creator or an operation admin can update this channel",
+    "stored_model_after": "fixture-model-seed"
+  }
+}

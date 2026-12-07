@@ -677,8 +677,9 @@ def test_a_rejection_before_any_answer_keeps_the_channel_for_any_provider(monkey
 
 
 # ------------------------------------------------------------------------------------------------
-# /model and the Model chip. Mythic is a recorder (synthetic rows in Mythic's chat_channel columns;
-# the write follows chatUpdateChannel, which replaces ai_metadata whole).
+# /model and the Model chip. Mythic is a recorder (synthetic rows in Mythic's chat_channel columns). The read is
+# GraphQL through the channel key; the write is the SDK's channel-settings RPC, which replaces `config` whole and
+# keeps every other stored key (the sender's authority is covered in test_model_setting_sender_authority.py).
 # ------------------------------------------------------------------------------------------------
 
 class _MythicChannel:
@@ -691,15 +692,19 @@ class _MythicChannel:
 
     async def execute(self, query, variables):
         self.queries.append(query)
-        if "chatUpdateChannel" in query:
-            assert variables["channel_id"] == CHANNEL, variables
-            self.writes.append(variables["ai_metadata"])
-            if self.refuse:
-                return {"chatUpdateChannel": {"status": "error", "error": self.refuse}}
-            self.ai_metadata = variables["ai_metadata"]
-            return {"chatUpdateChannel": {"status": "success", "error": ""}}
+        assert "chatUpdateChannel" not in query, "the model is written through the settings RPC, not GraphQL"
         assert variables == {"channel_id": CHANNEL, "operation_id": OPERATION}, variables
         return {"chat_channel": [{"id": CHANNEL, "ai_metadata": self.ai_metadata}]}
+
+    async def update_settings(self, _request, channel_metadata=None, *, channel_config=None, channel_model=""):
+        from mythic_container.ChatBase import ChatChannelMetadataUpdateResponse
+
+        assert channel_metadata is None and channel_model == "", (channel_metadata, channel_model)
+        self.writes.append(json.loads(json.dumps(channel_config)))
+        if self.refuse:
+            return ChatChannelMetadataUpdateResponse(success=False, error=self.refuse)
+        self.ai_metadata = {**self.ai_metadata, "config": json.loads(json.dumps(channel_config))}
+        return ChatChannelMetadataUpdateResponse(success=True)
 
 
 def _slash(name: str, argument: str, request_id: int, config: dict):
@@ -721,6 +726,7 @@ def _with_mythic(monkeypatch, process: Process, channel: _MythicChannel) -> None
 
     monkeypatch.setattr(mythic_api, "execute_custom_query", execute_custom_query)
     process.chat._mythic_read_client = read_client
+    process.chat.update_channel_metadata = channel.update_settings
 
 
 def test_model_command_shows_the_configured_model_and_its_source(monkeypatch):
@@ -767,7 +773,8 @@ def test_model_command_writes_only_the_model_and_the_next_message_uses_it(monkey
     (written,) = channel.writes
     expected = json.loads(json.dumps(before))
     expected["config"]["model"] = MODEL_B
-    assert written == expected  # every other ai_metadata key survives the whole-value write
+    assert written == expected["config"]  # every other config key is sent back unchanged
+    assert channel.ai_metadata == expected  # and every other stored key survives
     _no_strand(process.chat)
     assert _terminal(process.chat, mark3)["kind"] == "complete"
     assert process.models[-1]._thread_id_override == thread
@@ -805,7 +812,7 @@ def test_model_command_accepts_provider_identifiers(monkeypatch, value):
         return channel
 
     channel = asyncio.run(scenario())
-    assert [write["config"]["model"] for write in channel.writes] == [value]
+    assert [write["model"] for write in channel.writes] == [value]
 
 
 def test_model_command_reports_mythics_refusal_and_changes_nothing(monkeypatch):

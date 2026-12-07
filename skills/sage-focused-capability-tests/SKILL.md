@@ -59,6 +59,16 @@ argument is still accepted and ignored. See `docs/development/TEST_TIERS.md`.
   Responses correction, `/model`, a function-call step, a settings switch to model B, a wrong `/model` and a switch
   back, stopping at 16 provider calls, 1,048,576 tokens, 4,096 output tokens per call, 20 minutes or any target
   task. `verify` applies the per-step pass rules written in the script once. One attempt per run file.
+- `check_sender_model_setting.py prepare|readiness|run|verify|cleanup --run-file F` — checks that `/model <name>` is
+  decided for the operator who sent it, not the channel key's owner. `prepare` (operator authorization required)
+  makes the fixture: an admin-owned normal API key and two unlocked Sage conversation channels created by the admin,
+  one backed by the bot's channel key and one by the new key, seeded with inert settings. `readiness` (read-only)
+  checks container parity, `/model` declared, no open request, and the fixture's roles, key owners and scopes. `run`
+  (authorization required; each attempt in its own run file copied from the prepared one) posts as the admin and as
+  the bot through a per-run bot key it deletes at the end, and compares every `/model` result with Mythic's settings
+  dialog for the same person and the stored row; `--cases creator` or `--dry-run` labels a dry run. No model calls,
+  no tasks, at most 12 chat requests and 15 minutes. `verify` reads the result once; `cleanup` archives the channels
+  and deletes the fixture's keys.
 - `check_provider_split.py readiness|arm|run|cleanup|verify --run-file F` — the OpenAI-family API split live check
   on a container deployment: OpenAI on OpenAI's own endpoint with the OpenAI API blank uses Responses, and the
   LiteLLM Gateway (and OpenAI pointed at it) uses Chat Completions. `readiness` (read-only, `--route-file R

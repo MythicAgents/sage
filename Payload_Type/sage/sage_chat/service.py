@@ -1240,7 +1240,7 @@ class SageChat(Chat):
             return text
         try:
             client = await self._mythic_read_client(request, model)
-            failure = await write_channel_model(client, int(request.OperationID), int(request.ChannelID), value)
+            failure = await write_channel_model(self, request, client, value)
         except Exception as exc:
             from ai.langgraph.operator_error import operator_error_text
 
@@ -1837,7 +1837,7 @@ class SageChat(Chat):
         )
 
     async def _mythic_read_client(self, request: ChatRequest, model: Any | None = None) -> Any:
-        """The channel token's Mythic client: restoration lookups and `/model`'s write of the Model setting."""
+        """The channel token's Mythic client: restoration lookups and `/model`'s read of the stored settings."""
         client = getattr(getattr(model, "mythic_client", None), "client", None)
         if client is not None:
             return client

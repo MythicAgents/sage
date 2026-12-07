@@ -78,6 +78,11 @@ DRIVER_KEY_NAME = "Sage sender model check (bot driver)"
 DRIVER_SCOPES = ("chat-ai.read", "chat-ai.write")
 CHANNEL_KEY_SCOPES = {"apitoken.write", "chat-ai.write"}
 WAIT_SECONDS = 120
+CHANGED_FILES = (
+    "Payload_Type/sage/sage_chat/model_command.py",
+    "Payload_Type/sage/sage_chat/service.py",
+    "Payload_Type/sage/sage_chat/headless.py",
+)
 
 ROLE_QUERY = """
 query SageSenderModelRoles($operationId: Int!) {
@@ -259,6 +264,18 @@ def grade_run(run: dict[str, Any]) -> dict[str, Any]:
 # Mythic reads and writes
 # --------------------------------------------------------------------------------------------------
 
+def _identity() -> dict[str, Any]:
+    """Branch, head, whether Sage's source is dirty, and the hashes of the files this line changes."""
+    import hashlib
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(REPO_ROOT), *args], check=True, capture_output=True,
+                              text=True).stdout.strip()
+    return {"branch": git("rev-parse", "--abbrev-ref", "HEAD"), "head": git("rev-parse", "HEAD"),
+            "dirty": bool(git("status", "--porcelain", "--", "Payload_Type/sage")),
+            "files": {path: hashlib.sha256((REPO_ROOT / path).read_bytes()).hexdigest() for path in CHANGED_FILES}}
+
+
 async def _q(client: Any, query: str, **variables: Any) -> dict[str, Any]:
     return await cor._query(client, query, **variables)
 
@@ -360,7 +377,7 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
     container = ((await _q(client, cor.CONTAINER_QUERY)).get("consuming_container") or [{}])[0]
     expected_owner = {"x": fixture["bot_id"], "y": fixture["admin_id"]}
     report: dict[str, Any] = {
-        "identity": {k: v for k, v in cor._identity().items() if k != "files"},
+        "identity": _identity(),
         "container_parity": bool(parity.get("ready")),
         "open_requests": len((await _q(client, cor.OPEN_REQUESTS_QUERY)).get("chat_request") or []),
         "admin_role": roles.get(fixture["admin_id"], {}).get("role"),
@@ -381,7 +398,7 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
             "seed_model": ((projection(row)["ai_metadata"] or {}).get("config") or {}).get("model"),
         }
     report["ready"] = bool(
-        report["container_parity"] and report["open_requests"] == 0 and report["admin_role"] == "admin"
+        report["container_parity"] and not report["identity"]["dirty"] and report["open_requests"] == 0 and report["admin_role"] == "admin"
         and report["bot_role"] == "member" and report["phoenix_readable"] and report["declares_model"]
         and all(c["creator_is_admin"] and c["key_owner_expected"] and c["key_active_normal"]
                 and c["key_has_channel_scopes"] and c["unlocked"] and not c["archived"] and c["profile"] == "Sage"
@@ -427,7 +444,7 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
     x, y = int(fixture["channel_x"]), int(fixture["channel_y"])
     admin_id, bot_id = int(fixture["admin_id"]), int(fixture["bot_id"])
     requested = ("creator",) if args.cases == "creator" else CASES
-    run.update(authorized_by=args.authorized_by, requested_cases=list(requested), identity=cor._identity(),
+    run.update(authorized_by=args.authorized_by, requested_cases=list(requested), identity=_identity(),
                dry_run=bool(args.dry_run or requested != CASES),
                started_at=time.time(), cases={}, totals={"chat_requests": 0})
     started = time.monotonic()

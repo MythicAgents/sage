@@ -694,9 +694,9 @@ decides which route and efforts reach the model; Sage sends what you selected an
 capabilities from a model name.
 
 **Changing the model.** Edit the chat's **Model** setting, click the Model chip, or run `/model <name>` (`/model`
-alone shows the model and where its value comes from). `/model <name>` writes the chat's Model setting in Mythic, so
-Mythic's own rules apply: only the channel's creator or an operation lead/admin may change it, through the channel's
-API token. The next message continues the same conversation with the new model; its earlier messages, tool calls and
+alone shows the model and where its value comes from). `/model <name>` writes the chat's Model setting in Mythic as
+the operator who sent the command, so the settings dialog's rule applies to that person: only the channel's creator,
+an operation lead or a global admin may change it, whoever owns the channel's API token. The next message continues the same conversation with the new model; its earlier messages, tool calls and
 results carry over, while the previous model's opaque reasoning is not sent to a different model. A model the
 provider rejects before it has answered leaves the chat as it was, with an error naming the model, the provider's
 message and the fix, so a wrong model name is corrected in place. A change made while an approval card is waiting
