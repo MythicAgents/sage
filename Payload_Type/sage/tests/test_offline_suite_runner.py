@@ -247,18 +247,44 @@ def _scope_works() -> bool:
     return runner.memory_scope_available()
 
 
+# Reads the limits from inside a real scope rather than provoking an OOM kill: desktop sessions announce every
+# OOM-killed user unit ("Device memory is nearly full"), so a kill in a test raises a false alarm on each run.
+_INSIDE_SCOPE = """\
+import pathlib, subprocess, sys
+unit = sys.argv[1]
+cgroup = open("/proc/self/cgroup").read().split("::", 1)[1].strip()
+node = pathlib.Path("/sys/fs/cgroup") / cgroup.lstrip("/")
+print((node / "memory.max").read_text().strip())
+print((node / "memory.swap.max").read_text().strip())
+show = ["systemctl", "--user", "show", unit + ".scope", "-p", "OOMPolicy", "--value"]
+print(subprocess.run(show, capture_output=True, text=True).stdout.strip())
+print(open("/proc/self/oom_score_adj").read().strip())
+"""
+
+_LAUNCH = """\
+import importlib.util, subprocess, sys
+spec = importlib.util.spec_from_file_location("runner", sys.argv[1])
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+runner.raise_oom_score()
+cap, unit, inside = int(sys.argv[2]), sys.argv[3], sys.argv[4]
+command = [*runner.scope_prefix(cap, unit), sys.executable, inside, unit]
+sys.exit(subprocess.run(command, check=False).returncode)
+"""
+
+
 @pytest.mark.skipif(shutil.which("systemd-run") is None or not sys.platform.startswith("linux"),
                     reason="needs systemd")
-def test_a_pass_that_outgrows_its_cap_ends_alone():
+def test_a_pass_scope_has_the_cap_no_swap_the_stop_policy_and_the_raised_oom_score(tmp_path):
     if not _scope_works():
         pytest.skip("no systemd user scope here (for example, inside a sandbox)")
-    cap = 256 * 2**20
-    grow = "b = bytearray(768 * 2**20)\nfor i in range(0, len(b), 4096):\n    b[i] = 1\nprint('survived')"
+    inside, launch = tmp_path / "inside.py", tmp_path / "launch.py"
+    inside.write_text(_INSIDE_SCOPE)
+    launch.write_text(_LAUNCH)
+    cap = 768 * 2**20
     unit = f"{runner.SCOPE_UNIT_PREFIX}-test-{__import__('os').getpid()}"
-    ended = subprocess.run([*runner.scope_prefix(cap, unit), sys.executable, "-c", grow],
-                           capture_output=True, text=True, timeout=120, check=False)
-    assert ended.returncode != 0 and "survived" not in ended.stdout
-    fits = subprocess.run([*runner.scope_prefix(cap, unit + "-fits"), sys.executable, "-c",
-                           "b = bytearray(32 * 2**20)\nprint('survived')"],
-                          capture_output=True, text=True, timeout=120, check=False)
-    assert fits.returncode == 0 and "survived" in fits.stdout
+    out = subprocess.run([sys.executable, str(launch), str(SCRIPT), str(cap), unit, str(inside)],
+                         capture_output=True, text=True, timeout=120, check=False)
+    assert out.returncode == 0, out.stderr
+    # The kernel's own cgroup limits for the pass, systemd's policy for the scope, and the score pytest would inherit.
+    assert out.stdout.split() == [str(cap), "0", "stop", "1000"]
