@@ -66,7 +66,14 @@ def test_tool_output_is_group_keyed(monkeypatch):
     [
         pytest.param("CredentialJson", "credential", "expects @cred:<id>", id="isc_3_1"),
         pytest.param("AgentConnect", "connection_info", "@link:callback=3,c2=smb", id="isc_3_2"),
+        # Mythic 4.0.12 (d8a94943), Sage's stated minimum, writes LinkInfo help as an edge reference.
         pytest.param("LinkInfo", "link_info", "@link:edge=145", id="isc_3_3"),
+        # Mythic 4.0.13+ (fbc0e4bb, 4.0.15) help text uses the callback/filename grammar.
+        pytest.param("AgentConnect", "connection_info", "@link:callback=3", id="4.0.13-callback"),
+        pytest.param(
+            "AgentConnect", "connection_info", '@link:filename="agent.exe",host=WS01,c2=smb',
+            id="4.0.13-filename-host-c2",
+        ),
     ],
 )
 def test_llm_help_reaches_model_visible_output(monkeypatch, param_type, param_name, help_text):
@@ -89,7 +96,8 @@ def test_llm_help_reaches_model_visible_output(monkeypatch, param_type, param_na
 
     raw = _call(tool)
 
-    assert help_text in raw, "LLM_Help must survive into the serialized tool result"
+    # As JSON writes it: a quoted @link filename appears with its quotes escaped.
+    assert json.dumps(help_text)[1:-1] in raw, "LLM_Help must survive into the serialized tool result"
     parsed = json.loads(raw)
     assert parsed["parameter_groups"]["Default"]["parameters"][0]["LLM_Help"] == help_text
 

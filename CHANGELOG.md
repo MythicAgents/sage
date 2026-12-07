@@ -71,6 +71,11 @@ between minor releases.
   mythic-container 0.7.0rc11, which leaves the channel out of a channel-metadata update; Mythic takes it from the
   request being answered. An older Mythic server cannot place those updates, so Sage's channel chips and the Sage
   Watcher's applied profile would not be saved. This minimum stands until a Mythic release tag contains that commit.
+- Sage is tested on Mythic 4.0.15 (`Mythic-v4.0.0` at `fbc0e4bb`), upgraded in place from 4.0.12 with its data kept:
+  chat requests and slash commands, restarts, supervised approval cards and their tasks, Apollo's command catalog,
+  task classification and the Sage Watcher behave as on 4.0.12. The minimum above is unchanged. Both `@link`
+  task-reference grammars are recognised: 4.0.12's (`@link:edge=145`) and 4.0.13's (`@link:callback=3,c2=smb`,
+  `@link:filename="agent.exe",host=WS01`).
 - The Sage Watcher records its applied profile as a **Watcher** chip in its owner channel, because Mythic now keeps
   only chip items from a metadata update. A Watcher applied before this upgrade keeps running after a restart, and
   the next `/watcher apply` moves it to the chip.

@@ -25,6 +25,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ai" / "langgraph"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -215,10 +217,37 @@ def test_only_exact_bound_inline_file_declares_its_schema_group():
     ) is None
 
 
-def test_link_references_and_nested_values_are_recognised():
+@pytest.mark.parametrize(
+    "reference",
+    [
+        # Mythic 4.0.12 (d8a94943), Sage's stated minimum: an edge reference.
+        pytest.param("@link:edge=145", id="4.0.12-edge"),
+        # Mythic 4.0.13+ grammar (rabbitmq/task_reference_link.go at fbc0e4bb, 4.0.15): callback=
+        # with an optional c2=, or filename= with host= and an optional c2=, filename quoted.
+        pytest.param("@link:callback=3", id="4.0.13-callback"),
+        pytest.param("@link:callback=3,c2=smb", id="4.0.13-callback-c2"),
+        pytest.param('@link:filename="agent.exe",host=WS01,c2=smb', id="4.0.13-filename-host-c2"),
+    ],
+)
+def test_link_references_of_both_supported_grammars_are_recognised(reference):
     declare = mythic_tools.MythicTools._parameter_group_to_declare
-    assert declare("p2p", {"connection": "@link:callback=3,c2=smb"}) == "p2p"
-    assert declare("p2p", {"connection": "@link:edge=145"}) == "p2p"
+    assert declare("p2p", {"connection": reference}) == "p2p"
+
+
+@pytest.mark.parametrize(
+    "near_match",
+    [
+        pytest.param("link:callback=3", id="no-at-sign"),
+        pytest.param("connect through @link:callback=3", id="reference-mid-text"),
+    ],
+)
+def test_link_near_matches_are_not_references(near_match):
+    declare = mythic_tools.MythicTools._parameter_group_to_declare
+    assert declare("p2p", {"connection": near_match}) is None
+
+
+def test_nested_references_and_prose_are_told_apart():
+    declare = mythic_tools.MythicTools._parameter_group_to_declare
     assert declare("g", {"items": ["@cred:9"]}) == "g", "a reference nested in a list still counts"
     assert declare("g", {"note": "email me @cred support"}) is None, "prose is not a reference"
 
