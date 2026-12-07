@@ -21,6 +21,10 @@ pytest-xdist==3.8.0
 # Bounded OpenAI-compatible provider transport in the operator's real-model case runner.
 httpx==0.28.1
 
+# `Payload_Type/sage/tests/conftest.py` points the offline suite's SSL_CERT_FILE at certifi's public bundle so tests
+# never read or rewrite the operator's certs/. It arrives transitively through httpx; the pin matches constraints.txt.
+certifi==2026.10.19
+
 # Typed synthetic tool schemas in the inert native-chat graph comparison runner.
 pydantic==2.13.4
 

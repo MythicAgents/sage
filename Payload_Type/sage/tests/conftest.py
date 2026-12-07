@@ -4,7 +4,17 @@ import os
 import sys
 from pathlib import Path
 
+import certifi
 import pytest
+
+# Offline tests trust a test-owned CA file, never the operator's. Without an explicit SSL_CERT_FILE, a test that reaches
+# Sage's TLS bootstrap reads the checkout's certs/bundle.pem and rewrites certs/combined-bundle.pem, exports that path
+# into the process, and parallel workers then load a bundle another worker is refreshing. Pointing SSL_CERT_FILE at
+# certifi's public Mozilla bundle makes the bootstrap honor it without touching certs/. It is set here, at import,
+# because the offline suite loads this conftest before collecting any of its roots (application, repository hygiene
+# and skills); xdist workers, the serial pass and child processes inherit it. An operator's own SSL_CERT_FILE is
+# replaced for the same reason. Tests of custom or absent trust supply their own files or clear it locally.
+os.environ["SSL_CERT_FILE"] = certifi.where()
 
 # Test modules here import Payload_Type/sage top-level packages (`ai`, `sage_chat`, ...). Because
 # `Payload_Type/sage/__init__.py` exists, pytest's prepend import mode puts `Payload_Type/` on
