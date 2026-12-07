@@ -384,3 +384,35 @@ def test_the_stand_in_channel_targets_loopback_with_the_placeholder_key():
 def test_a_docker_start_time_reads_as_utc_epoch():
     assert CHECK._epoch("2027-01-15T08:00:00.123456789Z") == pytest.approx(1_800_000_000.123456)
     assert CHECK._epoch("0001-01-01T00:00:00Z") is not None and CHECK._epoch("garbage") is None
+
+
+# --- readiness -----------------------------------------------------------------------------------
+
+def _now_state(age: float = 30, active: bool = True) -> dict:
+    return {"now": SERVER_STARTED + 1000, "callback": {"active": active, "last_checkin": SERVER_STARTED + 1000 - age}}
+
+
+def test_readiness_passes_a_complete_baseline_and_a_live_callback():
+    assert CHECK.baseline_blockers(_passing_run(), _now_state()) == []
+
+
+@pytest.mark.parametrize("change", ["stale_callback", "inactive_callback", "no_t0", "no_catalog", "watcher_rejected",
+                                    "no_readiness"])
+def test_readiness_blocks_each_lab_gap_that_would_sink_the_attempt(change):
+    """Recorded 2026-12-07 on the 4.0.12 lab: the callback was about 22 h stale and the Watcher's key was refused."""
+    run, state = _passing_run(), _now_state()
+    if change == "stale_callback":
+        state = _now_state(age=22 * 3600)
+    elif change == "inactive_callback":
+        state = _now_state(active=False)
+    elif change == "no_t0":
+        run["baseline"]["probe"]["t0"] = {"id": None}
+    elif change == "no_catalog":
+        run["baseline"]["probe"]["catalog"] = {"error": "TransportQueryError"}
+    elif change == "watcher_rejected":
+        run["baseline"]["watcher"] = {"connected": False, "effective_equals_closure": False, "reads": {},
+                                      "error": "WatcherConfigurationError"}
+    else:
+        run["baseline"]["readiness"] = {"items": {}}
+    blockers = CHECK.baseline_blockers(run, state)
+    assert len(blockers) == 1, blockers

@@ -17,7 +17,9 @@ current operation. Stages, in order:
   readiness --run-file F --stub-port P --stub-log L
       Read-only. B present; Sage's container in parity with this checkout and consuming; no open chat request; host
       networking; the stand-in answers from inside the container and lists test-model; `whoami` loaded on N; the
-      operation bot's channel key; Phoenix readable; `free -m` and `df /` recorded. Verdict ready or not_ready.
+      operation bot's channel key; Phoenix readable; callback N checked in within 10 minutes; B holds a classified
+      T0, a catalog, a connected Watcher and a readiness report; `free -m` and `df /` recorded. Verdict ready or
+      not_ready.
   run --run-file F --authorized-by TEXT (--plan PLAN --dry-run-file D | --dry-run)
       An attempt runs `sage-line check-attempt PLAN` first and copies the dry run's verify record from D. In order:
       the after read (as B, plus the GraphQL image's identity and Sage's OnStart sync) and the readiness report,
@@ -256,6 +258,33 @@ def p8_readiness(before: dict[str, Any] | None, after: dict[str, Any] | None) ->
     b, a = (before or {}).get("items") or {}, (after or {}).get("items") or {}
     changed = sorted(k for k in set(b) | set(a) if b.get(k) != a.get(k))
     return {"holds": bool(b) and not changed, "detail": {"before": b, "after": a, "changed": changed}}
+
+
+CALLBACK_FRESH_SECONDS = 600
+
+
+def baseline_blockers(run: dict[str, Any], state: dict[str, Any]) -> list[str]:
+    """What in B, or in callback N now, would make the attempt not run or fail on the lab rather than on Mythic."""
+    b = run.get("baseline") or {}
+    probe_b = b.get("probe") or {}
+    t0 = (probe_b.get("t0") or {}).get("id")
+    t0_class = ((probe_b.get("classes") or {}).get(str(t0)) or {}).get("class")
+    watcher = watcher_class(b.get("watcher"))
+    callback = state.get("callback") or {}
+    age = (state.get("now") or 0) - (callback.get("last_checkin") or 0)
+    blockers = []
+    if not (callback.get("active") and age <= CALLBACK_FRESH_SECONDS):
+        blockers.append(f"callback {run.get('callback')} has not checked in within {CALLBACK_FRESH_SECONDS} s (G4)")
+    if not (t0 and t0_class):
+        blockers.append("B holds no classified T0 on the callback (G4)")
+    if not (probe_b.get("catalog") or {}).get("commands"):
+        blockers.append("B holds no command catalog (P3)")
+    if not (watcher["connected"] and watcher["effective_equals_closure"] and watcher["reads"]
+            and all(watcher["reads"].values())):
+        blockers.append(f"the Watcher did not connect in B ({watcher['error'] or 'reads failed'}) (P6)")
+    if not (b.get("readiness") or {}).get("items"):
+        blockers.append("B holds no readiness report (P8)")
+    return blockers
 
 
 def g1_baseline(run: dict[str, Any]) -> dict[str, Any]:
@@ -956,6 +985,7 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
         (report["whoami_loaded"] and report["callback_host_known"], f"whoami is not loaded on callback {callback}"),
         (report["phoenix_readable"], "Phoenix database unreadable"),
     ) if not ok]
+    blockers += baseline_blockers(run, mythic_state(int(run["operation_id"]), callback))
     report.update(blockers=blockers, verdict="not_ready" if blockers else "ready")
     run["readiness"] = report
     run["stub_port"], run["stub_log"] = int(args.stub_port), str(Path(args.stub_log).resolve())
