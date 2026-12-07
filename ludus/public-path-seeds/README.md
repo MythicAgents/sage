@@ -65,6 +65,27 @@ the reviewed revision, but the installed server copy must be checked before
 deployment. Config apply and deploy change the Ludus server and require the
 range's exact live contract.
 
+## Host capacity telemetry
+
+`check_host_capacity.py` reads the Proxmox node and storage status endpoints
+through a privilege-separated audit token and a verified CA. Pass the HTTPS
+origin, node, storage, CA file, token ID and a private `0600` file containing
+only the token value. The token value is sent to `curl` on standard input, not
+as a command argument or log field. On Proxmox versions without a direct
+`memory.available` field, use `--allow-derived-ram` only after verifying that
+the installed `libpve-common-perl` is at least 8.3.1; that release derives
+`memory.used` from Linux `MemAvailable`.
+
+One invocation without `--baseline-free-bytes` checks the pre-create 600 GiB
+storage and 22 GiB RAM floors and requires zero swap use. Save its exact
+`storage_free_bytes` as F0 immediately before create. Subsequent invocations
+pass that F0 with `--baseline-free-bytes`; the tool fails at 200 GiB free-space
+loss or a 400 GiB absolute floor, plus the same RAM and swap gates. While the
+range is powered, run it with `--watch-seconds` and an interval at most 30
+seconds. Any failed reading, threshold breach or watch expiration exits
+nonzero; the operator must stop further activity in that exact range. The
+script never powers off or modifies a VM.
+
 ## Qualification gates after deployment
 
 1. Verify unique Windows SIDs, domain joins, role order and successful role
