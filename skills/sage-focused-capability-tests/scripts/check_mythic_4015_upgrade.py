@@ -10,8 +10,8 @@ current operation. Stages, in order:
       applied migrations, the operation, the ids of operations, callbacks, tasks, credentials, payloads and chat
       channels, every API token's id, type and active flag, each payload's build-parameter instance count); through
       Sage's installed code in the deployed container, Apollo's command catalog on callback N as Sage builds it and
-      the class Sage's task reader gives T0 (the newest finished task on N with output and no handler); the Sage
-      Watcher's connect and scan-read class; the shared readiness report's status per item.
+      the class Sage's task reader gives T0 (the newest finished task with output and no handler, on N if N has
+      one); the Sage Watcher's connect and scan-read class; the shared readiness report's status per item.
   stub --port P --log L
       Serves the loopback stand-in model (`test-model`) until stopped; one JSONL line per request, no message text.
   readiness --run-file F --stub-port P --stub-log L
@@ -534,12 +534,14 @@ def mythic_state(operation_id: int, callback: int) -> dict[str, Any]:
 
 
 def t0_candidate(operation_id: int, callback: int) -> int | None:
+    """T0: the newest finished task in the operation with output and no handler, on callback N when N has one."""
     rows = _sql(
         "SELECT row_to_json(x) FROM (SELECT t.display_id FROM task t JOIN callback c ON c.id = t.callback_id "
-        f"WHERE t.operation_id = {int(operation_id)} AND c.display_id = {int(callback)} AND t.completed "
+        f"WHERE t.operation_id = {int(operation_id)} AND t.completed "
         "AND t.completed_callback_function = '' AND t.subtask_callback_function = '' AND t.group_callback_function = '' "
         "AND t.parent_task_id IS NULL AND lower(t.status) IN ('success', 'completed') "
-        "AND EXISTS (SELECT 1 FROM response r WHERE r.task_id = t.id) ORDER BY t.display_id DESC LIMIT 1) x;")
+        "AND EXISTS (SELECT 1 FROM response r WHERE r.task_id = t.id) "
+        f"ORDER BY (c.display_id = {int(callback)}) DESC, t.display_id DESC LIMIT 1) x;")
     return int(rows[0]["display_id"]) if rows else None
 
 
