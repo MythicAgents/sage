@@ -58,6 +58,7 @@ ludus:
       ludus_laps_domain_fqdn: willow.test
       ludus_laps_ou: "OU=Laps,DC=willow,DC=test"
       ludus_laps_client_only: true
+      ludus_dc_vm_name: "{{ range_id }}-DC01"
 
   - vm_name: "{{ range_id }}-DECOY01"
     hostname: decoy01
@@ -80,6 +81,7 @@ ludus:
       ludus_laps_domain_fqdn: willow.test
       ludus_laps_ou: "OU=Laps,DC=willow,DC=test"
       ludus_laps_client_only: true
+      ludus_dc_vm_name: "{{ range_id }}-DC01"
 
   - vm_name: "{{ range_id }}-WS01"
     hostname: ws01

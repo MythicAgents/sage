@@ -39,7 +39,7 @@ computer principal, then grants `svcRange$` local administrator membership on
 SVC01. It checks the configured relationships and fails on an absent object.
 No third-party role code is copied into this source.
 
-## Preparing a range for tomorrow
+## Preparing the deployment input
 
 Run `python3 render.py <blueprint-id>` from this directory. It creates a
 private `0700` temporary parent with a `source/` directory containing only
@@ -51,17 +51,18 @@ paths only. Never commit or paste either private file. The raw repository
 configs deliberately contain undefined `SAGE_SECRET_*` values and must not
 be registered or applied as-is.
 
-Before registering a source or deploying, inspect the target Ludus server
+Before applying a config or deploying, inspect the target Ludus server
 version, its available Windows template, collection version and dependencies,
 resource capacity, and the intended isolated user/range ownership. The
 rendered `source/` follows [Ludus source requirements](https://docs.ludus.cloud/docs/using-ludus/sources/)
-and can be registered as a local directory under an explicit source ID. Select
-its sole blueprint, and select `sage_public_gmsa` as a source role for the
-gMSA case. Its `requirements.yml` pins the reviewed collection; use the
-selected blueprint only on its dedicated range. The exact import, apply and
-deployment commands belong to tomorrow's reviewed contract. Source
-registration, apply and deploy change the Ludus server and are not part of
-this source audit.
+for servers that support sources. Ludus 2.0.6 predates that interface: apply
+only the rendered `range-config.yml` to an explicitly named dedicated range.
+Creating a new range on that version requires its root-run localhost admin
+service; a non-admin API key on the public service cannot create one. Select
+`sage_public_gmsa` only for the gMSA case. The collection requirement pins
+the reviewed revision, but the installed server copy must be checked before
+deployment. Config apply and deploy change the Ludus server and require the
+range's exact live contract.
 
 ## Qualification gates after deployment
 

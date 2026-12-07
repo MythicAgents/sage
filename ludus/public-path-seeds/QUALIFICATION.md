@@ -10,7 +10,7 @@ source and headroom gates.
 
 Record the authorized Ludus owner, server/version, dedicated range ID,
 available Server 2022 template, VM quota and available capacity before
-registration. Confirm that the exact pinned Windows utility collection is
+config apply. Confirm that the exact pinned Windows utility collection is
 installable for that owner, that its `microsoft.ad` and `ansible.windows`
 module dependencies resolve (and the LAPS role's documented
 `community.windows` prerequisite is present), and that the vendored role is
@@ -49,7 +49,9 @@ adds the reader group afterward.
 
 Take a clean-start snapshot only after the initial state and negative
 controls are observed. Run the bounded positive proof, restore, and verify
-the effect is absent. Retire the old callback and isolate collected
+clean host state without reusing prior task or credential evidence. The LAPS
+reader right is part of the intended initial state and persists after restore.
+Retire the old callback and isolate collected
 credentials before the next run; a range restore does not clean Mythic.
 Repeat the restore and absence check once more. Re-establish a fresh callback
 and repeat the proof only under the later approved run contract. If a restore
