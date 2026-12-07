@@ -53,11 +53,9 @@ ludus:
       ludus_ad_acl_entries:
         - principal: field.user
           target: bridge.user
-          target_type: user
           right: ForceChangePassword
         - principal: bridge.user
           target: ProofReaders
-          target_type: group
           right: GenericAll
 
   - vm_name: "{{ range_id }}-PROOF01"

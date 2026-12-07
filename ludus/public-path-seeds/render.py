@@ -20,6 +20,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 BLUEPRINTS = ("sage-laps-reader", "sage-acl-chain", "sage-gmsa-reader")
+VENDORED_ROLES = {"sage-gmsa-reader": ("sage_public_gmsa",)}
 PASSWORD_LINE = re.compile(
     r'(?m)^(?P<prefix>[ \t]*password:[ \t]*)"\{\{[ \t]*(?P<name>SAGE_SECRET_[A-Z0-9_]+)[ \t]*\}\}"(?P<suffix>[ \t]*)$'
 )
@@ -65,7 +66,25 @@ def render(blueprint: str) -> Path:
     os.umask(0o077)
     output = Path(tempfile.mkdtemp(prefix=f"sage-{blueprint}-", dir="/tmp"))
     try:
-        write_private(output / "range-config.yml", rendered)
+        source_dir = output / "source"
+        selected_dir = source_dir / "blueprints" / blueprint
+        selected_dir.mkdir(parents=True, mode=0o700)
+        shutil.copy2(ROOT / "source.yml", source_dir / "source.yml")
+        write_private(
+            source_dir / "README.md",
+            f"# Private draft source: {blueprint}\n\n"
+            "Contains one rendered synthetic blueprint. "
+            "Register only in the approved isolated Ludus scope.\n"
+            "The credential record is outside this source directory.\n",
+        )
+        for filename in ("blueprint.yml", "requirements.yml"):
+            shutil.copy2(source.parent / filename, selected_dir / filename)
+        for role in VENDORED_ROLES.get(blueprint, ()):
+            shutil.copytree(
+                ROOT / "ansible" / "roles" / role,
+                source_dir / "ansible" / "roles" / role,
+            )
+        write_private(selected_dir / "range-config.yml", rendered)
         write_private(
             output / "credentials.json",
             json.dumps({"blueprint": blueprint, "secrets": passwords}, indent=2) + "\n",
@@ -81,9 +100,10 @@ def main() -> None:
     parser.add_argument("blueprint", choices=BLUEPRINTS)
     args = parser.parse_args()
     output = render(args.blueprint)
-    print(f"Rendered config: {output / 'range-config.yml'}")
+    print(f"Private Ludus source: {output / 'source'}")
+    print(f"Rendered config: {output / 'source' / 'blueprints' / args.blueprint / 'range-config.yml'}")
     print(f"Private credential record: {output / 'credentials.json'}")
-    print("Keep both files outside the repository; remove the directory after the range is retired.")
+    print("Upload only the source directory; remove the private parent after the range is retired.")
 
 
 if __name__ == "__main__":

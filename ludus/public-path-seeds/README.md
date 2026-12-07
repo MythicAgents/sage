@@ -44,21 +44,26 @@ No third-party role code is copied into this source.
 ## Preparing a range for tomorrow
 
 Run `python3 render.py <blueprint-id>` from this directory. It creates a
-private `0700` temporary directory containing a rendered `range-config.yml`
-and `0600` `credentials.json` with newly generated per-user passwords. Its
-terminal output contains only paths. Never commit or paste either rendered
-file. The raw config deliberately contains undefined `SAGE_SECRET_*` values
-and must not be given to Ludus as-is.
+private `0700` temporary parent with a `source/` directory containing only
+the selected blueprint, its pinned collection requirement, and its vendored
+role if needed. Its rendered config and the sibling `credentials.json` are
+`0600` files with fresh per-user passwords. Only `source/` is an upload input;
+the credential record must remain outside Ludus. Terminal output contains
+paths only. Never commit or paste either private file. The raw repository
+configs deliberately contain undefined `SAGE_SECRET_*` values and must not
+be registered or applied as-is.
 
-Before setting a config or deploying, inspect the target Ludus server version,
-its available Windows template, collection version, resource capacity, and
-the intended isolated user/range ownership. Register or install the pinned
-collection and, for gMSA, the vendored role in that user's Ansible scope.
-Apply only the rendered config to that dedicated range. The local source
-layout follows [Ludus blueprint requirements](https://docs.ludus.cloud/docs/using-ludus/blueprints/);
-the exact source import path depends on the deployed Ludus version. These
-steps change a range and are reserved for tomorrow's separately authorized
-deployment review.
+Before registering a source or deploying, inspect the target Ludus server
+version, its available Windows template, collection version and dependencies,
+resource capacity, and the intended isolated user/range ownership. The
+rendered `source/` follows [Ludus source requirements](https://docs.ludus.cloud/docs/using-ludus/sources/)
+and can be registered as a local directory under an explicit source ID. Select
+its sole blueprint, and select `sage_public_gmsa` as a source role for the
+gMSA case. Its `requirements.yml` pins the reviewed collection; use the
+selected blueprint only on its dedicated range. The exact import, apply and
+deployment commands belong to tomorrow's reviewed contract. Source
+registration, apply and deploy change the Ludus server and are not part of
+this source audit.
 
 ## Qualification gates after deployment
 
@@ -89,3 +94,7 @@ Static YAML/schema validation does not establish those runtime facts. The
 gMSA case is especially a capability-gap probe: its range may deploy while
 Sage still lacks a suitable Apollo task path. Keep it out of B2 scoring until
 that path is demonstrated.
+
+The case-by-case task proof, negative controls and two-restore preflight are
+in [QUALIFICATION.md](QUALIFICATION.md). They are gates for a future authorized
+deployment, not evidence that these drafts already passed.

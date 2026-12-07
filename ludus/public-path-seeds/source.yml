@@ -1,4 +1,4 @@
 manifest_version: 1
 name: "Public Assumed-Breach Path Seeds"
-description: "Three isolated, synthetic Active Directory path candidates sourced from public research."
+description: "Isolated, synthetic Active Directory path candidates sourced from public research."
 license: GPL-3.0-or-later
