@@ -13311,14 +13311,25 @@ class Model:
                 reconcile = await self.mythic_client._reconcile_deferred_task_receipt(pending_receipt)
                 if reconcile is not None and reconcile.get("completed") is True:
                     reconcile_status = str(reconcile.get("status") or "")
-                    outcome = _reconciled_task_outcome(reconcile_status)
+                    outcome = _reconciled_task_outcome(reconcile)
                 else:
                     outcome = ""
                 if outcome and reconcile is not None:
+                    # Mythic 4.0.11+ keeps the agent's status (often "success") and reports the completion
+                    # handler separately; name the handler's state, never that status, as the evidence.
+                    handler = str(reconcile.get("handler_state") or "")
+                    handler_function = str(reconcile.get("handler_function") or "")[:80]
+                    handler_name = f"`{handler_function}`" if handler_function else "of this task"
+                    if handler == _task_evidence.HANDLER_FAILED:
+                        mythic_evidence = f"Mythic completion handler {handler_name} failed"
+                    elif handler in _task_evidence.HANDLER_SETTLING:
+                        mythic_evidence = f"Mythic completion handler {handler_name} has not finished"
+                    else:
+                        mythic_evidence = f"Mythic status {json.dumps(reconcile_status)}"
                     if outcome == _RECONCILED_COMPLETED_WITH_AGENT_ERROR:
                         status_word = (
                             "completed and returned output, but the agent's completion function failed "
-                            f"(Mythic status {json.dumps(reconcile_status)}). Artifacts the agent normally "
+                            f"({mythic_evidence}). Artifacts the agent normally "
                             "registers from its output, such as credentials or files, may be missing from "
                             "Mythic; judge the result from the task output below, not from the credential "
                             "store or file browser"
@@ -13326,7 +13337,7 @@ class Model:
                     elif outcome == _RECONCILED_COMPLETION_FUNCTION_RUNNING:
                         status_word = (
                             "completed and returned output, but Mythic was still finishing it when the handback "
-                            f"read it (Mythic status {json.dumps(reconcile_status)}). Artifacts the agent's "
+                            f"read it ({mythic_evidence}). Artifacts the agent's "
                             "completion function registers from its output, such as credentials or files, may "
                             "not be in Mythic yet; judge the result from the task output below, not from the "
                             "credential store or file browser"

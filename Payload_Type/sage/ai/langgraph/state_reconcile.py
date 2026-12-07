@@ -61,11 +61,13 @@ _TASK_FIELDS = """
         timestamp
         operator { username }
         callback { display_id host user domain integrity_level agent_callback_id init_callback }
-"""
+        responses(limit: 1) { id }
+""" + _task_evidence.HANDLER_FIELDS + "\n"
 _CREDENTIAL_FIELDS = (
     "id operation_id account realm type credential_text comment timestamp "
-    "task { display_id operation_id status completed status_timestamp_processing status_timestamp_processed "
-    "command_name original_params responses(order_by: {id: asc}) { response_text } callback { display_id } }"
+    "task { id display_id operation_id status completed status_timestamp_processing status_timestamp_processed "
+    "command_name original_params responses(order_by: {id: asc}) { response_text } callback { display_id } "
+    + _task_evidence.HANDLER_FIELDS + " }"
 )
 
 
@@ -73,7 +75,14 @@ def _rows(resp, key: str) -> list[dict]:
     rows = resp.get(key) if isinstance(resp, dict) else None
     if not isinstance(rows, list):
         raise RuntimeError(f"Mythic returned no {key} list")
-    return [row for row in rows if isinstance(row, dict)]
+    rows = [row for row in rows if isinstance(row, dict)]
+    # The completion handler's state is derived here; a task's stdout/stderr never leave this read.
+    if key == "task":
+        return [_task_evidence.compact_task_row(row) for row in rows]
+    if key == "credential":
+        return [{**row, "task": _task_evidence.compact_task_row(row["task"])} if isinstance(row.get("task"), dict)
+                else row for row in rows]
+    return rows
 
 
 async def fetch_operation_tasks(client, operation_id, cursor: int, held, limit: int = PASS_LIMIT) -> list[dict]:
@@ -196,16 +205,11 @@ class CursorStep:
 def is_terminal(task: dict) -> bool:
     """A task that finished, or one the operator cleared from the queue (it will never run).
 
-    A task Mythic is still finishing (``completed`` with a settling status such as its completion function running)
-    is not terminal under the shared task classification: its final status and any credentials the completion
-    function stores are still to come, so the pass holds it and reads it again instead of evaluating it now.
+    A task Mythic is still finishing (``completed`` with a settling status, or a completion handler that has not
+    finished) is not terminal under the shared task classification: its final status and any credentials the
+    completion handler stores are still to come, so the pass holds it and reads it again instead of evaluating it now.
     """
-    status = str(task.get("status") or "").strip().casefold()
-    if status == "cleared":
-        return True
-    if status in _task_evidence.MYTHIC_SETTLING_STATES:
-        return False
-    return bool(_task_reconciler and _task_reconciler._is_terminal(task))
+    return _task_evidence.is_terminal(task, cleared_is_terminal=True)
 
 
 def plan_cursor(cursor: int, held, tasks, *, held_limit: int = HELD_LIMIT) -> CursorStep:

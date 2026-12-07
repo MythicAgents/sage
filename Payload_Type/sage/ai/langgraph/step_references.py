@@ -56,6 +56,8 @@ def task_reference(task_id: int, record: Mapping[str, Any] | None, rows: Any, *,
         "output_sha256": None,
         "read": read,
     }
+    if record.get("handler_state"):
+        reference["handler_state"] = _short(record.get("handler_state"))
     if read != "ok":
         return reference
     if not isinstance(rows, list):

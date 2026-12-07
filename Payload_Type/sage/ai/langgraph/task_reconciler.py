@@ -387,10 +387,8 @@ def review_candidate(task: dict[str, Any], output: Any) -> tuple[str, str, dict]
 
 
 def _is_terminal(task: dict[str, Any]) -> bool:
-    if task.get("completed") is True:
-        return True
-    status = _text(task.get("status")).casefold()
-    return status in {"success", "completed", "error", "failed"}
+    """The shared terminal rule; a cleared task never ran, so it produced nothing to reconcile."""
+    return task_evidence.is_terminal(task, cleared_is_terminal=False)
 
 
 def _operator_name(value: Any) -> str:

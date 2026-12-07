@@ -7,9 +7,11 @@ A row keyed by a canonical effect holds every contribution; its status and satis
 contributions whose proof the runtime proof boundary admits. Writers enrich the row; none replaces another's
 evidence, and the store merges a writer's row against the stored head inside its transaction.
 
-Mythic keeps one ``status`` field, overwritten at every stage, so the agent's own outcome is not recoverable from
-it once a completion function ran. The classifier therefore never infers agent success from a final status; it
-uses Mythic's status constants and the once-set stage timestamps.
+Mythic keeps one ``status`` field. Before 4.0.11 a completion function overwrote it, so the agent's own outcome was
+not recoverable once one ran; the classifier never infers agent success from a final status, and uses Mythic's
+status constants and the once-set stage timestamps. From 4.0.11 a completion function (Mythic's "completion
+handler") leaves the agent's status alone and reports through its own flags and output lines, so the record also
+carries the handler's state (:func:`handler_state`), derived when the row is read (:func:`compact_task_row`).
 
 Pure stdlib plus the proof boundary. No evaluation, range or operator package is imported here.
 """
@@ -71,9 +73,141 @@ _FAILURE_WORDS = ("error", "failed", "cancel")
 MAX_STATUS_CHARS = 80
 
 
+# --- completion handler state (Mythic 4.0.11+) -------------------------------------------------------------------
+
+# The task columns every reader selects so the record can carry the handler's state. ``id`` is selected separately
+# where a query lacks it: Mythic's restart line names the row's database id. ``stdout``/``stderr`` are read only to
+# derive the state and are dropped from the row by :func:`compact_task_row` before it leaves the fetch.
+HANDLER_FIELDS = (
+    "stdout stderr subtask_group_name "
+    "completed_callback_function completed_callback_function_started completed_callback_function_completed "
+    "subtask_callback_function subtask_callback_function_started subtask_callback_function_completed "
+    "group_callback_function group_callback_function_started group_callback_function_completed"
+)
+HANDLER_NONE = "none"  # the row has no completion handler
+HANDLER_PENDING = "pending"  # set, not claimed yet (or reset for a retry)
+HANDLER_RUNNING = "running"  # claimed and not answered
+HANDLER_FAILED = "failed"  # the last attempt ended in Mythic's failure line
+HANDLER_FINISHED = "finished"
+HANDLER_SETTLING = frozenset({HANDLER_PENDING, HANDLER_RUNNING})
+MAX_HANDLER_FUNCTION_CHARS = 80
+# Mythic runs the stages in this order and leaves a later stage unclaimed behind an unfinished earlier one
+# (mythic-docker/src/rabbitmq/utils.go CheckAndProcessTaskCompletionHandlers).
+_HANDLER_STAGES = (
+    ("task", "completed_callback_function"),
+    ("subtask", "subtask_callback_function"),
+    ("group", "group_callback_function"),
+)
+# Mythic's own handler line: "\n[Mythic <stage> completion: <fn>; task <N>[; group <g>]] <message>\n"
+# (utils.go taskCompletionMessage). The restart line names the row's database id and spells the group stage
+# "<fn> (group <g>); task <id>"; group results are written to every group member naming the triggering task.
+_HANDLER_LINE = re.compile(
+    r"\[Mythic (?P<stage>task|subtask|group) completion: (?P<fn>[^;\]\n]*); task (?P<id>\d+)"
+    r"(?:; group (?P<group>[^\]\n]*))?\] "
+)
+# Mythic has no typed "handler failed" field, so a failed attempt is told from a running one by the suffix Mythic
+# ends every failure line with. Requested upstream as a typed field: https://github.com/its-a-feature/Mythic/issues/620
+# Remove this text match once a deployed Mythic release carries that field; the flags alone already keep an
+# unfinished handler off success, so a reworded line reads as running (settling), never as success.
+_HANDLER_FAILURE_STARTS = ("failed:", "dispatch failed:", "incomplete after server restart")
+_HANDLER_RETRY_SUFFIX = "; retry the handler."
+
+
+def _text(value: Any) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def _handler_line_counts(row: Mapping[str, Any], stage: str, function: str) -> dict[str, int]:
+    """Mythic's started/finished/failed lines for one stage of this row (``stdout`` and ``stderr`` together)."""
+    ids = {str(row[key]).strip() for key in ("id", "display_id") if row.get(key) is not None}
+    group = _text(row.get("subtask_group_name"))
+    counts = {"started": 0, "finished": 0, "failed": 0}
+    for column in ("stdout", "stderr"):
+        text = row.get(column)
+        if not isinstance(text, str) or "[Mythic " not in text:
+            continue
+        matches = list(_HANDLER_LINE.finditer(text))
+        for index, match in enumerate(matches):
+            if match.group("stage") != stage:
+                continue
+            name = match.group("fn")
+            if stage == "group":
+                # Every member carries the group's lines, naming whichever task triggered or was claimed.
+                if not ((name == function and _text(match.group("group")) == group)
+                        or (name == f"{function} (group {group})" and match.group("group") is None)):
+                    continue
+            elif name != function or match.group("id") not in ids:
+                continue
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+            segment = text[match.end():end]
+            if segment.startswith("started"):
+                counts["started"] += 1
+            elif segment.startswith("finished"):
+                counts["finished"] += 1
+            elif segment.startswith(_HANDLER_FAILURE_STARTS) and _HANDLER_RETRY_SUFFIX in segment:
+                counts["failed"] += 1
+    return counts
+
+
+def _handler_stage_state(row: Mapping[str, Any], stage: str, column: str) -> str:
+    function = _text(row.get(column))
+    if not function:
+        return HANDLER_NONE
+    if row.get(f"{column}_completed") is True:
+        return HANDLER_FINISHED
+    if row.get(f"{column}_started") is not True:
+        return HANDLER_PENDING
+    counts = _handler_line_counts(row, stage, function)
+    closed = counts["finished"] + counts["failed"]
+    if counts["started"] >= 1 and counts["failed"] >= 1 and closed >= counts["started"]:
+        return HANDLER_FAILED
+    return HANDLER_RUNNING
+
+
+def handler_state(row: Mapping[str, Any] | None) -> tuple[str, str]:
+    """(state, function) of a Mythic task row's completion handler; ("", "") when the row carries no handler fields.
+
+    The first unfinished stage in Mythic's order decides. A started stage that has not completed is never finished;
+    Mythic's failure line only tells failed from running.
+    """
+    if not isinstance(row, Mapping):
+        return "", ""
+    if "handler_state" in row:  # already derived at the read boundary
+        return _text(row.get("handler_state")), _text(row.get("handler_function"))[:MAX_HANDLER_FUNCTION_CHARS]
+    if not any(column in row for _stage, column in _HANDLER_STAGES):
+        return "", ""
+    finished = ""
+    for stage, column in _HANDLER_STAGES:
+        state = _handler_stage_state(row, stage, column)
+        if state == HANDLER_FINISHED:
+            finished = finished or _text(row.get(column))
+        elif state != HANDLER_NONE:
+            return state, _text(row.get(column))[:MAX_HANDLER_FUNCTION_CHARS]
+    return (HANDLER_FINISHED, finished[:MAX_HANDLER_FUNCTION_CHARS]) if finished else (HANDLER_NONE, "")
+
+
+def compact_task_row(row: Any) -> Any:
+    """A copy of one Mythic task row with its handler state derived and ``stdout``/``stderr`` dropped.
+
+    Every reader applies this where it fetches the row, so no handler output (Mythic's or the handler's own) reaches
+    a cache, a ledger record or model context. Rows without handler fields pass through without the two keys.
+    """
+    if not isinstance(row, Mapping):
+        return row
+    state, function = handler_state(row)
+    compact = {key: value for key, value in row.items() if key not in ("stdout", "stderr")}
+    if state:
+        compact["handler_state"] = state
+        compact["handler_function"] = function
+    return compact
+
+
 @dataclass(frozen=True)
 class TaskRecord:
-    """The Mythic task metadata the classifier reads. ``has_output`` is whether any response row exists."""
+    """The Mythic task metadata the classifier reads. ``has_output`` is whether any response row exists.
+
+    ``handler_state`` is "" when the row carried no handler fields (older reads keep their status-only reading).
+    """
 
     task_id: str
     callback_id: str = ""
@@ -83,9 +217,11 @@ class TaskRecord:
     processing_at: str = ""
     processed_at: str = ""
     has_output: bool | None = None
+    handler_state: str = ""
+    handler_function: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "task_id": self.task_id,
             "callback_id": self.callback_id,
             "operation_id": self.operation_id,
@@ -95,10 +231,10 @@ class TaskRecord:
             "processed_at": self.processed_at,
             "has_output": self.has_output,
         }
-
-
-def _text(value: Any) -> str:
-    return "" if value is None else str(value).strip()
+        if self.handler_state:
+            out["handler_state"] = self.handler_state
+            out["handler_function"] = self.handler_function[:MAX_HANDLER_FUNCTION_CHARS]
+        return out
 
 
 def task_record_from_row(row: Mapping[str, Any] | None, *, has_output: bool | None = None) -> TaskRecord | None:
@@ -117,6 +253,7 @@ def task_record_from_row(row: Mapping[str, Any] | None, *, has_output: bool | No
         elif isinstance(row.get("has_output"), bool):
             has_output = row.get("has_output")
     completed = row.get("completed")
+    state, function = handler_state(row)
     return TaskRecord(
         task_id=task_id,
         callback_id=callback_id,
@@ -126,6 +263,8 @@ def task_record_from_row(row: Mapping[str, Any] | None, *, has_output: bool | No
         processing_at=_text(row.get("status_timestamp_processing") or row.get("processing_at")),
         processed_at=_text(row.get("status_timestamp_processed") or row.get("processed_at")),
         has_output=has_output,
+        handler_state=state,
+        handler_function=function,
     )
 
 
@@ -135,10 +274,15 @@ def classify_task(record: TaskRecord | Mapping[str, Any] | None) -> str:
     * ``not_agent_processed``: Mythic refused or never handed the task to an agent.
     * ``agent_error_or_failed``: a terminal error or failure status other than the completion-function error.
     * ``postprocessing_error_with_output``: the agent processed the task and returned output, and only Mythic's
-      completion function failed afterwards. Reviewable, never achieved from output alone.
-    * ``terminal_success``: Mythic's final success status on a task the agent processed and answered.
-    * ``unknown``: not terminal, or the record is missing or inconsistent (for example a completed task with no
-      agent-processing timestamp, or a completion-function error with no output).
+      completion function failed afterwards (the old error status, or a failed handler on an agent success).
+      Reviewable, never achieved from output alone.
+    * ``terminal_success``: Mythic's final success status on a task the agent processed and answered, whose
+      completion handler, if any, finished.
+    * ``unknown``: not terminal (including a handler not finished yet), or the record is missing or inconsistent
+      (for example a completed task with no agent-processing timestamp, or a completion-function error with no
+      output).
+
+    Rows with an old (pre-4.0.11) completion-function status keep their status reading; Mythic no longer writes it.
     """
     if isinstance(record, Mapping):
         record = task_record_from_row(record)
@@ -157,6 +301,14 @@ def classify_task(record: TaskRecord | Mapping[str, Any] | None) -> str:
     if status == MYTHIC_COMPLETION_FUNCTION_ERROR:
         if record.processed_at and record.has_output is True:
             return POSTPROCESSING_ERROR_WITH_OUTPUT
+        return UNKNOWN
+    if record.handler_state in HANDLER_SETTLING:
+        return UNKNOWN
+    if record.handler_state == HANDLER_FAILED:
+        if folded in _SUCCESS_STATES:
+            return POSTPROCESSING_ERROR_WITH_OUTPUT if record.processed_at and record.has_output is True else UNKNOWN
+        if any(word in folded for word in _FAILURE_WORDS):
+            return AGENT_ERROR_OR_FAILED
         return UNKNOWN
     if folded in _SUCCESS_STATES:
         return TERMINAL_SUCCESS if record.processed_at else UNKNOWN
@@ -181,7 +333,42 @@ def is_settling(record: TaskRecord | None) -> bool:
     """Whether Mythic is still finishing a task the agent returned (a short wait may yield the final status)."""
     if record is None:
         return False
-    return record.completed is not True or record.status.strip().casefold() in MYTHIC_SETTLING_STATES
+    return (record.completed is not True or record.status.strip().casefold() in MYTHIC_SETTLING_STATES
+            or record.handler_state in HANDLER_SETTLING)
+
+
+_TERMINAL_STATES = frozenset({"success", "completed", "error", "failed"})
+
+
+def is_terminal(row: Mapping[str, Any] | None, *, cleared_is_terminal: bool = True) -> bool:
+    """Whether a Mythic task row is finished for a reader that evaluates finished tasks.
+
+    A task Mythic is still finishing (a settling status, or a completion handler not finished yet) is not terminal.
+    Otherwise Mythic's completed flag decides, or, for a row read without it, a final status word.
+    ``cleared_is_terminal``: whether an operator-cleared task (it will never run) counts as finished.
+    """
+    if not isinstance(row, Mapping):
+        return False
+    status = _text(row.get("status")).casefold()
+    if status == "cleared":
+        return cleared_is_terminal
+    if status in MYTHIC_SETTLING_STATES:
+        return False
+    if handler_state(row)[0] in HANDLER_SETTLING:
+        return False
+    if row.get("completed") is True:
+        return True
+    return status in _TERMINAL_STATES
+
+
+def reports_terminal_success(completed: Any, status: Any, handler: str = "") -> bool:
+    """A finished task whose status is Mythic's success word and whose completion handler, if any, finished.
+
+    For readers that see only the completed flag, the status and the handler state (no stage timestamps).
+    """
+    if completed is not True or _text(status).casefold() not in _SUCCESS_STATES:
+        return False
+    return _text(handler) in ("", HANDLER_NONE, HANDLER_FINISHED)
 
 
 # A finished task whose agent-side completion function raised: the task ran and returned output, but the agent's
@@ -193,16 +380,28 @@ RECONCILED_COMPLETED_WITH_AGENT_ERROR = "completed_with_agent_error"
 RECONCILED_COMPLETION_FUNCTION_RUNNING = "completed_completion_function_running"
 
 
-def reconciled_task_outcome(status: str) -> str:
-    """Classify a finished deferred task's Mythic status (the handback summary and the deferral cap share it)."""
-    text = str(status or "").strip().casefold()
+def reconciled_task_outcome(observation: Mapping[str, Any] | str) -> str:
+    """Classify a finished deferred task (the handback summary and the deferral cap share it).
+
+    Takes the reconciliation's observation (``status`` and, when read, ``handler_state``) or a bare status. A
+    handler not finished yet is still settling; a failed one on an agent success is the agent-error outcome; an
+    agent error stays ``failed``.
+    """
+    if isinstance(observation, Mapping):
+        text = _text(observation.get("status")).casefold()
+        handler = _text(observation.get("handler_state"))
+    else:
+        text, handler = _text(observation).casefold(), ""
     if text in MYTHIC_SETTLING_STATES:
         return RECONCILED_COMPLETION_FUNCTION_RUNNING
     if text.startswith("error") and "completion function" in text:
         return RECONCILED_COMPLETED_WITH_AGENT_ERROR
-    if text in {"error", "failed", "timeout"} or text.startswith(("error:", "error ")):
-        return "failed"
-    return "completed"
+    agent_failed = text in {"error", "failed", "timeout"} or text.startswith(("error:", "error "))
+    if handler in HANDLER_SETTLING:
+        return RECONCILED_COMPLETION_FUNCTION_RUNNING
+    if handler == HANDLER_FAILED and not agent_failed:
+        return RECONCILED_COMPLETED_WITH_AGENT_ERROR
+    return "failed" if agent_failed else "completed"
 
 
 # --- canonical effect identity ----------------------------------------------------------------------------------

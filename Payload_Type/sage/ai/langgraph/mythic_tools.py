@@ -196,9 +196,9 @@ _procedure_issued_tasks_context: contextvars.ContextVar[list | None] = contextva
 
 
 _TASK_RECORD_QUERY = (
-    "query SageTaskRecord($id: Int!) { task(where: {display_id: {_eq: $id}}) { display_id operation_id completed "
+    "query SageTaskRecord($id: Int!) { task(where: {display_id: {_eq: $id}}) { id display_id operation_id completed "
     "status status_timestamp_processing status_timestamp_processed callback { display_id } "
-    "responses(limit: 1) { id } } }"
+    "responses(limit: 1) { id } " + _task_evidence.HANDLER_FIELDS + " } }"
 )
 # Mythic may still be running a completion function when the output wait returns; wait briefly for its verdict.
 _TASK_RECORD_SETTLE_ATTEMPTS = 4
@@ -217,13 +217,11 @@ async def _fetch_task_record(client, task_display_id: int) -> dict | None:
     rows = result.get("task") if isinstance(result, dict) else None
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
         return None
-    return rows[0]
+    return _task_evidence.compact_task_row(rows[0])
 
 
-def _mythic_task_terminal_success(task_completed: Any, task_status: Any) -> bool:
-    return task_completed is True and str(task_status or "").strip().casefold() in {
-        "completed", "success",
-    }
+def _mythic_task_terminal_success(task_completed: Any, task_status: Any, handler_state: Any = "") -> bool:
+    return _task_evidence.reports_terminal_success(task_completed, task_status, str(handler_state or ""))
 
 
 def _collection_task_receipt_failure(
@@ -239,7 +237,7 @@ def _collection_task_receipt_failure(
     if receipt.get("callback_id") != callback_id or receipt.get("command") != command:
         return "task_issue_failed", "task receipt does not match command/callback"
     status = str(receipt.get("task_status") or "").strip().casefold()
-    if not _mythic_task_terminal_success(receipt.get("task_completed"), status):
+    if not _mythic_task_terminal_success(receipt.get("task_completed"), status, receipt.get("task_handler_state")):
         failed = receipt.get("task_completed") is True and status in {
             "error", "failed", "cancelled", "canceled",
         }
@@ -6776,21 +6774,30 @@ class MythicTools:
                 observed = {"status": status, "completed": completed,
                             "excerpt": "\n".join(excerpt_parts).strip()}
                 observed_rows = True
-            elif callable(record_reader):
+            record = None
+            if callable(record_reader):
+                # The task's own record carries its completion handler's state (Mythic 4.0.11+ leaves the agent's
+                # status alone); the model-facing output rows do not select it.
                 try:
                     record = await asyncio.wait_for(record_reader(task_id), timeout=15)
                 except Exception as e:
                     logger.warning(f"Deferred-task record read failed for task {task_id}: {type(e).__name__}: {e}")
                     record = None
-                if isinstance(record, dict) and record.get("completed") is not None:
+            if isinstance(record, dict):
+                if not observed_rows and record.get("completed") is not None:
                     observed = {"status": str(record.get("status") or ""),
                                 "completed": record["completed"] is True, "excerpt": ""}
+                if observed is not None and record.get("handler_state"):
+                    observed["handler_state"] = str(record["handler_state"])
+                    observed["handler_function"] = str(record.get("handler_function") or "")
             # Finished with its output in hand: done. A record-only completion keeps re-reading so the
             # handback can still carry the output if its rows land within the window. Mythic sets the completed
-            # flag before it runs the agent's completion function, so a settling status keeps re-reading too.
+            # flag before it runs the agent's completion function, so a settling status or an unfinished
+            # completion handler keeps re-reading too.
             if observed is not None and observed_rows and not _task_evidence.is_settling(
                 _task_evidence.TaskRecord(
                     task_id=str(task_id), completed=observed["completed"], status=observed["status"],
+                    handler_state=str(observed.get("handler_state") or ""),
                 )
             ):
                 break
@@ -6841,7 +6848,7 @@ class MythicTools:
         if getattr(self, "_deferred_task_receipt", None) is not receipt:
             return
         outcome = (
-            _task_evidence.reconciled_task_outcome(str(observed.get("status") or ""))
+            _task_evidence.reconciled_task_outcome(observed)
             if isinstance(observed, dict) and observed.get("completed") is True
             else ""
         )
@@ -7689,6 +7696,7 @@ class MythicTools:
                     )
                     task_proved = _mythic_task_terminal_success(
                         task_state.get("task_completed"), task_state.get("task_status"),
+                        task_state.get("task_handler_state"),
                     )
                     # A proved collector whose raw output ends with its one completion record may continue to its
                     # artifact even when diagnostics made generic classification reject it. Only consumers bound
@@ -8634,19 +8642,22 @@ class MythicTools:
                 query = ("query SageReadCredentials($op: Int) { credential(where: {deleted: {_eq: false}, "
                          "operation_id: {_eq: $op}}, order_by: {id: desc}, limit: 200) "
                          "{ id account realm type credential_text comment timestamp "
-                         "task { display_id status completed status_timestamp_processing status_timestamp_processed "
+                         "task { id display_id status completed status_timestamp_processing status_timestamp_processed "
                          "command_name original_params responses(order_by: {id: asc}) { response_text } "
-                         "callback { display_id } } } }")
+                         "callback { display_id } " + _task_evidence.HANDLER_FIELDS + " } } }")
                 variables = {"op": op_id}
             else:
                 query = ("query SageReadCredentials { credential(where: {deleted: {_eq: false}}, "
                          "order_by: {id: desc}, limit: 200) { id account realm type credential_text comment timestamp "
-                         "task { display_id status completed status_timestamp_processing status_timestamp_processed "
+                         "task { id display_id status completed status_timestamp_processing status_timestamp_processed "
                          "command_name original_params responses(order_by: {id: asc}) { response_text } "
-                         "callback { display_id } } } }")
+                         "callback { display_id } " + _task_evidence.HANDLER_FIELDS + " } } }")
                 variables = None
             resp = await mythic.execute_custom_query(self.client, query, variables=variables)
             creds = (resp or {}).get("credential") or []
+            # The handler state is derived here; the source task's stdout/stderr never leave this read.
+            creds = [{**cred, "task": _task_evidence.compact_task_row(cred["task"])}
+                     if isinstance(cred, dict) and isinstance(cred.get("task"), dict) else cred for cred in creds]
             self._cred_cache = creds
             self._cred_cache_ts = now
             return creds
@@ -21853,7 +21864,8 @@ class MythicTools:
             mythic=self.client,
             query=(
                 "query sageTaskRecordState($display_id: Int!) { "
-                "task(where: {display_id: {_eq: $display_id}}, limit: 1) { display_id status completed } }"
+                "task(where: {display_id: {_eq: $display_id}}, limit: 1) { id display_id status completed "
+                + _task_evidence.HANDLER_FIELDS + " } }"
             ),
             variables={"display_id": exact_task_id},
         )
@@ -21861,10 +21873,14 @@ class MythicTools:
         if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
             return None
         completed = rows[0].get("completed")
-        return {
+        state = {
             "status": str(rows[0].get("status") or "").strip().casefold(),
             "completed": completed if type(completed) is bool else None,
         }
+        handler, function = _task_evidence.handler_state(rows[0])
+        if handler:
+            state.update(handler_state=handler, handler_function=function)
+        return state
 
     async def _step_task_records(self, task_ids) -> dict[int, dict[str, Any]]:
         """Read several tasks' own records (state, command, callback) in one query, keyed by display id.
@@ -21880,7 +21896,8 @@ class MythicTools:
             query=(
                 "query sageStepTaskRecords($display_ids: [Int!]!) { "
                 "task(where: {display_id: {_in: $display_ids}}) { "
-                "display_id status completed command_name timestamp callback { display_id } } }"
+                "id display_id status completed command_name timestamp callback { display_id } "
+                + _task_evidence.HANDLER_FIELDS + " } }"
             ),
             variables={"display_ids": exact},
         )
@@ -21905,6 +21922,9 @@ class MythicTools:
                 "callback_display_id": callback_id if type(callback_id) is int else None,
                 "timestamp": str(row.get("timestamp") or ""),
             }
+            handler, _function = _task_evidence.handler_state(row)
+            if handler:
+                records[display_id]["handler_state"] = handler
         return records
 
     async def _step_callback_rows(self) -> list[dict[str, Any]]:
@@ -22295,7 +22315,8 @@ class MythicTools:
             result = await asyncio.wait_for(mythic.execute_custom_query(
                 self.client,
                 "query supervisedTaskState($id:Int!){ task(where:{display_id:{_eq:$id}}){ "
-                "display_id completed status command_name command { cmd } callback { display_id } } }",
+                "id display_id completed status command_name command { cmd } callback { display_id } "
+                + _task_evidence.HANDLER_FIELDS + " } }",
                 variables={"id": task_id},
             ), timeout=5.0)
             rows = result.get("task", []) if isinstance(result, dict) else []
@@ -22316,6 +22337,9 @@ class MythicTools:
                 return unknown
             state = {"task_completed": row["completed"],
                      "task_status": str(row.get("status") or "")[:80]}
+            handler, _function = _task_evidence.handler_state(row)
+            if handler:
+                state["task_handler_state"] = handler
             recorded = row.get("command_name")
             if isinstance(recorded, str) and recorded and recorded != command:
                 state["task_command_name"] = recorded[:80]
@@ -22331,7 +22355,8 @@ class MythicTools:
         """True if the Mythic task is in a terminal (completed) state — gates completed-task output caching.
 
         Mythic sets the completed flag before it runs the agent's completion function, so a task whose status
-        is still settling is not terminal: caching its rows would freeze that status for every later read.
+        is still settling, or whose completion handler has not finished, is not terminal: caching its rows would
+        freeze that state for every later read. A failed handler is not cached either: Mythic invites a retry.
         """
         if self.client is None:
             return False
@@ -22342,16 +22367,19 @@ class MythicTools:
         try:
             r = await mythic.execute_custom_query(
                 self.client,
-                "query tc($id:Int!){ task(where:{display_id:{_eq:$id}}){ completed status } }",
+                "query tc($id:Int!){ task(where:{display_id:{_eq:$id}}){ id display_id completed status "
+                + task_evidence.HANDLER_FIELDS + " } }",
                 variables={"id": task_display_id},
             )
             rows = r.get("task", []) if isinstance(r, dict) else []
             if not rows or not isinstance(rows[0], dict):
                 return False
-            return not task_evidence.is_settling(task_evidence.TaskRecord(
+            handler, _function = task_evidence.handler_state(rows[0])
+            return handler != task_evidence.HANDLER_FAILED and not task_evidence.is_settling(task_evidence.TaskRecord(
                 task_id=str(task_display_id),
                 completed=rows[0].get("completed") is True,
                 status=str(rows[0].get("status") or ""),
+                handler_state=handler,
             ))
         except Exception:
             return False

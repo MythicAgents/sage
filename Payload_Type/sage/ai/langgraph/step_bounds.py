@@ -581,9 +581,10 @@ VERIFICATION_LEAD = "**Sage verification:**"
 
 
 def task_succeeded(task: Mapping[str, Any]) -> bool:
-    """Whether Sage's own Mythic read of one task (a step reference) shows it completed with a success status."""
-    status = str(task.get("status") or "").strip().casefold()
-    return task.get("read") == "ok" and task.get("completed") is True and status in task_evidence._SUCCESS_STATES
+    """Whether Sage's own Mythic read of one task (a step reference) shows it completed with a success status and its
+    completion handler, if any, finished."""
+    return task.get("read") == "ok" and task_evidence.reports_terminal_success(
+        task.get("completed"), task.get("status"), str(task.get("handler_state") or ""))
 
 
 def action_state(outcome: Mapping[str, Any], action_digest: str) -> str:

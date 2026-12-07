@@ -1,0 +1,205 @@
+{
+ "provenance": {
+  "kind": "recorded Mythic 4.0.12 task rows (task-stage completion handler), plus Sage's expected reading",
+  "description": "Task 31 (Apollo dcsync, handler parse_credentials_dcsync) read from Mythic's Postgres by the completion-handler live check's dry run on 2026-12-07 (run file .sage_history/2026/12/diagnostics/completion-handler-state/dry-run-1.json), Mythic d8a94943 (4.0.12). P0: finished; P1: handler re-run with Apollo's container stopped, claimed and still dispatching; P2: Mythic's dispatch failure recorded; P3: re-run after Apollo restarted, finished. Task 58 (Apollo download, no handler) is the check's positive control, read in the same bracket as task 31's in-flight row; The evaluator keeps only Mythic handler lines and found none for it, so its stdout and stderr are given as empty.",
+  "substitutions": "stdout and stderr keep only Mythic's own handler lines for this task (the evaluator's redaction), re-joined in Mythic's '\\n<line>\\n' form in their recorded order. The subtask and group function columns were empty in the recorded row; their flags are Mythic's default false. Timestamps, command and callback come from the same row, read afterwards (they are set once).",
+  "not_a_replay": "The GraphQL transport in the tests is scripted; these rows are what it returns. They prove what Sage does with Mythic's real row shapes, not Mythic's timing."
+ },
+ "rows": [
+  {
+   "id": "task31-p0-finished",
+   "phase": "P0",
+   "note": "first attempt finished",
+   "has_output": true,
+   "task": {
+    "id": 31,
+    "display_id": 31,
+    "operation_id": 1,
+    "status_timestamp_processing": "2026-12-05T16:44:21.252977",
+    "status_timestamp_processed": "2026-12-05T16:44:24.509187",
+    "command_name": "execute_pe",
+    "callback": {
+     "display_id": 2
+    },
+    "status": "success",
+    "completed": true,
+    "completed_callback_function": "parse_credentials_dcsync",
+    "completed_callback_function_started": true,
+    "completed_callback_function_completed": true,
+    "subtask_callback_function": "",
+    "subtask_callback_function_started": false,
+    "subtask_callback_function_completed": false,
+    "group_callback_function": "",
+    "group_callback_function_started": false,
+    "group_callback_function_completed": false,
+    "subtask_group_name": "",
+    "stdout": "\n[Mythic task completion: parse_credentials_dcsync; task 31] started\n\n[Mythic task completion: parse_credentials_dcsync; task 31] finished\n",
+    "stderr": ""
+   },
+   "expected": {
+    "handler_state": "finished",
+    "class": "terminal_success",
+    "settling": false,
+    "terminal": true,
+    "deferred": "completed",
+    "cacheable": true
+   }
+  },
+  {
+   "id": "task31-p1-running",
+   "phase": "P1",
+   "note": "second attempt claimed; dispatch still retrying (Apollo's container stopped)",
+   "has_output": true,
+   "task": {
+    "id": 31,
+    "display_id": 31,
+    "operation_id": 1,
+    "status_timestamp_processing": "2026-12-05T16:44:21.252977",
+    "status_timestamp_processed": "2026-12-05T16:44:24.509187",
+    "command_name": "execute_pe",
+    "callback": {
+     "display_id": 2
+    },
+    "status": "success",
+    "completed": true,
+    "completed_callback_function": "parse_credentials_dcsync",
+    "completed_callback_function_started": true,
+    "completed_callback_function_completed": false,
+    "subtask_callback_function": "",
+    "subtask_callback_function_started": false,
+    "subtask_callback_function_completed": false,
+    "group_callback_function": "",
+    "group_callback_function_started": false,
+    "group_callback_function_completed": false,
+    "subtask_group_name": "",
+    "stdout": "\n[Mythic task completion: parse_credentials_dcsync; task 31] started\n\n[Mythic task completion: parse_credentials_dcsync; task 31] finished\n\n[Mythic task completion: parse_credentials_dcsync; task 31] started\n",
+    "stderr": ""
+   },
+   "expected": {
+    "handler_state": "running",
+    "class": "unknown",
+    "settling": true,
+    "terminal": false,
+    "deferred": "completed_completion_function_running",
+    "cacheable": false
+   }
+  },
+  {
+   "id": "task31-p2-failed",
+   "phase": "P2",
+   "note": "second attempt's dispatch failed",
+   "has_output": true,
+   "task": {
+    "id": 31,
+    "display_id": 31,
+    "operation_id": 1,
+    "status_timestamp_processing": "2026-12-05T16:44:21.252977",
+    "status_timestamp_processed": "2026-12-05T16:44:24.509187",
+    "command_name": "execute_pe",
+    "callback": {
+     "display_id": 2
+    },
+    "status": "success",
+    "completed": true,
+    "completed_callback_function": "parse_credentials_dcsync",
+    "completed_callback_function_started": true,
+    "completed_callback_function_completed": false,
+    "subtask_callback_function": "",
+    "subtask_callback_function_started": false,
+    "subtask_callback_function_completed": false,
+    "group_callback_function": "",
+    "group_callback_function_started": false,
+    "group_callback_function_completed": false,
+    "subtask_group_name": "",
+    "stdout": "\n[Mythic task completion: parse_credentials_dcsync; task 31] started\n\n[Mythic task completion: parse_credentials_dcsync; task 31] finished\n\n[Mythic task completion: parse_credentials_dcsync; task 31] started\n",
+    "stderr": "\n[Mythic task completion: parse_credentials_dcsync; task 31] dispatch failed: failed 3 times to send to queue apollo_pt_task_completion_function; retry the handler.\n"
+   },
+   "expected": {
+    "handler_state": "failed",
+    "class": "postprocessing_error_with_output",
+    "settling": false,
+    "terminal": true,
+    "deferred": "completed_with_agent_error",
+    "cacheable": false
+   }
+  },
+  {
+   "id": "task31-p3-finished",
+   "phase": "P3",
+   "note": "third attempt finished after Apollo restarted",
+   "has_output": true,
+   "task": {
+    "id": 31,
+    "display_id": 31,
+    "operation_id": 1,
+    "status_timestamp_processing": "2026-12-05T16:44:21.252977",
+    "status_timestamp_processed": "2026-12-05T16:44:24.509187",
+    "command_name": "execute_pe",
+    "callback": {
+     "display_id": 2
+    },
+    "status": "success",
+    "completed": true,
+    "completed_callback_function": "parse_credentials_dcsync",
+    "completed_callback_function_started": true,
+    "completed_callback_function_completed": true,
+    "subtask_callback_function": "",
+    "subtask_callback_function_started": false,
+    "subtask_callback_function_completed": false,
+    "group_callback_function": "",
+    "group_callback_function_started": false,
+    "group_callback_function_completed": false,
+    "subtask_group_name": "",
+    "stdout": "\n[Mythic task completion: parse_credentials_dcsync; task 31] started\n\n[Mythic task completion: parse_credentials_dcsync; task 31] finished\n\n[Mythic task completion: parse_credentials_dcsync; task 31] started\n\n[Mythic task completion: parse_credentials_dcsync; task 31] started\n\n[Mythic task completion: parse_credentials_dcsync; task 31] finished\n",
+    "stderr": "\n[Mythic task completion: parse_credentials_dcsync; task 31] dispatch failed: failed 3 times to send to queue apollo_pt_task_completion_function; retry the handler.\n"
+   },
+   "expected": {
+    "handler_state": "finished",
+    "class": "terminal_success",
+    "settling": false,
+    "terminal": true,
+    "deferred": "completed",
+    "cacheable": true
+   }
+  },
+  {
+   "id": "task58-control-no-handler",
+   "phase": "P1",
+   "note": "positive control: a finished task without any handler, read while task 31's handler was in flight",
+   "has_output": true,
+   "task": {
+    "id": 58,
+    "display_id": 58,
+    "operation_id": 1,
+    "status": "completed",
+    "completed": true,
+    "status_timestamp_processing": "2026-12-06T03:06:50.95681",
+    "status_timestamp_processed": "2026-12-06T03:06:53.734053",
+    "command_name": "download",
+    "callback": {
+     "display_id": 2
+    },
+    "completed_callback_function": "",
+    "completed_callback_function_started": false,
+    "completed_callback_function_completed": false,
+    "subtask_callback_function": "",
+    "subtask_callback_function_started": false,
+    "subtask_callback_function_completed": false,
+    "group_callback_function": "",
+    "group_callback_function_started": false,
+    "group_callback_function_completed": false,
+    "subtask_group_name": "",
+    "stdout": "",
+    "stderr": ""
+   },
+   "expected": {
+    "handler_state": "none",
+    "class": "terminal_success",
+    "settling": false,
+    "terminal": true,
+    "deferred": "completed",
+    "cacheable": true
+   }
+  }
+ ]
+}

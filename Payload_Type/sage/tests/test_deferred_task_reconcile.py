@@ -407,3 +407,46 @@ def test_settled_task_output_is_still_cached(monkeypatch):
     tools = asyncio.run(run())
     assert 4242 in tools._task_output_record_cache
     assert fetches == [4242]
+
+
+# --- Mythic 4.0.11+: the completion handler keeps the agent's status --------------------------------------------
+# The status stays "success"; the task's own record carries the handler's state (recorded shapes in
+# fixtures/model_input_boundaries/completion_handler_task_rows.json). The handback names that state, never the status.
+
+def _handler_record(state):
+    return AsyncMock(return_value={"status": "success", "completed": True, "handler_state": state,
+                                   "handler_function": "parse_credentials_dcsync"})
+
+
+def test_failed_completion_handler_is_the_agent_error_outcome_and_names_the_handler():
+    reader = AsyncMock(return_value=_rows("[*] replicated account output"))
+    result, tools = _handback("handler-failed", reader, _handler_record("failed"))
+    assert isinstance(result, Command) and result.goto == "Supervisor"
+    message = _reconciled(result)[0]
+    assert message.additional_kwargs["_deferred_task_reconciled"] == {
+        "task_id": 4242, "outcome": "completed_with_agent_error",
+    }
+    content = str(message.content)
+    assert "Mythic completion handler `parse_credentials_dcsync` failed" in content
+    assert 'Mythic status "success"' not in content
+    assert "may be missing from Mythic" in content and "replicated account output" in content
+
+
+def test_unfinished_completion_handler_keeps_re_reading_then_names_the_handler():
+    reader = AsyncMock(return_value=_rows("[*] replicated account output"))
+    record = _handler_record("running")
+    result, tools = _handback("handler-running", reader, record)
+    message = _reconciled(result)[0]
+    assert message.additional_kwargs["_deferred_task_reconciled"]["outcome"] == _SETTLING_OUTCOME
+    content = str(message.content)
+    assert "Mythic completion handler `parse_credentials_dcsync` has not finished" in content
+    assert 'Mythic status "success"' not in content and "may not be in Mythic yet" in content
+    assert reader.await_count == 1 + len(mythic_tools_module._DEFERRED_RECONCILE_RETRY_DELAYS)
+
+
+def test_finished_completion_handler_is_completed():
+    reader = AsyncMock(return_value=_rows("[*] replicated account output"))
+    result, _ = _handback("handler-finished", reader, _handler_record("finished"))
+    message = _reconciled(result)[0]
+    assert message.additional_kwargs["_deferred_task_reconciled"]["outcome"] == "completed"
+    reader.assert_awaited_once()
