@@ -1,0 +1,6 @@
+galaxy_info:
+  author: Sage range research
+  description: Adds a narrow gMSA reader group and host-local proof right in an isolated range.
+  license: GPL-3.0-or-later
+  min_ansible_version: "2.15"
+dependencies: []

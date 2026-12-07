@@ -1,0 +1,12 @@
+manifest_version: 1
+id: sage-acl-chain
+name: "Two-Step Directory Control"
+description: "A password-reset right and group-control right gate a protected share."
+version: 0.1.0
+config: range-config.yml
+tags:
+  - active-directory
+  - acl
+  - assumed-breach
+  - sage
+min_ludus_version: "2.0.0"

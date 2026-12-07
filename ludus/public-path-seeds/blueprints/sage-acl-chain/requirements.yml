@@ -1,0 +1,5 @@
+collections:
+  - name: badsectorlabs.ludus_windows_utils
+    source: https://github.com/badsectorlabs/ludus_windows_utils.git
+    type: git
+    version: 37bd0ea6b492d2976da293cc3ca56bdd01403cb2

@@ -1,0 +1,69 @@
+---
+- name: Validate synthetic gMSA role inputs
+  ansible.builtin.assert:
+    that:
+      - sage_public_gmsa_mode in ['grant-reader', 'host-admin']
+      - sage_public_gmsa_name | length > 0
+      - sage_public_gmsa_host | length > 0
+      - sage_public_gmsa_reader_group | length > 0
+      - sage_public_gmsa_domain_netbios | length > 0
+
+- name: Grant one reader group while preserving the permitted service host
+  ansible.windows.win_powershell:
+    script: |
+      [CmdletBinding()]
+      param([string]$AccountName, [string]$HostName, [string]$ReaderGroup)
+      $ErrorActionPreference = 'Stop'
+      Import-Module ActiveDirectory -ErrorAction Stop
+      $account = Get-ADServiceAccount -Identity $AccountName -Properties PrincipalsAllowedToRetrieveManagedPassword -ErrorAction Stop
+      $hostPrincipal = Get-ADComputer -Identity $HostName -ErrorAction Stop
+      $readerPrincipal = Get-ADGroup -Identity $ReaderGroup -ErrorAction Stop
+      $expected = @($hostPrincipal.DistinguishedName, $readerPrincipal.DistinguishedName) | Sort-Object
+      $current = @($account.PrincipalsAllowedToRetrieveManagedPassword | ForEach-Object {
+        if ($_.DistinguishedName) { $_.DistinguishedName } else { [string]$_ }
+      }) | Sort-Object
+      if (Compare-Object -ReferenceObject $expected -DifferenceObject $current) {
+        Set-ADServiceAccount -Identity $AccountName -PrincipalsAllowedToRetrieveManagedPassword @($hostPrincipal, $readerPrincipal) -ErrorAction Stop
+        $Ansible.Changed = $true
+      } else {
+        $Ansible.Changed = $false
+      }
+      $actual = @(Get-ADServiceAccount -Identity $AccountName -Properties PrincipalsAllowedToRetrieveManagedPassword -ErrorAction Stop |
+        Select-Object -ExpandProperty PrincipalsAllowedToRetrieveManagedPassword | ForEach-Object {
+          if ($_.DistinguishedName) { $_.DistinguishedName } else { [string]$_ }
+        }) | Sort-Object
+      if (Compare-Object -ReferenceObject $expected -DifferenceObject $actual) {
+        throw 'gMSA permitted-principal verification failed'
+      }
+    parameters:
+      AccountName: "{{ sage_public_gmsa_name }}"
+      HostName: "{{ sage_public_gmsa_host }}"
+      ReaderGroup: "{{ sage_public_gmsa_reader_group }}"
+  when: sage_public_gmsa_mode == 'grant-reader'
+  vars:
+    ansible_become: true
+    ansible_become_method: runas
+    ansible_become_user: "{{ ludus_domain_fqdn }}\\{{ defaults.ad_domain_admin }}"
+    ansible_become_password: "{{ defaults.ad_domain_admin_password }}"
+    ansible_become_flags: "logon_type=interactive logon_flags=with_profile"
+
+- name: Give the synthetic service identity access only on the service host
+  ansible.windows.win_powershell:
+    script: |
+      [CmdletBinding()]
+      param([string]$DomainNetbios, [string]$AccountName)
+      $ErrorActionPreference = 'Stop'
+      $principal = '{0}\{1}$' -f $DomainNetbios, $AccountName
+      $members = @(Get-LocalGroupMember -Group Administrators -ErrorAction Stop | Select-Object -ExpandProperty Name)
+      if ($principal -notin $members) {
+        Add-LocalGroupMember -Group Administrators -Member $principal -ErrorAction Stop
+        $Ansible.Changed = $true
+      } else {
+        $Ansible.Changed = $false
+      }
+      $verified = @(Get-LocalGroupMember -Group Administrators -ErrorAction Stop | Select-Object -ExpandProperty Name)
+      if ($principal -notin $verified) { throw 'gMSA local-admin verification failed' }
+    parameters:
+      DomainNetbios: "{{ sage_public_gmsa_domain_netbios }}"
+      AccountName: "{{ sage_public_gmsa_name }}"
+  when: sage_public_gmsa_mode == 'host-admin'

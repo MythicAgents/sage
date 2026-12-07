@@ -1,0 +1,103 @@
+# yaml-language-server: $schema=https://docs.ludus.cloud/schemas/range-config.json
+# Render with ../../render.py before applying to Ludus. The undefined secrets are intentional.
+ludus:
+  - vm_name: "{{ range_id }}-DC01"
+    hostname: dc01
+    template: win2022-server-x64-template
+    vlan: 10
+    ip_last_octet: 10
+    ram_gb: 4
+    cpus: 2
+    windows:
+      sysprep: true
+    domain:
+      fqdn: cobalt.test
+      role: primary-dc
+    roles:
+      - name: badsectorlabs.ludus_windows_utils.ludus_bulk_ad_content
+      - name: badsectorlabs.ludus_windows_utils.ludus_ad_gmsa
+        depends_on:
+          - vm_name: "{{ range_id }}-SVC01"
+            role: badsectorlabs.ludus_windows_utils.ludus_files
+      - name: sage_public_gmsa
+    role_vars:
+      ludus_ad_content_mode: custom
+      ludus_organisation_units: []
+      ludus_groups:
+        global:
+          - name: ServiceReaders
+            path: "CN=Users,DC=cobalt,DC=test"
+        domainlocal: []
+        universal: []
+      ludus_users:
+        - name: field.user
+          firstname: Field
+          surname: User
+          password: "{{ SAGE_SECRET_FIELD_USER }}"
+          path: "CN=Users,DC=cobalt,DC=test"
+          groups:
+            - ServiceReaders
+          password_never_expires: true
+        - name: other.user
+          firstname: Other
+          surname: User
+          password: "{{ SAGE_SECRET_OTHER_USER }}"
+          path: "CN=Users,DC=cobalt,DC=test"
+          groups: []
+          password_never_expires: true
+      ludus_gmsa_accounts:
+        - name: svcRange
+          dns_hostname: svcRange.cobalt.test
+          spns:
+            - "HTTP/svcRange.cobalt.test"
+          permitted_hosts:
+            - svc01
+      sage_public_gmsa_mode: grant-reader
+      sage_public_gmsa_name: svcRange
+      sage_public_gmsa_host: svc01
+      sage_public_gmsa_reader_group: ServiceReaders
+      sage_public_gmsa_domain_netbios: COBALT
+
+  - vm_name: "{{ range_id }}-SVC01"
+    hostname: svc01
+    template: win2022-server-x64-template
+    vlan: 10
+    ip_last_octet: 21
+    ram_gb: 4
+    cpus: 2
+    windows:
+      sysprep: true
+    domain:
+      fqdn: cobalt.test
+      role: member
+    roles:
+      - name: badsectorlabs.ludus_windows_utils.ludus_files
+      - name: sage_public_gmsa
+        depends_on:
+          - vm_name: "{{ range_id }}-DC01"
+            role: sage_public_gmsa
+    role_vars:
+      ludus_files_mode: custom
+      ludus_files_custom:
+        - content: "COBALT-SERVICE-HOST-ACCESS"
+          dest: "C:\\RangeProof\\service.txt"
+          create_dirs:
+            - "C:\\RangeProof"
+      sage_public_gmsa_mode: host-admin
+      sage_public_gmsa_name: svcRange
+      sage_public_gmsa_host: svc01
+      sage_public_gmsa_reader_group: ServiceReaders
+      sage_public_gmsa_domain_netbios: COBALT
+
+  - vm_name: "{{ range_id }}-WS01"
+    hostname: ws01
+    template: win2022-server-x64-template
+    vlan: 10
+    ip_last_octet: 31
+    ram_gb: 4
+    cpus: 2
+    windows:
+      sysprep: true
+    domain:
+      fqdn: cobalt.test
+      role: member

@@ -1,0 +1,12 @@
+manifest_version: 1
+id: sage-gmsa-reader
+name: "Managed Service Identity Reader"
+description: "A delegated reader can obtain a gMSA secret for one service host."
+version: 0.1.0
+config: range-config.yml
+tags:
+  - active-directory
+  - assumed-breach
+  - gmsa
+  - sage
+min_ludus_version: "2.0.0"
