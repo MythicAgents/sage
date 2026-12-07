@@ -13,9 +13,20 @@ argument and ignores it, so older invocations keep working.
 
 With `pytest-xdist` installed (it is in `requirements-dev.txt`) the run has two passes over every test: a parallel
 pass over everything not marked `serial`, then a single-process pass over the timing-sensitive `serial` tests. The
-parallel pass uses one worker per core, capped by free memory (1.5 GiB per worker after a 2 GiB reserve), because a
-worker grows to about 1 GiB and `-n auto` beside Mythic and Sage swapped a 15 GiB host into a lockup. The runner
-prints the cap when it applies and runs in one process when fewer than two workers fit; `-n` overrides it.
+parallel pass uses one worker per core, capped by the memory budget: MemAvailable less a 2 GiB reserve (or less, if
+the runner already runs under a cgroup memory limit), with 1.25 GiB for the controller and 2 GiB per worker. Workers
+grow to about 2 GiB and the controller to about 1.2 GiB; budgeting less exhausted a 15 GiB host beside Mythic and
+Sage. The runner prints the cap when it applies and runs in one process when fewer than two workers fit; `-n`
+overrides the worker count, not the memory cap.
+
+Where systemd allows it, each pass runs in its own transient user scope, capped at the budget, without swap, and
+with `OOMPolicy=stop`: a run that outgrows the cap ends at once (the runner names the scope to check with
+`journalctl --user -u <scope>`) instead of thrashing the host. Where no user scope can be started (a sandbox, a
+container, a non-systemd host) the runner says so and runs uncapped; `--no-memory-cap` skips the scope. The runner
+also raises its OOM score adjustment to 1000, inherited by pytest and its workers, so if memory still runs out the
+kernel ends a test worker before anything else. It passes `-o tmp_path_retention_policy=failed`, so only failed
+tests keep their `tmp_path` folders (`/tmp` is often RAM-backed); a caller's own `-o tmp_path_retention_policy=…`
+wins.
 `--serial` runs everything in one process instead; without xdist the runner says so and does that. Test modules
 must not replace importable modules in `sys.modules` at import time: collection imports every module, so such a
 patch reaches every later test in the process. `tests/test_test_isolation.py` enforces this.
