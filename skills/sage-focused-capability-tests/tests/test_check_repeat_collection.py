@@ -182,7 +182,7 @@ def test_p4_reads_the_ledger_row_a_real_recollection_writes(monkeypatch, tmp_pat
     domain = "corp.test"
     db = tmp_path / "sage.db"
     store = engagement_store.EngagementStore(db, legacy_dir=os.devnull)
-    binding = store.bind_operation(mythic_operation_id=1, marker_uuid="0" * 32, display_name="check",
+    binding = store.bind_lifetime(mythic_operation_id=1, operation_uuid="00000000-0000-4000-8000-000000000000", display_name="check",
                                    proposed_key="check-engagement")
     callback = {"display_id": 7, "host": "WORKSTATION", "user": "operator", "domain": domain, "integrity_level": 2,
                 "operation_id": 1, "agent_callback_id": "check",

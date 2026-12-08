@@ -1,0 +1,21 @@
+{
+ "provenance": {
+  "description": "The one row Sage retained after a native conversation turn read a completed whoami task (operation 1, channel 11, request 21), read in place from the deployed runtime DB on 2026-10-06. Both later /report identity verifications (channels 12 and 13) rendered it from this row. Source: .sage_history/2026/10/evaluations/grounding-rca/20261006T155707.628477Z-operation-continuity-native/retained-after-collection.json and report-{b,c}-verification.json.",
+  "kind": "recorded native conversation report collection: one retained report_observations row",
+  "substitution": "Tests place this row under another legacy engagement marker when one fixture lifetime must hold it beside other recorded stores; neither stored hash covers the scope. October's Mythic had no operation.uuid, so every operation UUID paired with it is synthetic.",
+  "verified_source_revision": "0ee1a3f1c41ad0dc09cbdf944a7b5bbac2cfdea038486b63f53583aeb2c4138e"
+ },
+ "row": {
+  "channel_id": 11,
+  "checkpoint_thread": "11:generation:a5a7fbfb068f4da185e71768ffe38d12",
+  "collected_at": "2026-10-06T16:01:58.216921+00:00",
+  "engagement_uuid": "48ebb7ef-5db0-45c1-9564-8e607f4c7333",
+  "operation_id": "1",
+  "record_json": "{\"agent_task_id\":\"c461ebc2-838b-4bf1-bab2-03b319195f97\",\"callback_display_id\":2,\"origin\":\"historical_or_external\",\"partial_snapshot\":true,\"request_id\":\"chat:11:request:21\",\"response_sources\":[{\"excerpt_sha256\":\"063c546e0b40bc0a8fc4fb46bdc04476a835c841b1ebee06a0c62c3b5ef3f952\",\"response_id\":40,\"response_timestamp\":\"2026-10-04T20:05:06.884891\"}],\"response_text_excerpts\":[\"Primary Identity: NORTH\\\\samwell.tarly\\nImpersonation Identity: NORTH\\\\samwell.tarly\"],\"response_timestamps\":[\"2026-10-04T20:05:06.884891\"],\"scoped_content_omitted\":false,\"source_identity_complete\":true,\"stored_command_name\":\"whoami\",\"task_id\":26,\"task_internal_id\":26,\"task_operation_id\":1,\"task_timestamp\":\"2026-10-04T20:05:06.885181\",\"truncated\":false}",
+  "request_id": "chat:11:request:21",
+  "source_sha256": "0ee1a3f1c41ad0dc09cbdf944a7b5bbac2cfdea038486b63f53583aeb2c4138e",
+  "task_id": 26,
+  "withdrawn": 0,
+  "witness_sha256": "3175ccb393de9b77aff99aa21951d862bae5db1bf5730a784f22fe655802cb9e"
+ }
+}

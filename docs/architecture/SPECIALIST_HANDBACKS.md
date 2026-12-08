@@ -94,8 +94,8 @@ This is interpretation guidance, not a runtime fact checker or an instruction to
 
 In native conversation or supervised chat, `/report` (also `/report identity`) produces a runtime-authored
 report from matched task observations collected by assisted chats in the same operation
-engagement and persisted in dedicated operation-memory tables in `sage.db`. It performs a
-bounded read-only check of that exact operation's canonical engagement marker before local
+lifetime and persisted in dedicated operation-memory tables in `sage.db`. It performs a
+bounded read-only check of that exact operation's Mythic operation UUID before local
 retrieval. It does not call a model, query live task output, or execute a target action.
 Only this explicit structured slash request selects
 the bounded report; ordinary exploratory answers retain their existing model-authored prose.

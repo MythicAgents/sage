@@ -66,56 +66,64 @@ def test_resolve_operation_none_client():
 FIXED_UUID = "3f2a8c1d-1111-2222-3333-444455556666"
 
 
-def _fake_mythic(monkeypatch, *, ops=(), callback_op=None, marker_uuid=None, capture=None, by_id=None):
-    """Route execute_custom_query by query and keep written markers: a persisted marker is read back, as Mythic
-    does. `marker_uuid` present => the marker already exists; None => absent (forces a generate+persist)."""
-    markers = [marker_uuid] if marker_uuid else []
+def _fake_mythic(monkeypatch, *, ops=(), callback_op=None, operation_uuid=None, capture=None, by_id=None,
+                 markers=()):
+    """Route execute_custom_query by query. ``operation_uuid`` is Mythic's ``operation.uuid`` (one value, or a map by
+    operation id; None: the column cannot be read). ``markers`` are legacy engagement-marker rows in the event log,
+    earliest first. Every event-log write is captured: Sage must make none."""
     names = dict(by_id or {})
     for op in ops:
         names.setdefault(int(op["id"]), op["name"])
 
+    def uuid_for(op):
+        return operation_uuid.get(op) if isinstance(operation_uuid, dict) else operation_uuid
+
     async def fake_q(client, query, variables=None):
+        op = int((variables or {}).get("op") or 0)
         if "SageOpList" in query:
             return {"operation": list(ops)}
         if "SageOperationById" in query:
-            op = int((variables or {}).get("op"))
             return {"operation_by_pk": {"id": op, "name": names[op]} if op in names else None}
         if "SageOpFromCallback" in query:
             return {"callback": ([{"operation_id": callback_op[0],
                                    "operation": {"id": callback_op[0], "name": callback_op[1]}}]
                                  if callback_op else [])}
-        if "SageEngagementMarker" in query:
-            return {"operationeventlog": [{"message": f"id: {m}"} for m in markers[:1]]}
+        if "SageOperationIdentity" in query or "SageOperationLifetime" in query:
+            value = uuid_for(op)
+            if value is None:
+                raise RuntimeError("field 'uuid' not found in type: 'operation'")
+            result = {"whoami": {"status": "success", "current_operation_id": op, "active": True, "deleted": False},
+                      "operation": [{"id": op, "uuid": value}]}
+            if "SageOperationLifetime" in query:
+                result["operationeventlog"] = [
+                    {"message": f"Sage durable engagement ledger id: {marker}"} for marker in list(markers)[:1]]
+            return result
         return {}
 
     async def fake_send(client, message, level="info", source=""):
         if capture is not None:
             capture.append((message, source))
-        found = oc._UUID_RE.search(message)
-        if found:
-            markers.append(found.group(0))
         return {"status": "success"}
     monkeypatch.setattr(MM, "execute_custom_query", fake_q)
     monkeypatch.setattr(MM, "send_event_log_message", fake_send)
-    return markers
 
 
 def test_resolve_operation_from_callback(monkeypatch):
-    _fake_mythic(monkeypatch, ops=[], callback_op=(1, "Operation Chimera"), marker_uuid=FIXED_UUID)
+    _fake_mythic(monkeypatch, ops=[], callback_op=(1, "Operation Chimera"), operation_uuid=FIXED_UUID)
     assert _run(oc.resolve_operation(object())) == (1, "Operation Chimera")
     assert _run(oc.resolve_operation(object())) == (1, "Operation Chimera")
 
 
 def test_resolve_operation_prefers_single_scoped_op(monkeypatch):
     # A scoped token sees exactly one op -> use it directly (works even with zero callbacks).
-    _fake_mythic(monkeypatch, ops=[{"id": 9, "name": "Solo Op"}], callback_op=None, marker_uuid=FIXED_UUID)
+    _fake_mythic(monkeypatch, ops=[{"id": 9, "name": "Solo Op"}], callback_op=None, operation_uuid=FIXED_UUID)
     assert _run(oc.resolve_operation(object())) == (9, "Solo Op")
 
 
 def test_resolve_operation_multi_op_uses_callback(monkeypatch):
     # Ambiguous (admin sees >1 op) -> anchor on the most recent callback's own operation, not a guess.
     _fake_mythic(monkeypatch, ops=[{"id": 1, "name": "Op A"}, {"id": 2, "name": "Op B"}],
-                 callback_op=(2, "Op B"), marker_uuid=FIXED_UUID)
+                 callback_op=(2, "Op B"), operation_uuid=FIXED_UUID)
     assert _run(oc.resolve_operation(object())) == (2, "Op B")
 
 
@@ -124,54 +132,24 @@ def test_operation_key_int_str_id_identical():
     assert oc.operation_key("Operation Chimera", 1) == oc.operation_key("Operation Chimera", "1")
 
 
-# --- durable UUID marker (reset-safe) ------------------------------------------------------------------
+# --- operation lifetime: Mythic's operation UUID, never a Sage-written marker ---------------------------------
 
-def test_marker_present_is_reused_without_writing(monkeypatch):
-    cap = []
-    _fake_mythic(monkeypatch, ops=[{"id": 1, "name": "Operation Chimera"}], marker_uuid=FIXED_UUID, capture=cap)
-    assert _run(oc.get_or_create_engagement_uuid(object(), 1)) == FIXED_UUID
-    assert cap == []                                   # existing marker => no new write
+def test_binding_a_ledger_writes_nothing_to_mythic_and_needs_no_marker(monkeypatch):
+    """dev minted an event-log marker on the first bind; the lifetime is Mythic's operation UUID now."""
+    import engagement_store
 
-
-def test_marker_absent_generates_and_persists(monkeypatch):
-    cap = []
-    _fake_mythic(monkeypatch, ops=[{"id": 1, "name": "Operation Chimera"}], marker_uuid=None, capture=cap)
-    u = _run(oc.get_or_create_engagement_uuid(object(), 1))
-    assert oc._UUID_RE.fullmatch(u)                     # a real uuid4 was minted
-    assert len(cap) == 1 and cap[0][1] == "sage_engagement_id" and u in cap[0][0]  # persisted as the marker
-
-
-def test_fresh_instance_gets_new_uuid_so_old_ledger_is_not_reused(monkeypatch):
-    # Two "instances": first has no marker (mints U1), second (post-reset) also has no marker (mints U2).
-    a = _run(_mint_with(monkeypatch))
-    b = _run(_mint_with(monkeypatch))
-    assert a != b                                       # a DB reset => different uuid => different ledger file
-
-
-async def _mint_with(monkeypatch):
-    _fake_mythic(monkeypatch, ops=[{"id": 1, "name": "Operation Chimera"}], marker_uuid=None)
-    return await oc.get_or_create_engagement_uuid(object(), 1)
-
-
-def test_marker_that_cannot_be_read_back_leaves_the_ledger_unbound(monkeypatch):
-    async def fake_q(client, query, variables=None):
-        if "SageEngagementMarker" in query:
-            return {"operationeventlog": []}
-        return {}
-
-    async def fake_send(client, message, level="info", source=""):
-        return {"status": "success"}  # claims success, but the marker never becomes readable
-    monkeypatch.setattr(MM, "execute_custom_query", fake_q)
-    monkeypatch.setattr(MM, "send_event_log_message", fake_send)
-    assert _run(oc.get_or_create_engagement_uuid(object(), 1)) is None
-
-
-def test_concurrent_first_sessions_converge_on_the_earliest_marker(monkeypatch):
-    markers = _fake_mythic(monkeypatch, ops=[{"id": 1, "name": "Operation Chimera"}], marker_uuid=None)
-    first = _run(oc.get_or_create_engagement_uuid(object(), 1))
-    markers.insert(0, "11111111-2222-4333-8444-555555555555")  # another session's marker landed earlier
-    markers.append("99999999-2222-4333-8444-555555555555")
-    assert first and _run(oc.get_or_create_engagement_uuid(object(), 1)) == "11111111-2222-4333-8444-555555555555"
+    capture = []
+    mt = _operation_session(monkeypatch, capture=capture)
+    _run(mt._ensure_engagement_key())
+    assert mt._eng_key() == f"Operation_Chimera_1_{FIXED_UUID}"
+    assert mt._require_ledger_binding().operation_uuid == FIXED_UUID
+    assert capture == []
+    assert not hasattr(oc, "get_or_create_engagement_uuid")
+    unreadable = _operation_session(monkeypatch, op_id=3, operation_uuid=None, capture=capture)
+    _run(unreadable._ensure_engagement_key())
+    with pytest.raises(engagement_store.LedgerUnavailable, match="operation UUID could not be verified"):
+        unreadable._engagement_hops
+    assert capture == []
 
 
 # ---------------------------------------------------------------------------
@@ -198,9 +176,9 @@ def test_hostile_operation_name_no_path_traversal(monkeypatch, tmp_path):
 # MythicTools: operation-key resolution + persist
 # ---------------------------------------------------------------------------
 
-def _operation_session(monkeypatch, op_id=1, name="Operation Chimera", marker=FIXED_UUID):
+def _operation_session(monkeypatch, op_id=1, name="Operation Chimera", operation_uuid=FIXED_UUID, capture=None):
     monkeypatch.setattr(mythic_tools, "SAGE_ENGAGEMENT_ID", "default")
-    _fake_mythic(monkeypatch, marker_uuid=marker, by_id={op_id: name})
+    _fake_mythic(monkeypatch, operation_uuid=operation_uuid, by_id={op_id: name}, capture=capture)
     mt = mythic_tools.MythicTools(operation_id=op_id, channel_id=3)
     mt.client = object()
     return mt
@@ -233,17 +211,17 @@ def test_unreadable_operation_leaves_the_ledger_unavailable(monkeypatch):
     import engagement_store
 
     mt = _operation_session(monkeypatch, op_id=7)
-    _fake_mythic(monkeypatch, marker_uuid=FIXED_UUID, by_id={})   # operation 7 not readable
+    _fake_mythic(monkeypatch, operation_uuid=FIXED_UUID, by_id={})   # operation 7 not readable
     _run(mt._ensure_engagement_key())
     with pytest.raises(engagement_store.LedgerUnavailable, match="operation 7"):
         mt._engagement_hops
 
 
-def test_reused_numeric_id_with_a_new_marker_is_a_separate_ledger(monkeypatch):
+def test_reused_numeric_id_with_a_new_operation_uuid_is_a_separate_ledger(monkeypatch):
     old = _operation_session(monkeypatch)
     _run(old._ensure_engagement_key())
     seed_ledger(old, hops=es.hops_from_dicts([_ledger_hop("collect-graph", "stale", "graph-built:stale")]))
-    after_reset = _operation_session(monkeypatch, marker="aaaaaaaa-1111-4222-8333-444444444444")
+    after_reset = _operation_session(monkeypatch, operation_uuid="aaaaaaaa-1111-4222-8333-444444444444")
     _run(after_reset._ensure_engagement_key())
     assert after_reset._eng_key().endswith("aaaaaaaa-1111-4222-8333-444444444444")
     assert after_reset._engagement_hops == []
@@ -263,7 +241,7 @@ def test_other_operation_cannot_read_this_operations_rows(monkeypatch):
     one = _operation_session(monkeypatch, op_id=1)
     _run(one._ensure_engagement_key())
     seed_ledger(one, hops=es.hops_from_dicts([_ledger_hop("dcsync", "lab.local", "krbtgt-hash:lab.local")]))
-    two = _operation_session(monkeypatch, op_id=2, name="Other", marker="bbbbbbbb-1111-4222-8333-444444444444")
+    two = _operation_session(monkeypatch, op_id=2, name="Other", operation_uuid="bbbbbbbb-1111-4222-8333-444444444444")
     _run(two._ensure_engagement_key())
     assert two._engagement_hops == []
 
@@ -273,7 +251,7 @@ def test_explicit_namespace_binds_only_sessions_without_an_operation(monkeypatch
     offline = mythic_tools.MythicTools(agent_task_id="x")
     assert offline._eng_key() == "manual-eng"        # bound at construction, no Mythic query
 
-    _fake_mythic(monkeypatch, marker_uuid=FIXED_UUID, by_id={1: "Operation Chimera"})
+    _fake_mythic(monkeypatch, operation_uuid=FIXED_UUID, by_id={1: "Operation Chimera"})
     chat = mythic_tools.MythicTools(operation_id=1, channel_id=3)
     chat.client = object()
     _run(chat._ensure_engagement_key())

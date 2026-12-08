@@ -122,7 +122,7 @@ class _Process:
 
         class _Chat(HeadlessSageChat):
             # The real operation identity reads, over this process's synthetic GraphQL rows.
-            _read_operation_uuid = service.SageChat._read_operation_uuid
+            _read_operation_lifetime = service.SageChat._read_operation_lifetime
             _onstart_operation_uuid = service.SageChat._onstart_operation_uuid
             _earlier_turn_in_channel = service.SageChat._earlier_turn_in_channel
 
@@ -223,18 +223,19 @@ class _Process:
     # exact card Sage emitted or the prompt it recorded; their shape follows Mythic's columns).
     async def execute(self, query, variables):
         whoami = {"status": "success", "current_operation_id": OPERATION, "active": True, "deleted": False}
-        if "SageOperationIdentity" in query:
+        if "SageOperationIdentity" in query or "SageOperationLifetime" in query:
             assert variables == {"op": OPERATION}, variables
             self.identity_reads += 1
             if self.operation_uuid is None:
                 raise ConnectionError("synthetic: Mythic GraphQL unavailable")
-            return {"whoami": whoami, "operation": [{"id": OPERATION, "uuid": self.operation_uuid}]}
-        if "SageReportIdentity" in query:
-            marker = self.engagement_marker
-            if marker == "error":
-                raise ConnectionError("synthetic: the event log read failed")
-            return {"whoami": whoami, "operationeventlog": (
-                [{"message": f"Sage durable engagement ledger id: {marker}"}] if marker else [])}
+            answer = {"whoami": whoami, "operation": [{"id": OPERATION, "uuid": self.operation_uuid}]}
+            if "SageOperationLifetime" in query:  # the one read of a saved legacy marker, before conversion
+                marker = self.engagement_marker
+                if marker == "error":
+                    raise ConnectionError("synthetic: the event log read failed")
+                answer["operationeventlog"] = (
+                    [{"message": f"Sage durable engagement ledger id: {marker}"}] if marker else [])
+            return answer
         if "sageChannelHistory" in query:
             # Applies the query's own id filter, as Mythic would: only earlier requests, or every other one.
             earlier = "id: {_lt: $id}" in query
@@ -1576,9 +1577,11 @@ def _no_cards_or_effects(process: _Process) -> None:
 
 def _as_saved_before_owners(*, engagement: str | None) -> None:
     """Synthetic mutation, labelled: the channel as a Sage without operation owners saved it (no owner row, a
-    record without ``operation_uuid``), with the engagement marker a conversation turn bound, or none."""
+    record without ``operation_uuid``), with the engagement marker a conversation turn bound, or none. That Sage
+    recorded no operation lifetimes either."""
     with sqlite3.connect(chat_session.channel_session_db_path()) as db:
         db.execute("DELETE FROM sage_chat_channel_owners")
+        db.execute("DROP TABLE IF EXISTS sage_operation_lifetimes")
         for operation_id, channel_id, payload in db.execute(
                 "SELECT operation_id, channel_id, payload FROM sage_chat_channel_sessions").fetchall():
             record = json.loads(payload)
@@ -1740,7 +1743,9 @@ def test_a_chat_saved_before_owners_continues_only_when_its_engagement_marker_pr
     owner = asyncio.run(chat_session.load_channel_owner(OPERATION, CHANNEL))
     if marker == "unreadable":
         assert second.models == [] and owner is None and "operation_uuid" not in record
-        assert any("engagement marker could not be read" in t for t in _texts(second.chat))
+        # The marker is read in the one query that returns the operation UUID: a failed read leaves the lifetime
+        # unverified, which refuses the same way, with nothing saved opened or changed.
+        assert any("could not confirm which Mythic operation" in t for t in _texts(second.chat))
         return
     assert owner == OPERATION_UUID and record["operation_uuid"] == OPERATION_UUID
     model = second.models[0]

@@ -28,6 +28,8 @@ cli = importlib.util.module_from_spec(SPEC)
 assert SPEC and SPEC.loader
 SPEC.loader.exec_module(cli)
 
+LIFETIME_UUID = "6f1c2b9e-4d3a-4e8f-9a71-0c5d2e8b3f10"  # synthetic Mythic operation UUID
+
 
 def _rejected_kernel_modules() -> list[str]:
     return [name for name in sys.modules
@@ -1713,7 +1715,7 @@ def test_reset_propagates_attempt_scoped_engagement_id_to_sage_restart(monkeypat
     runtime.orchestrate = SimpleNamespace(full_reset_and_ready=full_reset_and_ready)
     runtime.native = SimpleNamespace(login=login, inspect_readiness=inspect_readiness)
     runtime._staged_interactive_foothold = lambda: object()
-    runtime._operation_marker = lambda: None  # Sage has not bound the fresh operation yet
+    runtime._operation_lifetime_evidence = lambda: (LIFETIME_UUID, "absent", None)  # Sage has not bound it yet
     runtime._operation_snapshot = lambda *_args: {
         "task": [],
         "credential": [],
@@ -1873,7 +1875,7 @@ def test_alternate_reset_threads_fixture_through_launcher_and_both_readiness_con
     runtime.alternate_start = binding
     runtime.orchestrate = SimpleNamespace(FootholdSpec=FootholdSpec, full_reset_and_ready=full_reset_and_ready)
     runtime.native = SimpleNamespace(login=alternate_login)
-    runtime._operation_marker = lambda: None  # Sage has not bound the fresh operation yet
+    runtime._operation_lifetime_evidence = lambda: (LIFETIME_UUID, "absent", None)  # Sage has not bound it yet
     runtime._operation_snapshot = lambda *_args: {
         "task": [], "credential": [],
         "callback": [{
@@ -3733,22 +3735,52 @@ def test_preserved_inspection_command_loads_root_env_without_printing_secrets(mo
 
 
 def test_fresh_start_reads_the_bound_operations_ledger_not_file_absence(monkeypatch, tmp_path):
+    """The lifetime is Mythic's operation UUID: its bound ledger counts, a ledger still under the current legacy
+    marker counts until Sage records the lifetime, an earlier lifetime's does not, and an unverifiable UUID refuses
+    (it used to read a missing marker as zero rows)."""
+    import sqlite3
+
     from ai.langgraph import engagement_store
+    from sage_chat import operation_lifetime
 
     database = tmp_path / "sage.db"
     monkeypatch.setenv("SAGE_DATABASE_PATH", str(database))
     runtime = object.__new__(cli.RuntimePilot)
     runtime.current_operation_id = 1
     marker = "11111111-2222-4333-8444-555555555555"
-    runtime._operation_marker = lambda: marker
+    runtime._operation_lifetime_evidence = lambda: (LIFETIME_UUID, "present", marker)
     assert runtime._assert_fresh_operation_ledger("shipping-sage")["hop_rows"] == 0  # no ESL operation yet
 
     store = engagement_store.EngagementStore(database, legacy_dir=str(tmp_path / "legacy"))
-    binding = store.bind_operation(mythic_operation_id=1, marker_uuid=marker, display_name="Op",
-                                   proposed_key=f"Op_1_{marker}")
+    binding = store.bind_lifetime(mythic_operation_id=1, operation_uuid=LIFETIME_UUID, display_name="Op",
+                                  proposed_key=f"Op_1_{LIFETIME_UUID}")
     store.apply(binding, engagement_store.hop_mutations([], [{"technique": "dcsync", "target": "lab.local",
                                                                "status": "pending"}]))
+    for evidence in ((LIFETIME_UUID, "present", marker), (LIFETIME_UUID, "absent", None)):
+        runtime._operation_lifetime_evidence = lambda evidence=evidence: evidence
+        with pytest.raises(cli.SetupInvariantError, match="already holds 1 row"):
+            runtime._assert_fresh_operation_ledger("shipping-sage")
+    runtime._operation_lifetime_evidence = lambda: (None, "unknown", None)
+    with pytest.raises(cli.SetupInvariantError, match="could not be verified"):
+        runtime._assert_fresh_operation_ledger("shipping-sage")
+
+    # Another lifetime of the same numbers: its ledger is not this one's. A ledger saved under the current legacy
+    # marker before the conversion is (synthetic legacy row, the shape dev saved), until the lifetime is recorded.
+    other = "3f1e2d4c-5b6a-4789-8abc-def012345678"
+    runtime._operation_lifetime_evidence = lambda: (other, "absent", None)
+    assert runtime._assert_fresh_operation_ledger("shipping-sage")["hop_rows"] == 0
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO esl_operations (mythic_operation_id, marker_uuid, engagement_key, display_name, "
+                   "schema_version, created_at, updated_at) VALUES (1, ?, ?, 'Op', 3, 'x', 'x')",
+                   (marker, f"Op_1_{marker}"))
+        legacy_id = db.execute("SELECT id FROM esl_operations WHERE marker_uuid=?", (marker,)).fetchone()[0]
+    store.apply(store.find_binding(f"Op_1_{marker}"), engagement_store.hop_mutations(
+        [], [{"technique": "kerberoast", "target": "lab.local", "status": "pending"}]))
+    assert legacy_id
+    runtime._operation_lifetime_evidence = lambda: (other, "present", marker)
     with pytest.raises(cli.SetupInvariantError, match="already holds 1 row"):
         runtime._assert_fresh_operation_ledger("shipping-sage")
-    runtime._operation_marker = lambda: None
-    assert runtime._assert_fresh_operation_ledger("shipping-sage")["marker_present"] is False
+    runtime._operation_lifetime_evidence = lambda: (other, "unknown", None)
+    with pytest.raises(cli.SetupInvariantError, match="marker could not be read"):
+        runtime._assert_fresh_operation_ledger("shipping-sage")
+    assert operation_lifetime.recorded_lifetime(database, 1, other) is None

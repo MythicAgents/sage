@@ -21,7 +21,7 @@ from ai.langgraph.mythic_tools import MythicTools
 from sage_chat.headless import HeadlessSageChat, build_chat_request
 from sage_chat.operation_memory import OperationMemoryStore
 from sage_chat.operation_memory_runtime import OperationMemoryRuntime
-from sage_chat.report_identity import canonical_engagement_uuid
+from sage_chat.report_identity import MARKER_ABSENT, lifetime_evidence, operation_uuid
 from sage_chat.report_observations import (
     admit_observations, retained_observations, withdraw_source,
 )
@@ -29,6 +29,22 @@ from sage_chat.report_observations import (
 
 UUID_A = "11111111-1111-4111-8111-111111111111"
 UUID_B = "22222222-2222-4222-8222-222222222222"
+
+
+def _mythic_identity(monkeypatch, lifetime):
+    """Mythic's GraphQL identity answers for operation 7 (synthetic rows in Mythic 4.0.15's shape); ``lifetime[0]``
+    is the operation's current UUID. No engagement marker exists."""
+    import sage_chat.report_identity as identity
+
+    async def execute(client, query, variables=None):
+        assert client is not None and variables == {"op": 7}, variables
+        answer = {"whoami": {"status": "success", "active": True, "deleted": False, "current_operation_id": 7},
+                  "operation": [{"id": 7, "uuid": lifetime[0]}]}
+        if "SageOperationLifetime" in query:
+            answer["operationeventlog"] = []
+        return answer
+
+    monkeypatch.setattr(identity.mythic, "execute_custom_query", execute)
 
 
 def _record(task_id=701, identity="LAB\\analyst", request_id="chat:4:request:1"):
@@ -254,20 +270,15 @@ def test_report_store_dedup_revisions_withdrawal_and_scope(tmp_path):
     asyncio.run(run())
 
 
-def test_completed_collection_cross_chat_restart_and_marker_drift(tmp_path, monkeypatch):
+def test_completed_collection_cross_chat_restart_and_a_new_operation_lifetime(tmp_path, monkeypatch):
     async def run():
-        import sage_chat.report_identity as identity
         import ai.langgraph.mythic_tools as mythic_tools
-        marker = [UUID_A]
-
-        async def canonical(client, operation_id, *, create=False):
-            assert client is not None and operation_id == 7
-            return marker[0]
+        lifetime = [UUID_A]
 
         async def login(self):
             self.client = object()
 
-        monkeypatch.setattr(identity, "canonical_engagement_uuid", canonical)
+        _mythic_identity(monkeypatch, lifetime)
         monkeypatch.setattr(mythic_tools.MythicTools, "login", login)
         call, tool = _paired()
         model = Model.__new__(Model)
@@ -275,8 +286,8 @@ def test_completed_collection_cross_chat_restart_and_marker_drift(tmp_path, monk
         model.operation_id = 7
         model.mode = "conversation"
         model._thread_id_override = "4:generation:a"
-        model._report_engagement_at_turn = UUID_A
-        model._report_engagement_uuid = UUID_A
+        model._report_operation_uuid_at_turn = UUID_A
+        model._operation_uuid = UUID_A
         model.mythic_client = SimpleNamespace(client=object())
         model.graph = SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace(
             values={"mythic_operator_messages": [call, tool],
@@ -297,7 +308,7 @@ def test_completed_collection_cross_chat_restart_and_marker_drift(tmp_path, monk
         assert "LAB&#92;analyst" in report and "channel 4" in report
         assert "request chat:4:request:1" in report and "response IDs 1701" in report
         assert "Authentication or access to a target | unknown" in report
-        marker[0] = UUID_B
+        lifetime[0] = UUID_B  # Mythic was reset: the same numbers name a new operation lifetime
         assert "unavailable" in await chat_b.handle_identity_report(request_b, model)
         assert "LAB&#92;analyst" not in await chat_b.handle_identity_report(request_b, None)
         await chat_b._operation_memory_runtime.store.close()
@@ -341,7 +352,6 @@ def test_collection_rejects_cross_operation_and_missing_task_operation():
 @pytest.mark.parametrize("argument", ["", "identity"])
 def test_actual_task_producer_callback_checkpoint_to_native_report(tmp_path, monkeypatch, argument):
     async def run():
-        import sage_chat.report_identity as identity
         import ai.langgraph.mythic_tools as tools_module
         request_id = "chat:4:request:1"
         query_count = []
@@ -354,15 +364,11 @@ def test_actual_task_producer_callback_checkpoint_to_native_report(tmp_path, mon
                     "command_name": "whoami", "timestamp": "2026-10-01T00:00:00Z",
                     "callback": {"display_id": 7}}}]
 
-        async def canonical(client, operation_id, *, create=False):
-            assert client is not None and operation_id == 7
-            return UUID_A
-
         async def login(self):
             self.client = object()
 
         monkeypatch.setattr(tools_module.mythic, "get_all_task_output_by_id", upstream)
-        monkeypatch.setattr(identity, "canonical_engagement_uuid", canonical)
+        _mythic_identity(monkeypatch, [UUID_A])
         monkeypatch.setattr(MythicTools, "login", login)
         tools = MythicTools(operation_id=7, channel_id=4, preauth_client=object())
         await tools.login()
@@ -399,8 +405,8 @@ def test_actual_task_producer_callback_checkpoint_to_native_report(tmp_path, mon
             model.operation_id = 7
             model.mode = "conversation"
             model._thread_id_override = "4:generation:a"
-            model._report_engagement_at_turn = UUID_A
-            model._report_engagement_uuid = UUID_A
+            model._report_operation_uuid_at_turn = UUID_A
+            model._operation_uuid = UUID_A
             model.mythic_client = SimpleNamespace(client=object())
             model.graph = graph
             model._graph_run_config = lambda thread: {"configurable": {"thread_id": thread}}
@@ -427,29 +433,29 @@ def test_actual_task_producer_callback_checkpoint_to_native_report(tmp_path, mon
     asyncio.run(run())
 
 
-def test_marker_read_is_exact_authenticated_and_concurrent_creation_converges(monkeypatch):
+def test_identity_reads_are_exact_authenticated_and_write_nothing(monkeypatch):
     async def run():
         import sage_chat.report_identity as identity
-        rows = []
-        seen_queries = []
+        seen = []
+
         async def execute(client, query, variables=None):
-            seen_queries.append((query, variables))
-            return {"whoami": {"status": "success", "active": True, "deleted": False,
-                    "current_operation_id": client["operation_id"]},
-                    "operationeventlog": [{"message":
-                        "Sage durable engagement ledger id: " + rows[0]}] if rows else []}
-        async def create(client, operation_id):
-            rows.append(UUID_A if not rows else UUID_B)
-            return rows[-1]
+            seen.append((query, variables))
+            answer = {"whoami": {"status": "success", "active": True, "deleted": False,
+                                 "current_operation_id": client["operation_id"]},
+                      "operation": [{"id": 7, "uuid": UUID_A}]}
+            if "SageOperationLifetime" in query:
+                answer["operationeventlog"] = []
+            return answer
+
+        async def no_writes(*args, **kwargs):
+            raise AssertionError("an identity read wrote to Mythic")
+
         monkeypatch.setattr(identity.mythic, "execute_custom_query", execute)
-        monkeypatch.setattr(identity, "get_or_create_engagement_uuid", create)
-        same_op = {"operation_id": 7}
-        values = await asyncio.gather(
-            canonical_engagement_uuid(same_op, 7, create=True),
-            canonical_engagement_uuid(same_op, 7, create=True))
-        assert values == [UUID_A, UUID_A]
-        assert await canonical_engagement_uuid({"operation_id": 8}, 7) is None
-        assert all(item[1] == {"op": 7} for item in seen_queries)
-        assert all("whoami" in item[0] and "operationeventlog" in item[0]
-                   for item in seen_queries)
+        monkeypatch.setattr(identity.mythic, "send_event_log_message", no_writes)
+        bound, elsewhere = {"operation_id": 7}, {"operation_id": 8}
+        assert await asyncio.gather(operation_uuid(bound, 7), operation_uuid(bound, 7)) == [UUID_A, UUID_A]
+        assert await lifetime_evidence(bound, 7) == (UUID_A, MARKER_ABSENT, None)
+        assert await operation_uuid(elsewhere, 7) is None
+        assert (await lifetime_evidence(elsewhere, 7))[0] is None
+        assert all(item[1] == {"op": 7} and "whoami" in item[0] for item in seen)
     asyncio.run(run())

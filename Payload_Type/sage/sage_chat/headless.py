@@ -37,8 +37,10 @@ class HeadlessSageChat(SageChat):
         self.channel_metadata_updates: list[dict[str, Any]] = []
         self.channel_setting_updates: list[dict[str, Any]] = []
 
-    async def _read_operation_uuid(self, request: ChatRequest) -> str | None:
-        return HEADLESS_OPERATION_UUID
+    async def _read_operation_lifetime(self, request: ChatRequest):
+        from .operation_lifetime import Lifetime
+
+        return Lifetime(HEADLESS_OPERATION_UUID)
 
     async def _onstart_operation_uuid(self, client: Any, operation_id: int) -> str | None:
         return HEADLESS_OPERATION_UUID

@@ -160,7 +160,7 @@ def test_the_ledger_reading_is_channel_goals_frontier_and_restores_it(tmp_path):
     bound = tmp_path / "bound.db"
     (tmp_path / "legacy-b").mkdir()
     store = EngagementStore(bound, legacy_dir=str(tmp_path / "legacy-b"))
-    binding = store.bind_operation(mythic_operation_id=1, marker_uuid=fixtures.MARKER_UUID, display_name="op",
+    binding = store.bind_lifetime(mythic_operation_id=1, operation_uuid=fixtures.MARKER_UUID, display_name="op",
                                    proposed_key=fixtures.ENGAGEMENT_KEY)
     store.apply(binding, hop_mutations([], fixtures.channel34_ledger(fixtures.ENGAGEMENT_KEY)["hops"][:2]))
     original = capabilities.actions_from_state

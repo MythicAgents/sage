@@ -313,6 +313,10 @@ def _record_row(db: sqlite3.Connection, operation_id: int, channel_id: int) -> A
 
 
 def _write_record(db: sqlite3.Connection, payload: dict) -> None:
+    if payload.get("operation_uuid"):
+        # A record bound to Mythic's operation UUID never carries Sage's old engagement marker again, even when a
+        # merge started from a record saved before the conversion.
+        payload = {key: value for key, value in payload.items() if key != "engagement_uuid"}
     db.execute(
         "INSERT INTO sage_chat_channel_sessions "
         "(operation_id, channel_id, schema_version, payload, updated_at) "
@@ -598,6 +602,60 @@ async def bind_channel_owner(
         return True
 
     return await _session_write(body)
+
+
+def legacy_record_count(db: sqlite3.Connection, operation_id: int) -> int:
+    """For the lifetime conversion: this operation number's records saved with only an engagement marker."""
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sage_chat_channel_sessions'"
+    ).fetchone():
+        return 0
+    count = 0
+    for (payload,) in db.execute(
+            "SELECT payload FROM sage_chat_channel_sessions WHERE operation_id=?", (int(operation_id),)):
+        try:
+            record = json.loads(payload)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get("engagement_uuid") and not record.get("operation_uuid"):
+            count += 1
+    return count
+
+
+def convert_legacy_records(db: sqlite3.Connection, operation_id: int, marker_uuid: str, operation_uuid: str) -> int:
+    """Inside the caller's conversion transaction: bind this operation's records saved under its legacy marker to its
+    operation UUID. Each such record gets ``operation_uuid``, loses the marker field, and its channel gets this
+    lifetime as owner when it has none. A record or owner already naming another lifetime raises ``ValueError``.
+    Records under another marker, or none, are left as they are. Returns the records converted."""
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sage_chat_channel_sessions'"
+    ).fetchone():
+        return 0
+    _ensure_sync_tables(db)
+    converted = 0
+    rows = db.execute(
+        "SELECT channel_id, schema_version, payload FROM sage_chat_channel_sessions WHERE operation_id=? "
+        "ORDER BY channel_id", (int(operation_id),)).fetchall()
+    for channel_id, schema_version, payload in rows:
+        try:
+            record = _decode_record((schema_version, payload), operation_id, channel_id)
+        except ChannelSessionRecordInvalid:
+            continue  # unreadable rows keep today's refusal and are never rewritten
+        if record is None or record.get("engagement_uuid") != marker_uuid:
+            continue
+        saved = record.get("operation_uuid")
+        owner = _owner_row(db, operation_id, channel_id)
+        if (saved and saved != operation_uuid) or (owner is not None and owner[0] != operation_uuid):
+            raise ValueError("a saved chat of this operation already belongs to another operation lifetime")
+        if owner is None:
+            db.execute(
+                "INSERT INTO sage_chat_channel_owners (operation_id, channel_id, operation_uuid) VALUES (?, ?, ?)",
+                (int(operation_id), int(channel_id), operation_uuid),
+            )
+        record["operation_uuid"] = operation_uuid
+        _write_record(db, record)
+        converted += 1
+    return converted
 
 
 async def begin_channel_lifetime(

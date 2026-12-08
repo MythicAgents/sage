@@ -49,15 +49,21 @@ def _ordinary_session_binding(monkeypatch):
 
 
 def _stub_mythic(monkeypatch, *, tasks=()):
-    """Stub only Mythic's transport: one visible operation, one persisted marker, optional task history."""
+    """Stub only Mythic's transport: one visible operation, its native UUID (synthetic) and the persisted engagement
+    marker its legacy ledger was saved under (read once, to convert that ledger), optional task history."""
 
     async def fake_query(_client, query, variables=None):
         if "SageOpList" in query:
             return {"operation": [{"id": OPERATION_ID, "name": OPERATION_NAME}]}
         if "SageOperationById" in query:
             return {"operation_by_pk": {"id": OPERATION_ID, "name": OPERATION_NAME}}
-        if "SageEngagementMarker" in query:
-            return {"operationeventlog": [{"message": f"Sage durable engagement ledger id: {MARKER_UUID}"}]}
+        if "SageOperationIdentity" in query or "SageOperationLifetime" in query:
+            answer = {"whoami": {"status": "success", "active": True, "deleted": False,
+                                 "current_operation_id": OPERATION_ID},
+                      "operation": [{"id": OPERATION_ID, "uuid": "9b7c5d3e-1f2a-4b6c-8d0e-2a4c6e8f0b1d"}]}
+            if "SageOperationLifetime" in query:
+                answer["operationeventlog"] = [{"message": f"Sage durable engagement ledger id: {MARKER_UUID}"}]
+            return answer
         if "SageOpFromCallback" in query:
             return {"callback": []}
         return {}

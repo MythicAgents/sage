@@ -459,7 +459,7 @@ async def _resolve_chat_ledger(model: Any, request: ChatRequest):
 
     Reuse the live session's client only when it belongs to the request's operation; otherwise build a
     short-lived one from the chat request's API token. The binding comes from that client's own operation id
-    and Mythic engagement marker, never a process-global key.
+    and Mythic's operation UUID, never a process-global key.
     """
     wanted = getattr(request, "OperationID", None)
     client = getattr(model, "mythic_client", None) if model is not None else None
@@ -467,7 +467,8 @@ async def _resolve_chat_ledger(model: Any, request: ChatRequest):
     if client is not None and hasattr(client, "_ledger_store") and same_operation:
         try:
             await client._ensure_engagement_key()
-            if getattr(client, "_ledger_binding", None) is not None:
+            # A warm binding is reused only while Mythic still reports the lifetime it was bound to.
+            if getattr(client, "_ledger_binding", None) is not None and await client._ledger_lifetime_current():
                 return client
         except Exception as e:
             logger.debug(f"/state: session-client ledger binding failed: {e}")
@@ -504,6 +505,12 @@ def _render_ledger_markdown(tools: Any, request: ChatRequest, model: Any, notice
     out: list[str] = []
     if notice:
         out.append(notice + "\n")
+    if getattr(tools, "_ledger_legacy_unavailable", False):
+        try:
+            from sage_chat.operation_lifetime import LEGACY_UNAVAILABLE_NOTICE
+        except ImportError:  # pragma: no cover
+            from .operation_lifetime import LEGACY_UNAVAILABLE_NOTICE
+        out.append(f"ℹ️ {LEGACY_UNAVAILABLE_NOTICE}\n")
     try:
         snapshot = tools._ledger_snapshot()
     except Exception as exc:

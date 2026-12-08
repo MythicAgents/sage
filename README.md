@@ -244,8 +244,9 @@ strategy.
 
 ## Requirements
 
-- Requires Mythic v4: the `Mythic-v4.0.0` branch at commit `d8a94943` or later. Older Mythic v4 servers are not
-  supported, because they cannot save Sage's channel-metadata updates.
+- Requires Mythic v4.0.15 or later: the `Mythic-v4.0.0` branch at commit `47f05d67` or later. Older Mythic v4
+  servers are not supported: they cannot save Sage's channel-metadata updates, and they do not give operators read
+  access to the operation UUID that selects Sage's ledger, retained reports and saved chats.
 - Python 3.14 and a repository virtual environment.
 - Model-provider credentials or an OpenAI-compatible endpoint.
 - For the live-qualified graph path, BloodHound CE 9.5.1 plus [BloodHound MCP](https://github.com/mwnickerson/bloodhound_mcp)

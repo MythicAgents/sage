@@ -492,7 +492,6 @@ def test_a_change_between_card_and_accept_is_still_refused_at_issue(monkeypatch,
 
 def _watch_writes(mt, monkeypatch):
     """Count, during each call of the check before the card only, every write it must not make."""
-    from ai.langgraph import operation_context
     from ai.langgraph import mythic_tools as package_mythic_tools
 
     seen = {"ledger": 0, "facts": 0, "marker": 0, "file": 0, "task": 0, "seed": 0, "state_changed": 0}
@@ -512,12 +511,12 @@ def _watch_writes(mt, monkeypatch):
             seen[_key] += active["on"]
             return _real(*args, **kwargs)
         setattr(mt, name, counted)
-    real_marker = operation_context.get_or_create_engagement_uuid
+    real_event_log = package_mythic_tools.mythic.send_event_log_message
 
-    async def marker(*args, **kwargs):
+    async def marker(*args, **kwargs):  # Sage writes no engagement marker; no Mythic event-log write either
         seen["marker"] += active["on"]
-        return await real_marker(*args, **kwargs)
-    monkeypatch.setattr(operation_context, "get_or_create_engagement_uuid", marker)
+        return await real_event_log(*args, **kwargs)
+    monkeypatch.setattr(package_mythic_tools.mythic, "send_event_log_message", marker)
     real_issue = package_mythic_tools.mythic.issue_task
 
     async def issue(*args, **kwargs):

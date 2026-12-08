@@ -171,11 +171,12 @@ def test_recorded_decided_card_is_offered_once_never_reasked_or_discarded(
 
     class Mythic:
         async def execute(self, query, variables):
-            if "SageOperationIdentity" in query:
-                return {"whoami": whoami, "operation": [{"id": operation, "uuid": "1d9e4c7b-3a2f-4b8e-9c5d-7e6f0a1b2c3d"}]}
-            if "SageReportIdentity" in query:
-                return {"whoami": whoami,
-                        "operationeventlog": [{"message": f"Sage durable engagement ledger id: {marker}"}]}
+            if "SageOperationIdentity" in query or "SageOperationLifetime" in query:
+                answer = {"whoami": whoami,
+                          "operation": [{"id": operation, "uuid": "1d9e4c7b-3a2f-4b8e-9c5d-7e6f0a1b2c3d"}]}
+                if "SageOperationLifetime" in query:
+                    answer["operationeventlog"] = [{"message": f"Sage durable engagement ledger id: {marker}"}]
+                return answer
             if "sageOpenRequests" in query:
                 assert variables["op"] == operation and variables["container"] == "sage"
                 return {"chat_request": [request_row]}

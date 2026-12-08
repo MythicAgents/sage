@@ -9,6 +9,18 @@ between minor releases.
 
 ### Breaking changes
 
+- **Sage now requires Mythic 4.0.15 or later.** Mythic's own operation UUID is the one identity of an operation's
+  lifetime: it selects the engagement ledger, the observations `/report` shows and the saved chats. Sage no longer
+  writes its "Sage durable engagement ledger id" entry to the operation's event log, and existing entries are left
+  as they are. On the first request after the upgrade, Sage moves the current operation's ledger, retained report
+  observations and saved chats to its operation UUID in one database transaction, using the operation's earliest
+  engagement-marker entry as evidence once; after that, deleting the entry changes nothing. A Mythic reset still
+  starts a fresh ledger and report scope even when the operation and channel numbers repeat. When Sage cannot
+  verify the operation UUID (an older Mythic, missing read access, the wrong operation), the ledger reports
+  unavailable and `/report` refuses, without opening or changing saved data. When the operation's marker entry was
+  deleted before the upgrade, `/state` and `/report` start fresh and say that earlier saved data could not be
+  matched to this operation; that data stays in `sage.db` unchanged.
+
 - **Autonomous Solve is retired; a channel goal sets when a request stops.** Mode now decides only whether actions
   need approval. Set a goal with `/goal <text>`, show it with `/goal` and remove it with `/goal clear`; goals are kept
   per channel with their history. A supervised request with a goal pursues it through the controller until objective

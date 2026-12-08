@@ -663,19 +663,22 @@ class SageChat(Chat):
             if not records:
                 return
             client = getattr(getattr(model, "mythic_client", None), "client", None)
-            from .report_identity import canonical_engagement_uuid
+            from .operation_lifetime import verified_lifetime
             from .report_observations import admit_observations
-            engagement = await canonical_engagement_uuid(client, request.OperationID)
-            if engagement and engagement == getattr(model, "_report_engagement_at_turn", None):
+            store = self._operation_memory().store
+            # Admitted only for the lifetime the turn started in: a reset or identity loss since leaves it out.
+            lifetime = await verified_lifetime(client, request.OperationID, db_path=store.db_path)
+            current = lifetime.operation_uuid
+            if current and current == getattr(model, "_report_operation_uuid_at_turn", None):
                 await admit_observations(
-                    self._operation_memory().store, request.OperationID, engagement,
+                    store, request.OperationID, current,
                     channel_id=request.ChannelID, request_id=identity,
                     checkpoint_thread=model._session_thread_id(), records=records)
         except Exception as exc:
             logger.warning("Retained report collection unavailable (%s)", type(exc).__name__)
 
     async def handle_identity_report(self, request: ChatRequest, model: Any | None) -> str:
-        """Read the exact authenticated operation marker, then local retained sources."""
+        """Verify the exact operation's lifetime (Mythic's operation UUID), then read its local retained sources."""
         unavailable = (
             "Retained task observations are unavailable. This report cannot establish identity or access."
         )
@@ -695,18 +698,21 @@ class SageChat(Chat):
                     channel_id=request.ChannelID, apitoken_id=request.APITokenID)
                 await auth.login()
                 client = auth.client
-            from .report_identity import canonical_engagement_uuid
+            from .operation_lifetime import LEGACY_UNAVAILABLE_NOTICE, verified_lifetime
             from .report_observations import retained_observations
-            engagement = await canonical_engagement_uuid(client, request.OperationID)
-            if not engagement:
+            store = self._operation_memory().store
+            lifetime = await verified_lifetime(client, request.OperationID, db_path=store.db_path)
+            current = lifetime.operation_uuid
+            if not current:
                 return unavailable
-            if model is not None and engagement != getattr(model, "_report_engagement_uuid", None):
-                return unavailable
+            if model is not None and current != getattr(model, "_operation_uuid", None):
+                return unavailable  # a warm session from another lifetime of these numbers
             records, omitted, capacity_reached = await retained_observations(
-                self._operation_memory().store, request.OperationID, engagement)
+                store, request.OperationID, current)
             from ai.langgraph.assisted_reporting import render_identity_report
-            return render_identity_report(records, operation_scope=(request.OperationID, engagement),
-                                          omitted_sources=omitted, capacity_reached=capacity_reached)
+            report = render_identity_report(records, operation_scope=(request.OperationID, current),
+                                            omitted_sources=omitted, capacity_reached=capacity_reached)
+            return f"{LEGACY_UNAVAILABLE_NOTICE}\n\n{report}" if lifetime.legacy_unavailable else report
         except Exception as exc:
             logger.warning("Identity report unavailable (%s)", type(exc).__name__)
             return unavailable
@@ -877,21 +883,21 @@ class SageChat(Chat):
             return None
 
     async def _onstart_operation_uuid(self, client: Any, operation_id: int) -> str | None:
-        from .report_identity import operation_uuid
+        from .operation_lifetime import verified_lifetime
 
-        found = await operation_uuid(client, int(operation_id))
+        lifetime = await verified_lifetime(client, int(operation_id), db_path=channel_session_db_path())
+        found = lifetime.operation_uuid
         if found:
             _VERIFIED_OPERATION_UUIDS[int(operation_id)] = found
         else:
-            logger.warning("On-start reconciliation could not read operation %s's identity", operation_id)
+            logger.warning("On-start reconciliation could not verify operation %s's identity: %s",
+                           operation_id, lifetime.reason)
         return found
 
     async def _owned_by(
         self, client: Any, operation_id: int, channel_id: int, record: dict[str, Any], current: str
     ) -> bool:
         """Whether ``record`` belongs to the current operation lifetime; a provable pre-owner record is bound."""
-        from .report_identity import MARKER_PRESENT, engagement_marker
-
         owner = await load_channel_owner(operation_id, channel_id)
         if owner is not None:
             saved = record.get("operation_uuid")
@@ -901,8 +907,8 @@ class SageChat(Chat):
         if isinstance(saved, str) and saved:
             proven = saved == current
         elif isinstance(record.get("engagement_uuid"), str) and record["engagement_uuid"]:
-            state, marker = await engagement_marker(client, operation_id)
-            proven = state == MARKER_PRESENT and marker == record["engagement_uuid"]
+            # The lifetime's conversion already bound every record its engagement marker proved; this one it did not.
+            proven = False
         else:
             proven = await self._card_proves_generation(client, operation_id, channel_id, record)
         return proven and await bind_channel_owner(operation_id, channel_id, current, thread_id=thread_id)
@@ -1746,9 +1752,6 @@ class SageChat(Chat):
                 "mode_override": override,
                 "mode_override_base_signature": config_signature,
             }, config_signature)
-        engagement = getattr(existing, "_report_engagement_uuid", None)
-        if engagement:
-            model._report_engagement_uuid = engagement
         try:
             await model.restore_session_state_from_checkpoint(thread_id)
         except LookupError:
@@ -1838,7 +1841,6 @@ class SageChat(Chat):
             "mode_override_base_signature": str(
                 getattr(model, "_chat_mode_override_base_signature", "") or ""
             ),
-            "engagement_uuid": getattr(model, "_report_engagement_uuid", None),
             "operation_uuid": getattr(model, "_operation_uuid", None)
             or getattr(request, "_sage_operation_uuid", None),
             "pending": None,
@@ -1906,7 +1908,7 @@ class SageChat(Chat):
             logger.warning("Approval claim completion was not saved", exc_info=True)
 
     async def _persist_session_settings(self, request: ChatRequest, model: Any) -> None:
-        """Save the runtime `/mode` override and engagement binding this restore must reapply."""
+        """Save the runtime `/mode` override this restore must reapply."""
         record = self._session_record_for(request, model)
         await self._update_session_record(
             request,
@@ -1917,7 +1919,6 @@ class SageChat(Chat):
                 for key in (
                     "mode_override",
                     "mode_override_base_signature",
-                    "engagement_uuid",
                 )
             },
         )
@@ -1941,17 +1942,18 @@ class SageChat(Chat):
     # Which Mythic operation lifetime a channel's saved state belongs to
     # ------------------------------------------------------------------------------------------
 
-    async def _read_operation_uuid(self, request: ChatRequest) -> str | None:
-        """The request's exact Mythic operation UUID, read through a fresh channel-scoped client, or None.
+    async def _read_operation_lifetime(self, request: ChatRequest) -> "Lifetime":
+        """The request's verified Mythic operation lifetime, read through a fresh channel-scoped client.
 
-        Never the warm Model's client: after a Mythic reset its token may belong to the earlier operation."""
-        from .report_identity import operation_uuid
+        Never the warm Model's client: after a Mythic reset its token may belong to the earlier operation. Saved data
+        from before Sage used the operation UUID is converted first, so what follows reads by the UUID alone."""
+        from .operation_lifetime import Lifetime, verified_lifetime
         try:
             client = await self._mythic_read_client(request)
         except Exception as exc:
             logger.warning("Operation identity client unavailable (%s)", type(exc).__name__)
-            return None
-        return await operation_uuid(client, int(request.OperationID))
+            return Lifetime(None, "Mythic did not return this operation's identity")
+        return await verified_lifetime(client, int(request.OperationID), db_path=channel_session_db_path())
 
     @staticmethod
     async def _stamp_request_receipt(request: ChatRequest, operation_uuid: str) -> None:
@@ -1970,10 +1972,11 @@ class SageChat(Chat):
         or a notice that ends the request with nothing saved opened or changed.
         """
         operation_id, channel_id = int(request.OperationID), int(request.ChannelID)
-        current = await self._read_operation_uuid(request)
+        lifetime = await self._read_operation_lifetime(request)
+        current = lifetime.operation_uuid
         if not current:
             await self._note_unserved_request(request)
-            return identity_unavailable_notice("Mythic did not return this operation's identity")
+            return identity_unavailable_notice(lifetime.reason or "Mythic did not return this operation's identity")
         _VERIFIED_OPERATION_UUIDS[operation_id] = current
         request._sage_operation_uuid = current
         await self._stamp_request_receipt(request, current)
@@ -2045,8 +2048,6 @@ class SageChat(Chat):
 
     async def _legacy_lifetime(self, request: ChatRequest, current: str) -> str:
         """A channel saved before owners were recorded: ``same``, ``new``, or a notice (everything kept)."""
-        from .report_identity import MARKER_ABSENT, MARKER_PRESENT, engagement_marker
-
         operation_id, channel_id = int(request.OperationID), int(request.ChannelID)
         client: Any = None
 
@@ -2074,13 +2075,9 @@ class SageChat(Chat):
                     else "new"
             engagement = record.get("engagement_uuid")
             if isinstance(engagement, str) and engagement:
-                state, marker = await engagement_marker(await read_client(), operation_id)
-                if state == MARKER_PRESENT and marker == engagement:
-                    return "same" if await bind_channel_owner(
-                        operation_id, channel_id, current, thread_id=thread_id) else "new"
-                if state in {MARKER_PRESENT, MARKER_ABSENT}:
-                    return "new"
-                return identity_unavailable_notice("its engagement marker could not be read")
+                # The lifetime's conversion bound every record its engagement marker proved; an earlier lifetime's
+                # marker, or one no marker in Mythic proves, leaves this record set aside as a new lifetime does.
+                return "new"
             if await self._card_proves_generation(await read_client(), operation_id, channel_id, record):
                 return "same" if await bind_channel_owner(
                     operation_id, channel_id, current, thread_id=thread_id) else "new"
@@ -2236,9 +2233,6 @@ class SageChat(Chat):
         self._apply_saved_mode_override(model, record, signature)
         if not _runtime_routing_matches(model, kwargs, config_signature=signature):
             return None, changed_refusal("configuration"), []
-        engagement = record.get("engagement_uuid")
-        if isinstance(engagement, str) and engagement:
-            model._report_engagement_uuid = engagement
         notices = [RESTORED_NOTICE] + (
             [_settings_notice(previous_model, str(getattr(model, "model", "") or ""))]
             if settings_changed else []
@@ -3132,20 +3126,18 @@ class SageChat(Chat):
                 # Compatibility for lightweight test/eval models. Production Model instances install
                 # the contract through the typed method above.
                 model._request_contract = request_contract
-            # Bind the engagement before the turn can read any target task output.
-            # A later marker change makes this turn's collection ineligible.
+            # Bind the operation lifetime before the turn can read any target task output. A lifetime that is
+            # unverified, or no longer the session's, makes this turn's collection ineligible.
             if getattr(model, "mode", None) in {"conversation", "supervised"}:
-                from .report_identity import canonical_engagement_uuid
-                current_engagement = await canonical_engagement_uuid(
+                from .operation_lifetime import verified_lifetime
+                lifetime = await verified_lifetime(
                     getattr(getattr(model, "mythic_client", None), "client", None),
-                    request.OperationID, create=True)
-                previous_engagement = getattr(model, "_report_engagement_uuid", None)
-                if previous_engagement is None:
-                    model._report_engagement_uuid = current_engagement
-                    if current_engagement is not None:
-                        await self._persist_session_settings(request, model)
-                model._report_engagement_at_turn = (
-                    current_engagement if current_engagement == model._report_engagement_uuid else None)
+                    request.OperationID, db_path=channel_session_db_path())
+                current = lifetime.operation_uuid
+                if current and getattr(model, "_operation_uuid", None) is None:
+                    model._operation_uuid = current
+                model._report_operation_uuid_at_turn = (
+                    current if current and current == getattr(model, "_operation_uuid", None) else None)
             # Reassert on reused sessions too; older in-memory sessions created before this field was wired
             # should gain controller-native HITL without requiring a process restart.
             model.command_name = "chat"

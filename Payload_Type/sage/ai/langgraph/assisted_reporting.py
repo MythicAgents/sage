@@ -194,7 +194,7 @@ def render_identity_report(records: Iterable[dict[str, Any]], *,
     """Render a bounded identity/access report from matched task records alone."""
     supplied = list(records)
     projection = project_observations(supplied)
-    scope = (f"operation {operation_scope[0]} engagement {operation_scope[1]}"
+    scope = (f"operation {operation_scope[0]} (Mythic operation UUID {operation_scope[1]})"
              if operation_scope else "this session")
     lines = ["### Runtime observations in supplied task scope", "",
              f"This report covers up to eight retained task observations from {scope}; it is not a complete inventory.", "",

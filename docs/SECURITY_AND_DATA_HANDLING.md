@@ -11,8 +11,8 @@ activity is issued as a Mythic payload task. Valid proof comes from Mythic task 
 credential-store state, or BloodHound facts derived from payload-collected artifacts.
 
 `/report` (also `/report identity`) renders bounded matched task observations Sage collected in assisted chats
-in the same Mythic operation engagement. Local evidence survives Sage restarts. A bounded
-read-only exact-operation engagement-marker check precedes retrieval; no task history scan,
+in the same Mythic operation lifetime. Local evidence survives Sage restarts. A bounded
+read-only check of the exact operation's Mythic operation UUID precedes retrieval; no task history scan,
 broad source sync, model call or new task occurs. Missing or changed identity makes sharing
 unavailable. Its facts and next checks are runtime-authored; it does not infer authenticated
 access from identity or membership.

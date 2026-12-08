@@ -20708,12 +20708,14 @@ class MythicTools:
             logger.warning(f"🗃️ [engagement-state] {self._ledger_binding_error}")
 
     async def _ensure_engagement_key(self) -> None:
-        """Bind this session's ledger to its explicit Mythic operation (numeric id + reset marker).
+        """Bind this session's ledger to its explicit Mythic operation lifetime (numeric id + Mythic's operation UUID).
 
         Native-chat sessions bind from their own ``operation_id``; never from a process-global key, another
-        operation's newest callback, or the first of several visible operations. An explicit SAGE_ENGAGEMENT_ID
-        namespace binds only isolated offline/evaluation sessions that have no operation. Anything absent,
-        ambiguous or unreadable leaves the ledger explicitly unavailable; nothing falls back to ``default``.
+        operation's newest callback, or the first of several visible operations. The UUID is verified on this
+        session's client, and a ledger saved before Sage used it is converted first (``operation_lifetime``). An
+        explicit SAGE_ENGAGEMENT_ID namespace binds only isolated offline/evaluation sessions that have no operation.
+        Anything absent, ambiguous or unreadable leaves the ledger explicitly unavailable; nothing falls back to
+        ``default``.
         """
         if getattr(self, "_ledger_binding", None) is not None:
             return
@@ -20727,26 +20729,30 @@ class MythicTools:
             if op_id is None:
                 self._ledger_binding_error = "engagement ledger unavailable: this session has no Mythic operation id"
                 return
+            resolved, lifetime = None, None
             try:
                 try:
                     from . import operation_context
                 except ImportError:
                     import operation_context
                 resolved = await operation_context.resolve_operation_by_id(self.client, op_id)
-                marker = await operation_context.get_or_create_engagement_uuid(self.client, op_id) if resolved else None
+                if resolved:
+                    lifetime = await self._verified_lifetime(op_id)
             except Exception as exc:
-                resolved, marker = None, None
                 logger.debug(f"engagement operation resolution failed: {exc}")
-            if not resolved or not marker:
+            if not resolved or lifetime is None or not lifetime.operation_uuid:
+                reason = getattr(lifetime, "reason", "") or "it could not be read"
                 self._ledger_binding_error = (
-                    f"engagement ledger unavailable: Mythic operation {op_id} or its engagement marker could not be read"
+                    f"engagement ledger unavailable: Mythic operation {op_id} or its operation UUID could not be "
+                    f"verified ({reason})"
                 )
                 return
             _, op_name = resolved
-            proposed = f"{operation_context.operation_key(op_name, op_id)}_{marker}"
+            proposed = f"{operation_context.operation_key(op_name, op_id)}_{lifetime.operation_uuid}"
             try:
-                binding = self._ledger_store().bind_operation(
-                    mythic_operation_id=op_id, marker_uuid=marker, display_name=op_name, proposed_key=proposed,
+                binding = self._ledger_store().bind_lifetime(
+                    mythic_operation_id=op_id, operation_uuid=lifetime.operation_uuid, display_name=op_name,
+                    proposed_key=proposed,
                 )
             except Exception as exc:
                 self._ledger_binding_error = f"engagement ledger unavailable: {exc}"
@@ -20755,6 +20761,7 @@ class MythicTools:
             self._ledger_binding = binding
             self._engagement_key = binding.engagement_key
             self._ledger_binding_error = ""
+            self._ledger_legacy_unavailable = bool(lifetime.legacy_unavailable)
             try:
                 facts = self._ledger_view().graph_facts
                 for graph_fact in reversed(facts):
@@ -20764,6 +20771,33 @@ class MythicTools:
                         break
             except Exception:
                 pass
+
+    async def _verified_lifetime(self, op_id: int):
+        """This client's verified operation lifetime, recorded in the ledger's own database."""
+        try:
+            from sage_chat.operation_lifetime import verified_lifetime
+        except ImportError:  # pragma: no cover - package-relative fallback
+            from ...sage_chat.operation_lifetime import verified_lifetime  # type: ignore
+        return await verified_lifetime(self.client, op_id, db_path=self._ledger_store().path)
+
+    async def _ledger_lifetime_current(self) -> bool:
+        """Whether a bound operation ledger still belongs to the operation lifetime Mythic reports now.
+
+        A warm session's binding outlives a Mythic reset; a reader that reuses it checks first. A namespace binding has
+        no Mythic lifetime and stays current."""
+        binding = getattr(self, "_ledger_binding", None)
+        if binding is None:
+            return False
+        if not binding.operation_uuid:
+            return bool(binding.namespace)
+        op_id = self._positive_operation_id()
+        if op_id is None or binding.mythic_operation_id != op_id:
+            return False
+        try:
+            lifetime = await self._verified_lifetime(op_id)
+        except Exception:
+            return False
+        return lifetime.operation_uuid == binding.operation_uuid
 
     def _require_ledger_binding(self):
         binding = getattr(self, "_ledger_binding", None)

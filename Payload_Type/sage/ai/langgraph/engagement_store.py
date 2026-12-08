@@ -89,6 +89,10 @@ class OperationBinding:
     namespace: str = ""
     display_name: str = ""
     database_path: str = ""
+    # Mythic's own ``operation.uuid`` for the lifetime this ledger belongs to ("" for a namespace or an unconverted
+    # ledger saved before Sage used it). ``marker_uuid`` is only the legacy engagement marker a converted ledger was
+    # first keyed by; its ``engagement_key`` keeps that marker, because stored mutation ids and proofs hash the key.
+    operation_uuid: str = ""
 
 
 @dataclass(frozen=True)
@@ -309,8 +313,10 @@ def default_database_path() -> Path:
     return database_path()
 
 
-_SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS esl_operations (
+# One row per ledger. A Mythic operation lifetime is identified by Mythic's ``operation.uuid``; a ledger saved before
+# Sage used it carries only its legacy engagement marker (``marker_uuid``) until the operation's one-time conversion
+# records the UUID beside it. A namespace row is an isolated offline/evaluation ledger and never has either.
+_OPERATIONS_TABLE = """CREATE TABLE IF NOT EXISTS esl_operations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         mythic_operation_id INTEGER,
         marker_uuid TEXT,
@@ -325,9 +331,13 @@ _SCHEMA = (
         schema_version INTEGER NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
+        operation_uuid TEXT UNIQUE CHECK (operation_uuid IS NULL OR length(operation_uuid) = 36),
         UNIQUE (mythic_operation_id, marker_uuid),
-        CHECK ((namespace IS NULL) <> (marker_uuid IS NULL))
-    )""",
+        CHECK ((namespace IS NULL) <> (marker_uuid IS NULL AND operation_uuid IS NULL)),
+        CHECK (operation_uuid IS NULL OR mythic_operation_id IS NOT NULL)
+    )"""
+_SCHEMA = (
+    _OPERATIONS_TABLE,
     """CREATE TABLE IF NOT EXISTS esl_rows (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         operation_id INTEGER NOT NULL REFERENCES esl_operations(id),
@@ -489,6 +499,41 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
 
 
+def _columns(connection: sqlite3.Connection, table: str) -> list[str]:
+    return [str(row[1]) for row in connection.execute(f"PRAGMA table_info({table})")]
+
+
+def upgrade_identity_layout(connection: sqlite3.Connection) -> bool:
+    """Give an ``esl_operations`` table from before operation UUIDs its ``operation_uuid`` column, once.
+
+    SQLite cannot change a table's CHECK constraint in place, so this is its documented rebuild: create the new
+    table, copy every row with its id, drop the old one, rename the new one, restore the AUTOINCREMENT sequence and
+    check every reference. Runs inside the caller's write transaction, which must have foreign keys off (a parent
+    table cannot be dropped otherwise). Ids, keys, children and history are unchanged. True when it rebuilt.
+    """
+    columns = _columns(connection, "esl_operations")
+    if not columns or "operation_uuid" in columns:
+        return False
+    if connection.execute("PRAGMA foreign_keys").fetchone()[0]:
+        raise LedgerUnavailable("the engagement ledger layout upgrade needs foreign keys off")
+    sequence = connection.execute("SELECT seq FROM sqlite_sequence WHERE name='esl_operations'").fetchone()
+    count = int(connection.execute("SELECT COUNT(*) FROM esl_operations").fetchone()[0])
+    connection.execute(_OPERATIONS_TABLE.replace("esl_operations", "esl_operations_identity_upgrade", 1))
+    names = ",".join(columns)
+    connection.execute(f"INSERT INTO esl_operations_identity_upgrade ({names}) SELECT {names} FROM esl_operations")
+    connection.execute("DROP TABLE esl_operations")
+    connection.execute("ALTER TABLE esl_operations_identity_upgrade RENAME TO esl_operations")
+    if sequence is not None:
+        connection.execute("UPDATE sqlite_sequence SET seq=max(seq, ?) WHERE name='esl_operations'", (sequence[0],))
+        if connection.execute("SELECT 1 FROM sqlite_sequence WHERE name='esl_operations'").fetchone() is None:
+            connection.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('esl_operations', ?)", (sequence[0],))
+    if int(connection.execute("SELECT COUNT(*) FROM esl_operations").fetchone()[0]) != count:
+        raise LedgerUnavailable("the engagement ledger layout upgrade did not keep every operation")
+    if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise LedgerUnavailable("the engagement ledger layout upgrade broke a reference")
+    return True
+
+
 class EngagementStore:
     """Operation-scoped ESL persistence over one SQLite file. Each call uses its own short connection."""
 
@@ -508,9 +553,13 @@ class EngagementStore:
             raise error_type(f"engagement ledger database {self.path} unavailable: {exc}") from exc
         try:
             if write and not self._schema_ready:
+                # Foreign keys are off only for this step: an older ``esl_operations`` is rebuilt in place.
+                connection.execute("PRAGMA foreign_keys=OFF")
                 connection.execute("BEGIN IMMEDIATE")
                 ensure_schema(connection)
+                upgrade_identity_layout(connection)
                 connection.execute("COMMIT")
+                connection.execute("PRAGMA foreign_keys=ON")
                 migrate_row_statuses(connection)
                 self._schema_ready = True
             connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -560,31 +609,40 @@ class EngagementStore:
         self._legacy_checked = signature
 
     # ── binding ───────────────────────────────────────────────────────────────────────────
-    def bind_operation(
-        self, *, mythic_operation_id: int, marker_uuid: str, display_name: str, proposed_key: str
+    def bind_lifetime(
+        self, *, mythic_operation_id: int, operation_uuid: str, display_name: str, proposed_key: str
     ) -> OperationBinding:
-        """Bind to one Mythic operation identity (numeric ID plus reset marker). The first canonical key is kept."""
+        """Bind to one Mythic operation lifetime by its ``operation.uuid``. The first canonical key is kept.
+
+        The caller passes a UUID it verified on the authenticated client. A converted ledger is selected by the UUID
+        its conversion recorded; otherwise a new one is created. Refused while this operation number still has a
+        ledger saved before Sage used the UUID and no conversion has been recorded for this lifetime: an empty ledger
+        is never bound over one that may be this operation's.
+        """
         if not isinstance(mythic_operation_id, int) or isinstance(mythic_operation_id, bool) or mythic_operation_id < 1:
             raise LedgerUnavailable("operation binding requires a positive Mythic operation id")
-        marker = _text(marker_uuid).strip().casefold()
-        if not marker:
-            raise LedgerUnavailable("operation binding requires the Mythic engagement marker")
+        lifetime = canonical_uuid(operation_uuid)
+        if not lifetime:
+            raise LedgerUnavailable("operation binding requires Mythic's operation UUID")
         self._assert_legacy_imported()
         stamp = now_iso()
         with self._transaction(write=True) as connection:
-            row = connection.execute(
-                "SELECT * FROM esl_operations WHERE mythic_operation_id=? AND marker_uuid=?",
-                (mythic_operation_id, marker),
-            ).fetchone()
+            row = connection.execute("SELECT * FROM esl_operations WHERE operation_uuid=?", (lifetime,)).fetchone()
+            if row is not None and row["mythic_operation_id"] != mythic_operation_id:
+                raise LedgerUnavailable("this operation UUID is bound to another Mythic operation's ledger")
             if row is None:
+                if _unconverted_ledgers(connection, mythic_operation_id) and not _lifetime_recorded(
+                        connection, mythic_operation_id, lifetime):
+                    raise LedgerUnavailable(
+                        "this operation's saved ledger has not been converted to Mythic's operation UUID yet"
+                    )
                 connection.execute(
-                    "INSERT INTO esl_operations (mythic_operation_id, marker_uuid, engagement_key, display_name, "
+                    "INSERT INTO esl_operations (mythic_operation_id, operation_uuid, engagement_key, display_name, "
                     "schema_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (mythic_operation_id, marker, proposed_key, display_name, SCHEMA_VERSION, stamp, stamp),
+                    (mythic_operation_id, lifetime, proposed_key, display_name, SCHEMA_VERSION, stamp, stamp),
                 )
                 row = connection.execute(
-                    "SELECT * FROM esl_operations WHERE mythic_operation_id=? AND marker_uuid=?",
-                    (mythic_operation_id, marker),
+                    "SELECT * FROM esl_operations WHERE operation_uuid=?", (lifetime,)
                 ).fetchone()
             elif display_name and row["display_name"] != display_name:
                 connection.execute(
@@ -633,21 +691,36 @@ class EngagementStore:
         finally:
             connection.close()
 
-    def operation_hop_count(self, mythic_operation_id: int, marker_uuid: str) -> int | None:
-        """Read-only: hop rows stored for one operation identity, or None when no ESL operation exists yet."""
-        if not self.path.exists():
+    def operation_hop_count(self, mythic_operation_id: int, operation_uuid: str) -> int | None:
+        """Read-only: hop rows of the ledger bound to one operation lifetime, or None when none is bound yet."""
+        return self._hop_count(int(mythic_operation_id), lifetime=canonical_uuid(operation_uuid))
+
+    def legacy_hop_count(self, mythic_operation_id: int, marker_uuid: str) -> int | None:
+        """Read-only: hop rows of a ledger saved before Sage used operation UUIDs, keyed by its engagement marker and
+        not converted yet; None when there is none."""
+        return self._hop_count(int(mythic_operation_id), marker=_text(marker_uuid).strip().casefold())
+
+    def _hop_count(self, mythic_operation_id: int, *, lifetime: str = "", marker: str = "") -> int | None:
+        if not self.path.exists() or not (lifetime or marker):
             return None
         connection = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_MS / 1000)
         try:
-            present = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='esl_operations'"
-            ).fetchone()
-            if not present:
+            columns = _columns(connection, "esl_operations")
+            if not columns:
                 return None
-            row = connection.execute(
-                "SELECT id FROM esl_operations WHERE mythic_operation_id=? AND marker_uuid=?",
-                (int(mythic_operation_id), _text(marker_uuid).strip().casefold()),
-            ).fetchone()
+            if lifetime:
+                if "operation_uuid" not in columns:
+                    return None
+                row = connection.execute(
+                    "SELECT id FROM esl_operations WHERE mythic_operation_id=? AND operation_uuid=?",
+                    (mythic_operation_id, lifetime),
+                ).fetchone()
+            else:
+                converted = " AND operation_uuid IS NULL" if "operation_uuid" in columns else ""
+                row = connection.execute(
+                    "SELECT id FROM esl_operations WHERE mythic_operation_id=? AND marker_uuid=?" + converted,
+                    (mythic_operation_id, marker),
+                ).fetchone()
             if row is None:
                 return None
             return int(connection.execute(
@@ -689,6 +762,8 @@ class EngagementStore:
         return digest.hexdigest()
 
     def _binding(self, row: sqlite3.Row, display_name: str) -> OperationBinding:
+        # An archived file from before operation UUIDs has no such column: it reads as unconverted.
+        lifetime = row["operation_uuid"] if "operation_uuid" in row.keys() else None
         return OperationBinding(
             store_operation_id=int(row["id"]),
             engagement_key=str(row["engagement_key"]),
@@ -697,6 +772,7 @@ class EngagementStore:
             namespace=row["namespace"] or "",
             display_name=display_name,
             database_path=str(self.path),
+            operation_uuid=lifetime or "",
         )
 
     # ── reads ─────────────────────────────────────────────────────────────────────────────
@@ -1483,6 +1559,72 @@ def _rollback(connection: sqlite3.Connection) -> None:
         pass
 
 
+_CANONICAL_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+
+
+def canonical_uuid(value: Any) -> str:
+    """The value when it is a canonical lowercase UUID, else "" (never repaired into one)."""
+    text = value if isinstance(value, str) else ""
+    return text if _CANONICAL_UUID.fullmatch(text) else ""
+
+
+def _unconverted_ledgers(connection: sqlite3.Connection, mythic_operation_id: int) -> list[int]:
+    """Ledger ids saved under this operation number before Sage used operation UUIDs and not yet converted."""
+    columns = _columns(connection, "esl_operations")
+    if not columns:
+        return []
+    converted = " AND operation_uuid IS NULL" if "operation_uuid" in columns else ""
+    return [int(row[0]) for row in connection.execute(
+        "SELECT id FROM esl_operations WHERE mythic_operation_id=? AND marker_uuid IS NOT NULL" + converted,
+        (int(mythic_operation_id),),
+    )]
+
+
+def _lifetime_recorded(connection: sqlite3.Connection, mythic_operation_id: int, operation_uuid: str) -> bool:
+    """Whether this database records the operation lifetime's one-time conversion (``sage_operation_lifetimes``)."""
+    if not connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sage_operation_lifetimes'"
+    ).fetchone():
+        return False
+    return connection.execute(
+        "SELECT 1 FROM sage_operation_lifetimes WHERE mythic_operation_id=? AND operation_uuid=?",
+        (int(mythic_operation_id), operation_uuid),
+    ).fetchone() is not None
+
+
+def unconverted_ledger_count(connection: sqlite3.Connection, mythic_operation_id: int) -> int:
+    """For the lifetime conversion: how many ledgers this operation number holds from before operation UUIDs."""
+    return len(_unconverted_ledgers(connection, mythic_operation_id))
+
+
+def convert_legacy_ledger(
+    connection: sqlite3.Connection, mythic_operation_id: int, marker_uuid: str, operation_uuid: str
+) -> int | None:
+    """Inside the caller's conversion transaction: record ``operation_uuid`` on the ledger keyed by this operation's
+    legacy marker. Its id, key, rows, numbers, events and hashes stay as they are. Returns that ledger's id, or None
+    when no ledger matches the marker. Raises ``LedgerUnavailable`` when the evidence conflicts."""
+    if not _columns(connection, "esl_operations"):
+        return None
+    upgrade_identity_layout(connection)
+    claimed = connection.execute(
+        "SELECT id, mythic_operation_id FROM esl_operations WHERE operation_uuid=?", (operation_uuid,)
+    ).fetchone()
+    row = connection.execute(
+        "SELECT id, operation_uuid FROM esl_operations WHERE mythic_operation_id=? AND marker_uuid=?",
+        (int(mythic_operation_id), marker_uuid),
+    ).fetchone()
+    if row is None:
+        if claimed is not None:
+            raise LedgerUnavailable("a ledger is already bound to this operation UUID before its conversion")
+        return None
+    if row["operation_uuid"] not in (None, operation_uuid):
+        raise LedgerUnavailable("this operation's saved ledger is already bound to another operation UUID")
+    if claimed is not None and int(claimed["id"]) != int(row["id"]):
+        raise LedgerUnavailable("a different ledger is already bound to this operation UUID")
+    connection.execute("UPDATE esl_operations SET operation_uuid=? WHERE id=?", (operation_uuid, int(row["id"])))
+    return int(row["id"])
+
+
 def _operation_row(connection: sqlite3.Connection, binding: OperationBinding) -> sqlite3.Row:
     row = connection.execute("SELECT * FROM esl_operations WHERE id=?", (binding.store_operation_id,)).fetchone()
     if row is None or str(row["engagement_key"]) != binding.engagement_key:
@@ -1901,6 +2043,7 @@ class LedgerSnapshot:
         identity = {
             "store_operation_id": self.binding.store_operation_id,
             "mythic_operation_id": self.binding.mythic_operation_id,
+            "operation_uuid": self.binding.operation_uuid,
             "marker_uuid": self.binding.marker_uuid,
             "namespace": self.binding.namespace,
             "display_name": self.binding.display_name,

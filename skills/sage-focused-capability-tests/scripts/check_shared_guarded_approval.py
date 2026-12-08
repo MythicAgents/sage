@@ -1020,7 +1020,7 @@ def reader_self_test() -> dict[str, Any]:
             legacy = Path(tmp) / f"{name}-legacy"
             legacy.mkdir()
             store = store_module.EngagementStore(Path(tmp) / f"{name}.db", legacy_dir=str(legacy))
-            binding = store.bind_operation(mythic_operation_id=1, marker_uuid=fixtures.MARKER_UUID,
+            binding = store.bind_lifetime(mythic_operation_id=1, operation_uuid=fixtures.MARKER_UUID,
                                            display_name="op", proposed_key=fixtures.ENGAGEMENT_KEY)
             if rows:
                 store.apply(binding, store_module.hop_mutations([], [copy.deepcopy(row) for row in rows]))

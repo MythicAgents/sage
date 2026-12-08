@@ -37,10 +37,22 @@ def _setup(tmp_path, monkeypatch):
     probe_database(tmp_path / "sage.db")
     monkeypatch.setattr(session, "next_channel_thread_id",
                         lambda request: f"{request.ChannelID}:generation:synthetic-report")
-    async def canonical(client, operation_id, *, create=False):
-        assert client is not None and operation_id == 1
-        return "11111111-1111-4111-8111-111111111111"
-    monkeypatch.setattr(report_identity, "canonical_engagement_uuid", canonical)
+    # Mythic's identity answers for operation 1 (synthetic rows in Mythic 4.0.15's shape); other queries pass through.
+    # The headless driver gives every channel one fixed operation lifetime; Mythic answers that same UUID here, as
+    # the deployed service reads one UUID for both the channel and its report.
+    from sage_chat.headless import HEADLESS_OPERATION_UUID
+    passthrough = report_identity.mythic.execute_custom_query
+
+    async def execute(client, query, variables=None):
+        if "SageOperationIdentity" not in query and "SageOperationLifetime" not in query:
+            return await passthrough(client, query, variables)
+        assert client is not None and variables == {"op": 1}, variables
+        answer = {"whoami": {"status": "success", "active": True, "deleted": False, "current_operation_id": 1},
+                  "operation": [{"id": 1, "uuid": HEADLESS_OPERATION_UUID}]}
+        if "SageOperationLifetime" in query:
+            answer["operationeventlog"] = []
+        return answer
+    monkeypatch.setattr(report_identity.mythic, "execute_custom_query", execute)
     monkeypatch.setattr(report_observations, "datetime", SimpleNamespace(
         now=lambda tz: datetime(2026, 1, 1, 0, 0, 2, tzinfo=timezone.utc)))
     monkeypatch.setattr(socket.socket, "connect", lambda *_: (_ for _ in ()).throw(AssertionError("network")))

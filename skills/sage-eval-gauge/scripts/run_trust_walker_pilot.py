@@ -2021,38 +2021,46 @@ class RuntimePilot:
         configured = os.environ.get("SAGE_DATABASE_PATH", "").strip()
         return Path(configured) if configured else Path(source_root) / "Payload_Type" / "sage" / "sage.db"
 
-    def _operation_marker(self) -> str | None:
-        """The current operation's Sage engagement marker, read from Mythic without minting one."""
-        from mythic import mythic
-        from ai.langgraph import operation_context
+    def _operation_lifetime_evidence(self) -> tuple[str | None, str, str | None]:
+        """The current operation's Mythic operation UUID and legacy engagement marker, read strictly in one query.
 
-        response = asyncio.run(mythic.execute_custom_query(
-            self.current_client, operation_context._MARKER_READ, variables={"op": int(self.current_operation_id)},
-        ))
-        rows = (response or {}).get("operationeventlog") or []
-        found = operation_context._UUID_RE.search(str(rows[0].get("message") or "")) if rows else None
-        return found.group(0) if found else None
+        Read-only: nothing is created in Mythic. ``(None, "unknown", None)`` when the UUID cannot be verified."""
+        from sage_chat.report_identity import lifetime_evidence
+
+        return asyncio.run(lifetime_evidence(self.current_client, int(self.current_operation_id)))
 
     def _assert_fresh_operation_ledger(self, arm: str) -> dict[str, Any]:
-        """Fresh start means the bound operation's ledger in sage.db holds no rows (file absence proves nothing).
+        """Fresh start means the operation lifetime's ledger in sage.db holds no rows (file absence proves nothing).
 
-        No marker means Sage has not bound this operation yet, so its ledger is necessarily empty.
+        The lifetime is Mythic's operation UUID; when it cannot be verified, freshness cannot be shown and the check
+        refuses. Until Sage records the lifetime in this database, a ledger saved under the operation's legacy
+        engagement marker would become this lifetime's on first use, so its rows count too.
         """
         from ai.langgraph import engagement_store
+        from sage_chat import operation_lifetime
 
-        marker = self._operation_marker()
+        operation_id = int(self.current_operation_id)
+        lifetime, marker_state, marker = self._operation_lifetime_evidence()
+        if not lifetime:
+            raise SetupInvariantError(f"operation {operation_id}'s Mythic operation UUID could not be verified")
         database = self._esl_database(arm)
+        store = engagement_store.EngagementStore(database, legacy_dir=os.devnull)
+        bound = store.operation_hop_count(operation_id, lifetime) or 0
+        recorded = operation_lifetime.recorded_lifetime(database, operation_id, lifetime)
+        legacy = 0
+        if recorded is None:
+            if marker_state not in ("present", "absent"):
+                raise SetupInvariantError(f"operation {operation_id}'s legacy engagement marker could not be read")
+            if marker:
+                legacy = store.legacy_hop_count(operation_id, marker) or 0
+        count = bound + legacy
         evidence = {"database": str(database), "operation_id": self.current_operation_id,
-                    "marker_present": bool(marker), "hop_rows": 0}
-        if marker:
-            count = engagement_store.EngagementStore(database, legacy_dir=os.devnull).operation_hop_count(
-                int(self.current_operation_id), marker,
+                    "operation_uuid_verified": True, "lifetime_recorded": recorded is not None,
+                    "legacy_marker_present": bool(marker) and recorded is None, "hop_rows": count}
+        if count:
+            raise SetupInvariantError(
+                f"engagement ledger for operation {self.current_operation_id} already holds {count} row(s)"
             )
-            evidence["hop_rows"] = count or 0
-            if count:
-                raise SetupInvariantError(
-                    f"engagement ledger for operation {self.current_operation_id} already holds {count} row(s)"
-                )
         return evidence
 
     def _fresh_engagement_state(self, arms: tuple[str, ...] | None = None) -> dict[str, Any]:
