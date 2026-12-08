@@ -106,15 +106,21 @@ read-only and returns a sanitized JSON dry run. If it reports
 If it reports `dry_run_missing_pair`, an exact live contract may allow one
 `-Apply -ExpectedGpoId <dry-run GUID>` invocation. The apply path verifies
 domain, OU, sole direct link, GPO identity, existing Registry pair and
-policy, and synchronized AD/SYSVOL versions. It uses `Set-GPRegistryValue`
-with the **existing** `AdmPwdEnabled=1` value to advance both computer-policy
-versions, then inserts the LAPS pair in GUID order and reads it back, preserving
-all existing pairs. [Microsoft's GPO search rules](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpol/b0e5c9e8-e858-4a7a-a94a-4a3d0a9d87a2)
-require that order. If the version does
-not advance exactly once, it stops before the extension-list write.
+policy, and synchronized AD/SYSVOL versions. The read-only result includes
+`expected_next_version` and `expected_extensions`. Apply repeats the
+pre-write reads and rejects changed identity, list, versions, file content or
+readable ACLs. It holds a checked, exclusive `GPT.INI` handle, sets the
+ordered LAPS pair and next computer version in one AD-object modification,
+then replaces only the file's `Version` digits while preserving its other
+bytes. [Microsoft's GPO search rules](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpol/b0e5c9e8-e858-4a7a-a94a-4a3d0a9d87a2)
+require CSE-GUID order. The user-version half is preserved.
 [Microsoft's GPO version rules](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpol/59bb540a-64f4-4c52-9c55-5ca2fd2c0270)
 require the computer-policy version in `GPT.INI` to advance with the AD
-version. An apply error is a stop, not permission to rerun the write.
+version. Success is only `applied_readback_passed` after another AD and file
+read. A failure returns JSON `failed_stop`, a fixed `failure_stage` and a
+sanitized `reason`; parse the status even if WinRM reports transport success.
+Any apply error, including a partial AD/file update, stops client refreshes
+and requires independent readback. It never permits an automatic retry.
 
 After independent readback and at most the contract's two computer-policy
 refreshes per member, feed one private in-memory JSON observation to

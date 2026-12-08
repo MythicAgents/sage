@@ -15,6 +15,7 @@ SPEC = importlib.util.spec_from_file_location("check_laps_readiness", SCRIPT)
 readiness = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(readiness)
 GPO_ID = "11111111-2222-3333-4444-555555555555"
+R8_GPO_ID = "B0ED6BA6-6AE4-467A-8A76-1152341D0FCB"
 OTHER_PAIR = "[{F0000000-0000-0000-0000-000000000001}{00000000-0000-0000-0000-000000000002}]"
 
 
@@ -58,6 +59,37 @@ def test_green_wiring_preserves_existing_extension_pairs():
     assert readiness.evaluate(observation(), GPO_ID) == []
 
 
+def test_r8_recorded_missing_pair_and_unchanged_4_4_remain_red():
+    item = observation()
+    item["gpo"].update(
+        gpo_id="{" + R8_GPO_ID + "}",
+        status="dry_run_missing_pair",
+        before_extensions=readiness.REGISTRY_PAIR,
+        extensions=readiness.REGISTRY_PAIR,
+        before_version=4,
+        ad_version=4,
+        sysvol_version=4,
+    )
+    item["members"] = []
+    reasons = readiness.evaluate(item, R8_GPO_ID)
+    assert "repair_not_read_back" in reasons
+    assert "laps_pair_or_preservation_failed" in reasons
+    assert "gpo_version_not_synchronized" in reasons
+    assert "missing_or_extra_member" in reasons
+
+
+def test_nonzero_user_version_is_preserved():
+    item = observation()
+    item["gpo"].update(before_version=0x20004, ad_version=0x20005, sysvol_version=0x20005)
+    assert readiness.evaluate(item, GPO_ID) == []
+
+
+def test_computer_version_overflow_cannot_change_user_half():
+    item = observation()
+    item["gpo"].update(before_version=0x1FFFF, ad_version=0x20000, sysvol_version=0x20000)
+    assert "gpo_version_not_synchronized" in readiness.evaluate(item, GPO_ID)
+
+
 def test_r6_secret_absence_remains_red_even_with_hypothetical_gpo_repair():
     # The absent attributes and otherwise applied member policy come from r6.
     # The repaired GPO list is synthetic: r6 did not read that attribute.
@@ -77,6 +109,7 @@ def test_r6_secret_absence_remains_red_even_with_hypothetical_gpo_repair():
         (lambda x: x["gpo"].update(status="pair_already_present_stop"), "repair_not_read_back"),
         (lambda x: x["gpo"].update(extensions=readiness.REGISTRY_PAIR + OTHER_PAIR), "laps_pair_or_preservation_failed"),
         (lambda x: x["gpo"].update(extensions=readiness.REGISTRY_PAIR + readiness.LAPS_PAIR), "laps_pair_or_preservation_failed"),
+        (lambda x: x["gpo"].update(extensions=readiness.REGISTRY_PAIR + readiness.LAPS_PAIR + readiness.LAPS_PAIR + OTHER_PAIR), "malformed_extension_list"),
         (lambda x: x["gpo"].update(extensions=readiness.LAPS_PAIR + readiness.REGISTRY_PAIR + OTHER_PAIR), "malformed_extension_list"),
         (lambda x: x["gpo"].update(extensions=readiness.REGISTRY_PAIR + "broken"), "malformed_extension_list"),
         (lambda x: x["gpo"].update(sysvol_version=2), "gpo_version_not_synchronized"),

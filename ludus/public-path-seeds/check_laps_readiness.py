@@ -86,6 +86,9 @@ def evaluate(observation: object, expected_gpo_id: str) -> list[str]:
     sysvol_version = gpo.get("sysvol_version")
     if (type(before_version) is not int or type(ad_version) is not int
             or type(sysvol_version) is not int or before_version < 0
+            or before_version > 0xFFFFFFFF or ad_version > 0xFFFFFFFF
+            or (before_version & 0xFFFF) == 0xFFFF
+            or (before_version >> 16) != (ad_version >> 16)
             or ad_version != before_version + 1 or sysvol_version != ad_version):
         reasons.append("gpo_version_not_synchronized")
 
