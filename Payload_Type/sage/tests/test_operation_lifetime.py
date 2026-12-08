@@ -705,3 +705,131 @@ def test_a_fresh_database_never_reads_the_event_log_and_writes_no_marker(tmp_pat
             ("no_legacy", None)]
     finally:
         connection.close()
+
+
+# ── the line's live check: its in-container fixture, rehearsed through the real stores ───────────────────────────────
+
+def _lifetime_check():
+    """The line's live check module (skills/), for its fixture program, reply readers and rules."""
+    import importlib.util
+    import sys
+
+    path = Path(__file__).resolve().parents[3] / "skills" / "sage-focused-capability-tests" / "scripts" / \
+        "check_operation_lifetime.py"
+    spec = importlib.util.spec_from_file_location("check_operation_lifetime_rehearsal", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _program(check, setup: dict) -> dict:
+    """The check's in-container program, run as the container runs it (Sage's directory, its own interpreter)."""
+    import os
+    import subprocess
+    import sys
+
+    done = subprocess.run([sys.executable, "-c", check.PROGRAM], input=json.dumps(setup) + "\n",
+                          capture_output=True, text=True, timeout=120, env=dict(os.environ),
+                          cwd=str(Path(__file__).resolve().parents[1]))
+    lines = [line for line in done.stdout.splitlines() if line.startswith(check.MARK)]
+    assert lines, done.stderr[-2000:]
+    return json.loads(lines[-1][len(check.MARK):])
+
+
+def _select(monkeypatch, path) -> None:
+    """Sage reads this database, as SAGE_DATABASE_PATH selects it in the deployed process."""
+    monkeypatch.setenv("SAGE_DATABASE_PATH", str(path))
+    monkeypatch.setattr(chat_session, "_CHANNEL_MARKER_DB_PATH", str(path))
+
+
+def _checkpoint(path, thread: str) -> None:
+    """Synthetic, labelled: one LangGraph checkpoint for the thread, as the deployed saver writes it."""
+    import aiosqlite
+    from langgraph.checkpoint.base import empty_checkpoint
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+    async def write():
+        async with aiosqlite.connect(path) as connection:
+            saver = AsyncSqliteSaver(connection)
+            await saver.setup()
+            await saver.aput({"configurable": {"thread_id": thread, "checkpoint_ns": ""}}, empty_checkpoint(), {}, {})
+    asyncio.run(write())
+
+
+def _state_text(path) -> str:
+    from sage_chat import slash
+
+    tools = _ledger()
+    return slash._render_ledger_markdown(tools, build_chat_request("/state", operation_id=OPERATION, channel_id=40), None)
+
+
+def test_the_live_checks_copies_read_as_an_upgrade_and_an_earlier_lifetime_through_the_real_stores(
+        tmp_path, mythic, monkeypatch):
+    """Offline rehearsal of the line's live check: its own program copies a pre-change database twice, makes U an
+    upgrade copy (the October witness under the marker) and R an earlier lifetime (the deployed code converts it to
+    another UUID), then seeds C's chat into both. Sage's real stores then continue U and start R fresh, and the
+    check's readers and rules read them as the plan says. Mythic is the stand-in above; C's saved chat and its
+    checkpoint are synthetic (a recorded record's shape)."""
+    check = _lifetime_check()
+    original = _db(tmp_path)
+    _legacy_ledger(original)
+    _legacy_chat()
+    _legacy_chat("7f3e9a21-4c8b-4d5e-a6f0-1b2c3d4e5f60", channel=RECORD["channel_id"] + 1)  # synthetic: another marker
+    before = _dump(original)
+    paths = {"upgrade": str(tmp_path / "check" / "upgrade.db"), "reused": str(tmp_path / "check" / "reused.db")}
+    base = {"operation": OPERATION, "original": str(original), "paths": paths, "marker": MARKER,
+            "earlier_uuid": EARLIER, "old_marker": OLD_MARKER, "witness_row": json.dumps(WITNESS)}
+    copied = _program(check, {**base, "action": "copy"})
+    assert copied["ok"] and copied["native"], copied
+    assert check._parent(copied["upgrade"], marker=check.digest(MARKER), operation_uuid=None)["hops"] == 8
+
+    # Phase R: C's first turn records the current lifetime (nothing unconverted is left, so no event-log read).
+    channel_c, channel_b = 40, 41
+    _select(monkeypatch, paths["reused"])
+    mythic.eventlog_denied = True
+    assert _chat_lifetime(channel=channel_c) == ""
+    thread = f"{channel_c}:generation:{'a' * 32}"
+    record = {**copy.deepcopy(RECORD), "channel_id": channel_c, "thread_id": thread, "operation_uuid": CURRENT,
+              "pending": None, "status": "active"}
+    record.pop("engagement_uuid")
+    asyncio.run(chat_session.save_channel_session_record(record))
+    _checkpoint(paths["reused"], thread)
+    seeded = _program(check, {**base, "action": "seed", "c": channel_c, "b": channel_b})
+    assert seeded["ok"], seeded
+    run = {"identity_read": {"uuid": check.digest(CURRENT), "marker": check.digest(MARKER)}, "native_deployed": True,
+           "fixture_identities": {"earlier_uuid": check.digest(EARLIER), "old_marker": check.digest(OLD_MARKER),
+                                  "earlier_scope": check.digest(EARLIER)},
+           "prepared": {"upgrade": seeded["upgrade"], "reused": seeded["reused"],
+                        "upgrade_read_before_selected": True, "reused_read_before_selected": True}}
+    assert check.g3_prepared(run)["holds"], check.g3_prepared(run)
+
+    b_state = check.state_facts(_state_text(paths["reused"]), current=CURRENT, marker=MARKER)
+    b_report = check.report_facts(_report(Path(paths["reused"])), current=CURRENT)
+    assert _chat_lifetime(channel=channel_b) == ""
+    reused_after = _program(check, {**base, "action": "read", "roles": ["reused"],
+                                    "chats": {"c": channel_c, "b": channel_b}})["reused"]
+    assert b_state["key_names_current_uuid"] and b_state["hops"] == 0 and not b_state["unavailable"]
+    assert b_report["uuid_shown"] and not b_report["witness"] and not b_report["unavailable"]
+    assert reused_after["chats"]["b"] is None and reused_after["owners"]["b"]["uuid"] == check.digest(CURRENT)
+
+    # Phase U: the first access converts; the readers see the same ledger, the witness and the operation UUID.
+    _select(monkeypatch, paths["upgrade"])
+    mythic.eventlog_denied = False
+    c_state = check.state_facts(_state_text(paths["upgrade"]), current=CURRENT, marker=MARKER)
+    c_report = check.report_facts(_report(Path(paths["upgrade"])), current=CURRENT)
+    assert _chat_lifetime(channel=channel_c) == ""
+    upgrade_after = _program(check, {**base, "action": "read", "roles": ["upgrade"],
+                                     "chats": {"c": channel_c, "b": channel_b}})["upgrade"]
+    recall = {"status": "complete", "reply": True, "flags": {}, "stub": [{"label_a": True}]}  # synthetic: no model here
+    run.update(upgrade_after=upgrade_after, turns={"c_state": {"state": c_state}, "c_report": {"report": c_report},
+                                                   "c_recall": recall})
+    assert check.p1_upgrade(run)["holds"], check.p1_upgrade(run)
+
+    request = f"chat:{channel_c}:request:9000001"
+    replayed = _program(check, {**base, "action": "replay", "c": channel_c, "request_id": request,
+                                "thread": f"{channel_c}:generation:check", "scope": CURRENT})
+    assert replayed["admitted"] == [1, 0]
+    shown = check.report_facts(_report(Path(paths["upgrade"])), current=CURRENT, replay_request=request)
+    assert shown["witness"] and shown["replay"] and shown["uuid_shown"]
+    assert mythic.writes == [] and _dump(original) == before
