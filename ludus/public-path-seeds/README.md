@@ -142,6 +142,14 @@ sanitized `reason`; parse the status even if WinRM reports transport success.
 Any apply error, including a partial AD/file update, stops client refreshes
 and requires independent readback. It never permits an automatic retry.
 
+For this exact isolated range, select power changes by the five full VM names,
+including `SAGEB2LAPS-router-debian11-x64`. The deployed Ludus 2.0.6 server
+can report success while ignoring numeric VM IDs. After each power change,
+pipe a fresh authenticated `ludus --json -r SAGEB2LAPS range list` result to
+`check_laps_range_state.py --expect-power on` or `off`. It requires range 17,
+the exact five name/ID pairs, `SUCCESS`, and all five power bits; a successful
+power command alone does not satisfy that check.
+
 Run `read_laps_gpo.ps1` with the preview's GPO ID through a separately verified
 DC01 WinRM session after the role finishes. It performs only fresh AD,
 Group Policy and SYSVOL reads and emits the `independent_gpo` object. Its
