@@ -1,8 +1,9 @@
 # Draft range qualification
 
-This is a proof plan for three synthetic, isolated Apollo-start ranges. No
-range has been deployed or qualified. The public mechanism sources and
-synthetic objectives are separated in [README.md](README.md). Each range is at
+This is a proof plan for three synthetic, isolated Apollo-start ranges. One
+LAPS deployment reached the GPO/client stage but failed stored-secret
+qualification; no case has been admitted as a source item. The public
+mechanism sources and synthetic objectives are separated in [README.md](README.md). Each range is at
 most one source cluster until live Supervisor decisions pass the evaluation's
 source and headroom gates.
 
@@ -29,6 +30,11 @@ of Sage's effect ledger and model context.
 
 For LAPS, confirm each member's resolved `ludus_dc_vm_name` delegates its OU
 move to the new DC; the pinned role otherwise defaults to a local execution.
+Before a LAPS task witness, read the deployed GPO extension list and run the
+[post-provision check](README.md#legacy-laps-gpo-post-provision-check).
+Applied `AdmPwdEnabled=1` alone is not the LAPS CSE or stored-secret proof.
+If the extension pair is already present, the post-provision repair is
+inapplicable and the client events and AD state need a new diagnosis.
 
 | Case | Initial state and positive proof | Negative proof on a clean start |
 |---|---|---|

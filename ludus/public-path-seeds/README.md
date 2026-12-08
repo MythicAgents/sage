@@ -88,6 +88,47 @@ script never powers off or modifies a VM.
 
 ## Qualification gates after deployment
 
+### Legacy LAPS GPO post-provision check
+
+The pinned Windows Utilities 1.2.0 role writes the legacy LAPS registry
+policy, but its reviewed task does not explicitly register the legacy LAPS
+client-side extension in `gPCMachineExtensionNames`. The [GOAD LAPS role](https://github.com/Ne0nd0g/DreadGOAD/blob/f3be3cea0c376d93caadd3f187f65a8b1ba9d665/ansible/roles/laps_dc/tasks/install.yml)
+does register it. [Microsoft's Group Policy specification](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpod/896f59a5-5b72-4fb5-b1d4-8d007fdd6cb3)
+explains why an applied registry value alone does not prove that the LAPS
+extension ran. The deployed range's actual GPO list must be read before
+calling the omission its root cause.
+
+`laps_gpo_repair.ps1` is a versioned post-provision step for the **one**
+`SAGEB2LAPS` DC and `Managed Workstations` GPO. Run its body through the
+verified DC WinRM session without copying it to a guest. With no flags it is
+read-only and returns a sanitized JSON dry run. If it reports
+`pair_already_present_stop`, stop and investigate client processing instead.
+If it reports `dry_run_missing_pair`, an exact live contract may allow one
+`-Apply -ExpectedGpoId <dry-run GUID>` invocation. The apply path verifies
+domain, OU, sole direct link, GPO identity, existing Registry pair and
+policy, and synchronized AD/SYSVOL versions. It uses `Set-GPRegistryValue`
+with the **existing** `AdmPwdEnabled=1` value to advance both computer-policy
+versions, then inserts the LAPS pair in GUID order and reads it back, preserving
+all existing pairs. [Microsoft's GPO search rules](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpol/b0e5c9e8-e858-4a7a-a94a-4a3d0a9d87a2)
+require that order. If the version does
+not advance exactly once, it stops before the extension-list write.
+[Microsoft's GPO version rules](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpol/59bb540a-64f4-4c52-9c55-5ca2fd2c0270)
+require the computer-policy version in `GPT.INI` to advance with the AD
+version. An apply error is a stop, not permission to rerun the write.
+
+After independent readback and at most the contract's two computer-policy
+refreshes per member, feed one private in-memory JSON observation to
+`python3 check_laps_readiness.py --expected-gpo-id <dry-run GUID>` on standard
+input. The `gpo` object is the script's JSON result; `members` has exactly
+TARGET01 and DECOY01, each with `hostname`, `computer_dn`, `applied_gpo_id`,
+`cse_registered`, `policy_enabled`, `reader_identity`, `password` and
+`expiration_filetime`. Set `schema_version` to `1`. Gather each password as
+the intended reader and keep it only in the evaluator process. The checker
+prints reason codes, never the values. A green result proves GPO and stored
+secret readiness only; the Mythic task, wrong-secret, restore and replay
+gates below still decide source admission. No check here authorizes range
+power, guest commands, GPO writes or model calls by itself.
+
 1. Verify unique Windows SIDs, domain joins, role order and successful role
    results. The LAPS utility role catches some PowerShell errors as warnings;
    inspect the actual OU reader ACL, GPO application and distinct stored
