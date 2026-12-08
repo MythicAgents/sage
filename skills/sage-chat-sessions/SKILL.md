@@ -154,6 +154,30 @@ skills/sage-chat-sessions/batteries/raw-step-v2.json`, one fresh channel per run
   fails, else `not-run` when P2 did not run, else `pass`. It refuses mixed protocols, battery or grader hashes,
   repeated labels and a series that is not 15 segment runs.
 
+## Ghostwriter drafting live check
+
+`scripts/check_ghostwriter_drafts.py` is the live check for `/report ghostwriter` against a container Sage and a
+Ghostwriter test report. It writes to that report only (Sage's drafts and one consultant edit), never to the findings
+library, and creates no Mythic task. Each step runs only with the operator's live authority:
+
+```bash
+.venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_drafts.py readiness --ghostwriter-url <url> --report-id <id> --record <run dir>/readiness.json
+.venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_drafts.py record-probe --ghostwriter-url <url> --report-id <id> --record <run dir>/probe.json
+.venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_drafts.py dry-run --ghostwriter-url <url> --report-id <id> --commit <branch commit> --expectations <file> --expectations-sha256 <digest> --record <run dir>/dry-run.json
+.venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_drafts.py attempt --ghostwriter-url <url> --report-id <id> --commit <branch commit> --expectations <file> --expectations-sha256 <digest> --record <run dir>/attempt.json
+```
+
+- The Ghostwriter token comes from `SAGE_CHECK_GHOSTWRITER_TOKEN` in the operator's own shell, or a no-echo prompt.
+  It is never printed or written. The Mythic user the checker logs in as must hold the same token as the user secret
+  `GHOSTWRITER_API_KEY`, because the chat side reads it from there.
+- `ghostwriter_container_probe.py` runs inside the container (`docker exec -i`) to read the operation lifetime's
+  ledger read-only and run the deployed projection and model step. `record-probe` and the attempt's negative-control
+  arm each make one model call on the container's own route. The probe saves its model input and raw response for
+  recorded fixture rows; the attempt records booleans, counts and ids, never a credential value.
+- G1 compares the container's copy of every runtime file the branch changed (`dev...<commit>`) with that commit. A
+  local deploy does not stamp `SAGE_GIT_COMMIT`; a stamp, when present, must agree. P4's impact names default to the
+  GOAD range's; another range passes `--impact-terms <json>`, and the record names the source.
+
 ## Boundaries
 
 - **Approvals stay separate.** A supervised guarded action pauses for HITL. `chat_sessions.py` does not
