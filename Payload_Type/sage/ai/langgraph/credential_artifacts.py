@@ -28,6 +28,11 @@ import ast
 import re
 from typing import Any
 
+try:
+    from . import secret_redaction
+except ImportError:  # pragma: no cover - flat import for tests on sys.path
+    import secret_redaction  # type: ignore
+
 # Techniques whose `achieved` record is gated on a real credential artifact in the output. Other
 # techniques must opt in to their own verifier sets below; do not use "task completed" as an artifact.
 CREDENTIAL_TECHNIQUES: set[str] = {"dcsync", "dcsync-user", "lsass-dump"}
@@ -75,17 +80,9 @@ _MATERIAL_LABELS = (
     ),
 )
 
-_SECRET_LABEL_VALUE = re.compile(
-    r"((?:hash\s+ntlm|\bntlm(?:-\s*\d+)?|aes256[_-]?hmac[^\n:]*|aes128[_-]?hmac[^\n:]*|"
-    r"rc4[_-]?hmac[^\n:]*)\s*:\s*)([0-9a-fA-F]{8,64})(?:\s*\n\s*([0-9a-fA-F]{8,64}))?",
-    re.IGNORECASE,
-)
-
-# secretsdump / impacket style:  DOMAIN\user:rid:lmhash:nthash:::   The NT hash (4th colon field) is the
-# usable secret — the LM field is almost always the empty-LM constant in modern AD, so we validate the NT.
-_SECRETSDUMP_LINE = re.compile(
-    r"^[^\s:]+:\d+:[0-9a-fA-F]{32}:([0-9a-fA-F]{32}):::", re.MULTILINE
-)
+# The label and secretsdump patterns live with Sage's other redaction patterns (secret_redaction).
+_SECRET_LABEL_VALUE = secret_redaction.SECRET_LABEL_VALUE
+_SECRETSDUMP_LINE = secret_redaction.SECRETSDUMP_LINE
 
 # Hashes that match the shape but are NOT a usable secret: the empty-LM constant, the blank-password NT
 # hash, and any all-zero value. Forging with these is the same phantom-credential failure mode in softer
@@ -225,23 +222,7 @@ def extract_credential_material(output, account: str = "", realm: str = "") -> l
 
 def redact_credential_material(output) -> str:
     """Redact label-anchored credential values from operator-visible previews."""
-    text = _text(output)
-
-    def repl(match: re.Match) -> str:
-        return f"{match.group(1)}<redacted>"
-
-    redacted = _SECRET_LABEL_VALUE.sub(repl, text)
-
-    def secretsdump_repl(match: re.Match) -> str:
-        # Redact by the captured span, NOT by value: in a `user:rid:LM:NT:::` line the LM field precedes
-        # NT, so a value-based `.replace(NT, ..., 1)` would redact the FIRST equal hex (the LM) and leave
-        # the real NT secret visible whenever LM == NT (or NT recurs left of its field).
-        line = match.group(0)
-        start, end = match.span(1)
-        rel_start, rel_end = start - match.start(), end - match.start()
-        return line[:rel_start] + "<redacted>" + line[rel_end:]
-
-    return _SECRETSDUMP_LINE.sub(secretsdump_repl, redacted)
+    return secret_redaction.redact_labelled_material(_text(output))
 
 
 def extract_credential_probe(output) -> dict:

@@ -17360,34 +17360,11 @@ class MythicTools:
         return text[-limit:]
 
     def _capability_executor_redact_text(self, value) -> str:
-        text = self._capability_text(value)
-        if not text:
-            return ""
-        text = re.sub(
-            r"(?is)(base64\(ticket\.kirbi\)\s*:\s*)([A-Za-z0-9+/=\s\\\/]{64,})",
-            r"\1<kerberos_ticket_base64>",
-            text,
-        )
-        text = re.sub(
-            r"(?is)([\"']?(?:ticket|credential|base64ticket|ticket_base64)[\"']?\s*[:=]\s*[\"'])([A-Za-z0-9+/=\\\/]{80,})([\"'])",
-            r"\1<kerberos_ticket_base64>\3",
-            text,
-        )
-        text = re.sub(
-            r"(?<![A-Za-z0-9+/=\\\/])(?:[A-Za-z0-9+/=\\\/]{160,})(?![A-Za-z0-9+/=\\\/])",
-            "<base64_blob>",
-            text,
-        )
-        text = re.sub(
-            r"(?i)(/(?:aes256|aes128|rc4|ntlm|password):)([^\s\"']+)",
-            r"\1<secret>",
-            text,
-        )
-        text = re.sub(r"(?i)(\$pfxsecret\s*=\s*')((?:''|[^'])*)(')", r"\1<secret>\3", text)
-        text = re.sub(r"(?i)\bsagepfx-v1-[a-z0-9_-]+\b", "<secret>", text)
-        text = re.sub(r"(?i)\b[0-9a-f]{64}\b", "<hex64_secret>", text)
-        text = re.sub(r"(?i)\b[0-9a-f]{32}\b", "<hex32_secret>", text)
-        return text
+        try:
+            from . import secret_redaction
+        except ImportError:  # pragma: no cover - flat import for tests on sys.path
+            import secret_redaction  # type: ignore
+        return secret_redaction.redact_executor_text(self._capability_text(value))
 
     def _capability_achieved_effects(self) -> set[str]:
         effects: set[str] = set()
