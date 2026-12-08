@@ -12,6 +12,7 @@ import re
 import ssl
 from dataclasses import asdict, dataclass
 from typing import Any, Iterable
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -211,3 +212,78 @@ class GhostwriterClient:
 
     async def set_tags(self, finding_id: int, tags: Iterable[str]) -> None:
         await self._op("SageSetTags", model=REPORT_FINDING_MODEL, id=int(finding_id), tags=list(tags))
+
+
+# --- settings (per-chat option, then the operator's user secret, then environment; the token is a secret only) ----
+
+SETTING_URL = "GHOSTWRITER_URL"
+SETTING_REPORT = "GHOSTWRITER_REPORT_ID"
+SETTING_TOKEN = "GHOSTWRITER_API_KEY"
+
+
+@dataclass(frozen=True)
+class Settings:
+    url: str
+    report_id: int | None
+    token: str
+    sources: dict
+    problems: tuple[str, ...]
+
+    @property
+    def ready(self) -> bool:
+        return not self.problems
+
+
+def resolve_settings(request: Any) -> Settings:
+    """Where Ghostwriter is, which report, and the requesting operator's own token (their Mythic user secret)."""
+    from mythic_container.ChatBase import ChatConfigView, ChatSecretView
+    try:
+        from .config import _resolve_with_source
+    except ImportError:  # pragma: no cover
+        from sage_chat.config import _resolve_with_source  # type: ignore
+
+    config, secrets = ChatConfigView.from_request(request), ChatSecretView.from_request(request)
+    url, url_source = _resolve_with_source(config, secrets, SETTING_URL, env_key=SETTING_URL)
+    report, report_source = _resolve_with_source(config, secrets, SETTING_REPORT, env_key=SETTING_REPORT)
+    token = (secrets.text(SETTING_TOKEN, "") if secrets.has(SETTING_TOKEN) else "").strip()
+    problems = []
+    url = url.strip().rstrip("/")
+    if not url:
+        problems.append(f"{SETTING_URL} is unset (a chat option, a user secret or an environment variable)")
+    else:
+        parts = urlsplit(url)
+        if (parts.scheme != "https" or not parts.hostname or parts.username or parts.password
+                or parts.path not in {"", "/"} or parts.query or parts.fragment):
+            problems.append(f"{SETTING_URL} must be an https address with no path, e.g. https://ghostwriter.example")
+    report_id = int(report) if report.strip().isdigit() and int(report) > 0 else None
+    if report_id is None:
+        problems.append(f"{SETTING_REPORT} is unset or not a report number" if report.strip()
+                        else f"{SETTING_REPORT} is unset (a chat option, a user secret or an environment variable)")
+    if not token:
+        problems.append(f"{SETTING_TOKEN} is unset: add your Ghostwriter API token in Mythic under "
+                        "Settings → My Settings → Secrets")
+    sources = {SETTING_URL: url_source, SETTING_REPORT: report_source,
+               SETTING_TOKEN: "user-secret" if token else "unset"}
+    return Settings(url, report_id, token, sources, tuple(problems))
+
+
+def render_check(settings: Settings, status: CheckStatus | None, *, error: str = "") -> str:
+    """Statuses, the role and counts only. Never the token."""
+    lines = ["**Ghostwriter check**", "", "| Item | Status |", "| --- | --- |"]
+    lines.append(f"| {SETTING_URL} | {settings.url or 'unset'} ({settings.sources[SETTING_URL]}) |")
+    lines.append(f"| {SETTING_REPORT} | {settings.report_id or 'unset'} ({settings.sources[SETTING_REPORT]}) |")
+    lines.append(f"| {SETTING_TOKEN} | {'set' if settings.token else 'unset'} ({settings.sources[SETTING_TOKEN]}) |")
+    if status is not None:
+        lines.append(f"| Ghostwriter role | {status.role or 'unknown'} |")
+        lines.append(f"| Report {settings.report_id} visible | {'yes' if status.report_visible else 'no'} |")
+        lines.append(f"| Findings library entries | {status.library_count} |")
+        lines.append("| Required operations | " + ("all present" if not status.missing_operations
+                                                    else "missing: " + ", ".join(status.missing_operations)) + " |")
+    lines.append("")
+    lines += [f"- {problem}" for problem in settings.problems]
+    if error:
+        lines.append(f"- Ghostwriter did not answer the check: {error}")
+    if settings.ready and status is not None and not error:
+        ready = status.report_visible and status.library_count > 0 and not status.missing_operations
+        lines.append("Ready to draft." if ready else "Not ready to draft yet.")
+    return "\n".join(lines).strip()

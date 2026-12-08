@@ -325,6 +325,26 @@ _CONFIG_OPTIONS = [
             "own .env."
         ),
     ),
+    # Ghostwriter report drafting (/report ghostwriter). The operator's own API token is a user secret only
+    # (GHOSTWRITER_API_KEY), never a channel option, so it stays out of plaintext channel config.
+    ChatModelConfigurationOption(
+        Name="GHOSTWRITER_URL",
+        DisplayName="Ghostwriter URL",
+        Type=OptType.String,
+        Description=(
+            "[OPTIONAL] Ghostwriter's https address, e.g. https://ghostwriter.example, for /report ghostwriter. "
+            "Your own Ghostwriter API token goes in Mythic under Settings, My Settings, Secrets, as "
+            "GHOSTWRITER_API_KEY."
+        ),
+        Required=False,
+    ),
+    ChatModelConfigurationOption(
+        Name="GHOSTWRITER_REPORT_ID",
+        DisplayName="Ghostwriter Report ID",
+        Type=OptType.String,
+        Description="[OPTIONAL] The number of the Ghostwriter report that /report ghostwriter drafts findings into.",
+        Required=False,
+    ),
     ChatModelConfigurationOption(
         Name="BLOODHOUND_TOKEN_ID",
         DisplayName="BloodHound Token ID",
@@ -455,6 +475,9 @@ SAGE_MODELS = [
                 "BLOODHOUND_URL",
                 "BLOODHOUND_TOKEN_ID",
                 "BLOODHOUND_TOKEN_KEY",
+                "GHOSTWRITER_URL",
+                "GHOSTWRITER_REPORT_ID",
+                "GHOSTWRITER_API_KEY",
             ],
             RequiredChannelAPITokenScopes=_CHANNEL_TOKEN_SCOPES,
             SlashCommands=SAGE_SLASH_COMMANDS,

@@ -50,7 +50,11 @@ SAGE_SLASH_COMMANDS = [
     _WATCHER_COMMAND,
     ChatSlashCommandDefinition(
         Name="report",
-        Description="Show retained identity observations from this operation engagement: /report (or /report identity).",
+        Description=(
+            "Show retained identity observations from this operation engagement: /report (or /report identity). "
+            "Draft Ghostwriter report findings from proven weaknesses: /report ghostwriter (check: "
+            "/report ghostwriter check)."
+        ),
     ),
     ChatSlashCommandDefinition(Name="state", Description="Show or correct the shared engagement state ledger: /state, /state reconcile|remove|restore|invalidate|objective|wipe."),
     ChatSlashCommandDefinition(Name="list", Description="List active Sage chat sessions."),
@@ -243,11 +247,21 @@ def _handle_mode(model: Any, arg: str) -> str:
     )
 
 
+_REPORT_USAGE = (
+    "Usage: `/report` or `/report identity` — show this operation engagement's retained identity report · "
+    "`/report ghostwriter` — draft one Ghostwriter report finding per weakness Sage proved · "
+    "`/report ghostwriter check` — check the Ghostwriter settings without writing anything."
+)
+
+
 async def _handle_report(chat: Any, request: ChatRequest, model: Any, arg: str) -> str:
-    if arg.strip() not in {"", "identity"}:
-        return "Usage: `/report` or `/report identity` — show this operation engagement's retained identity report."
+    sub = arg.strip()
+    if sub not in {"", "identity", "ghostwriter", "ghostwriter check"}:
+        return _REPORT_USAGE
     if model is not None and getattr(model, "mode", None) not in {"conversation", "supervised"}:
         return "`/report` is available only in conversation or supervised mode."
+    if sub.startswith("ghostwriter"):
+        return await chat.handle_ghostwriter_report(request, model, check=sub == "ghostwriter check")
     return await chat.handle_identity_report(request, model)
 
 
@@ -1205,7 +1219,7 @@ async def handle_slash(chat: Any, request: ChatRequest, model: Any, response_key
     else:
         text = (
             "Unknown Sage slash command. Available commands: `/findings`, `/watcher`, `/state`, "
-            "`/report [identity]`, `/list`, `/tools`, `/mode`, `/goal`, `/model`, `/stop`, `/mcp`, `/bloodhound`, "
+            "`/report [identity|ghostwriter [check]]`, `/list`, `/tools`, `/mode`, `/goal`, `/model`, `/stop`, `/mcp`, `/bloodhound`, "
             "`/sandbox`, and `/acp`."
         )
     await chat.send_complete(request, response_key, content=text, complete_request=True)

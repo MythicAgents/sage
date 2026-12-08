@@ -187,6 +187,11 @@ def _chain(start: Iterable[ProofRow], candidates: list[ProofRow], stop: set[int]
     return sorted(added.values(), key=lambda row: row.number)
 
 
+def proof_callback_ids(hops: Iterable[Any]) -> set[str]:
+    """The callbacks the rows' proofs name, so the caller can read their identities before projecting."""
+    return {row.callback_id for row in (_proof_row(hop) for hop in hops) if row.callback_id}
+
+
 def project(
     hops: Iterable[Any],
     graph_facts: Iterable[Any],

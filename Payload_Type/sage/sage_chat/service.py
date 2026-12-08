@@ -717,6 +717,66 @@ class SageChat(Chat):
             logger.warning("Identity report unavailable (%s)", type(exc).__name__)
             return unavailable
 
+    async def handle_ghostwriter_report(self, request: ChatRequest, model: Any | None, *,
+                                        check: bool = False) -> str:
+        """Draft one Ghostwriter report finding per weakness this operation's ledger proves, as the operator.
+
+        `check` is read-only: settings and where each came from, the token's role, the report's visibility, the
+        library's size and the schema's operations. Unconfigured, nothing is called. The token is never shown.
+        """
+        mode = getattr(model, "mode", None)
+        if model is None:
+            try:
+                mode = build_model_kwargs(request)["mode"]
+            except Exception:
+                return "Ghostwriter drafting is unavailable: this channel's mode could not be read."
+        if mode not in {"conversation", "supervised"}:
+            return "`/report ghostwriter` is available only in conversation or supervised mode."
+        from .ghostwriter_client import GhostwriterClient, GhostwriterError, render_check, resolve_settings
+        settings = resolve_settings(request)
+        if check:
+            if not settings.ready:
+                return render_check(settings, None)
+            try:
+                status = await GhostwriterClient(settings.url, settings.token).check(report_id=settings.report_id)
+            except GhostwriterError as exc:
+                return render_check(settings, None, error=str(exc))
+            return render_check(settings, status)
+        if not settings.ready:
+            return ("Ghostwriter is not configured, so nothing was drafted. `/report ghostwriter check` shows each "
+                    "setting.\n\n" + "\n".join(f"- {problem}" for problem in settings.problems))
+        try:
+            from ai.langgraph.weakness_projection import proof_callback_ids, project
+            from .config import init_chat_model_from_profile, resolve_llm_profile
+            from .ghostwriter_drafts import DraftTable, MythicEvidence, draft_findings, render_reply
+            from .slash import _resolve_chat_ledger
+            tools = await _resolve_chat_ledger(model, request)
+            binding = getattr(tools, "_ledger_binding", None)
+            operation_uuid = str(getattr(binding, "operation_uuid", "") or "")
+            if tools is None or not operation_uuid:
+                return ("Ghostwriter drafting is unavailable: this operation's engagement ledger could not be read "
+                        "for its current lifetime.")
+            evidence = MythicEvidence(tools, request.OperationID)
+            view = tools._ledger_view()
+            identities = await evidence.callback_identities(proof_callback_ids(view.hops))
+            projection = project(view.hops, view.graph_facts, binding.engagement_key,
+                                 callback_identities=identities)
+            table = DraftTable(self._operation_memory().store, request.OperationID, operation_uuid,
+                               settings.report_id)
+
+            async def invoke(messages):
+                return await init_chat_model_from_profile(resolve_llm_profile(request)).ainvoke(messages)
+
+            report = await draft_findings(projection, client=GhostwriterClient(settings.url, settings.token),
+                                          table=table, evidence=evidence, invoke_model=invoke,
+                                          report_id=settings.report_id)
+            return render_reply(report, report_id=settings.report_id)
+        except GhostwriterError as exc:
+            return f"Ghostwriter drafting stopped: {exc}"
+        except Exception as exc:
+            logger.warning("Ghostwriter drafting unavailable (%s)", type(exc).__name__)
+            return f"Ghostwriter drafting is unavailable ({type(exc).__name__})."
+
     async def on_container_start(
         self, message: ContainerOnStartMessage
     ) -> ContainerOnStartMessageResponse:
