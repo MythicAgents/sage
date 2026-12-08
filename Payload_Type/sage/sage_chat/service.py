@@ -188,6 +188,19 @@ def _nonempty_native_response_text(value: Any) -> str:
     return text if text.strip() else ""
 
 
+def _earlier_context_message(request: ChatRequest) -> bool:
+    """Mythic's context for this request holds a message sent before it in this channel (a lower message id; any
+    other message when the ids cannot be compared)."""
+    current_id = getattr(request, "RequestMessageID", None)
+    for message in getattr(request, "Context", ()) or ():
+        message_id = getattr(message, "ID", None)
+        if not message_id or message_id == current_id:
+            continue
+        if type(message_id) is not int or type(current_id) is not int or message_id < current_id:
+            return True
+    return False
+
+
 def _channel_has_prior_context(request: ChatRequest) -> bool:
     """Detect an existing native channel from Mythic's persisted message context.
 
@@ -1959,6 +1972,7 @@ class SageChat(Chat):
         operation_id, channel_id = int(request.OperationID), int(request.ChannelID)
         current = await self._read_operation_uuid(request)
         if not current:
+            await self._note_unserved_request(request)
             return identity_unavailable_notice("Mythic did not return this operation's identity")
         _VERIFIED_OPERATION_UUIDS[operation_id] = current
         request._sage_operation_uuid = current
@@ -2014,6 +2028,21 @@ class SageChat(Chat):
         return await bind_channel_owner(int(request.OperationID), int(request.ChannelID), current,
                                         thread_id=thread_id or None)
 
+    async def _note_unserved_request(self, request: ChatRequest) -> None:
+        """A request answered only with an identity notice served nothing. On numbers that hold nothing saved, with no
+        earlier message in Mythic's context, record that (the existing new-channel mark), so the operator's resend
+        runs as the new channel it is instead of counting this request as an earlier served turn. A channel with an
+        owner, a saved record or checkpoints, or earlier messages keeps today's decision."""
+        operation_id, channel_id = int(request.OperationID), int(request.ChannelID)
+        try:
+            if _earlier_context_message(request) or await load_channel_owner(operation_id, channel_id) is not None:
+                return
+            if await channel_generations(channel_session_db_path(), channel_id):
+                return
+            await self._mark_if_never_built(request)  # refuses when any record, even an unreadable one, exists
+        except Exception as exc:
+            logger.warning("Unserved new-channel request was not recorded (%s)", type(exc).__name__)
+
     async def _legacy_lifetime(self, request: ChatRequest, current: str) -> str:
         """A channel saved before owners were recorded: ``same``, ``new``, or a notice (everything kept)."""
         from .report_identity import MARKER_ABSENT, MARKER_PRESENT, engagement_marker
@@ -2062,6 +2091,8 @@ class SageChat(Chat):
             nothing_saved = True
         had_turn = await self._earlier_turn_in_channel(request, read_client)
         if had_turn is None:
+            if nothing_saved:
+                await self._note_unserved_request(request)
             return identity_unavailable_notice("this channel's earlier requests could not be read")
         if not had_turn:
             return "new"  # a new channel: nothing it holds came from an earlier turn

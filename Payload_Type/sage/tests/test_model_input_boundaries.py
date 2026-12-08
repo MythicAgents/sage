@@ -137,8 +137,9 @@ def test_recorded_decided_card_is_offered_once_never_reasked_or_discarded(
 
     The recorded records predate operation owners and carry their engagement marker. ``same``: the operation's
     earliest marker is that one (synthetic identity rows), so the record is bound to the current Mythic operation
-    and replays as above. ``earlier``: Mythic was reset since (a different marker and operation UUID under the same
-    numbers), so nothing is offered or closed from the record, and the record is left as it was.
+    and replays as above. ``earlier``: Mythic was reset since, shown by a different earliest engagement marker under
+    the same numbers (the operation UUID stand-in is the same in both cases; a pre-owner record carries no UUID, so the
+    marker decides), so nothing is offered or closed from the record, and the record is left as it was.
     """
     import copy
     from types import SimpleNamespace

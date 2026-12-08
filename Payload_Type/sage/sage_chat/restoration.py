@@ -175,11 +175,12 @@ _OPEN_REQUESTS_QUERY = (
     "chat_container: {name: {_eq: $container}}}, order_by: {id: asc}) { "
     "id channel_id operation_id status } }"
 )
-# Earlier requests in exactly this channel, to tell a genuinely new channel from one with served turns.
+# Earlier requests in exactly this channel, to tell a genuinely new channel from one with served turns. Only lower
+# request ids count: a message queued after this one is not an earlier turn.
 _HISTORY_LIMIT = 50
 _CHANNEL_HISTORY_QUERY = (
     "query sageChannelHistory($op: Int!, $ch: Int!, $id: Int!) { "
-    "chat_request(where: {operation_id: {_eq: $op}, channel_id: {_eq: $ch}, id: {_neq: $id}}, "
+    "chat_request(where: {operation_id: {_eq: $op}, channel_id: {_eq: $ch}, id: {_lt: $id}}, "
     f"order_by: {{id: asc}}, limit: {_HISTORY_LIMIT}) {{ "
     "id channel_id operation_id status request_message { message } } }"
 )
@@ -476,7 +477,8 @@ async def stored_request_prompt(
 
 
 async def channel_had_model_turn(client: Any, operation_id: int, channel_id: int, request_id: int) -> bool | None:
-    """Whether this exact channel has an earlier request other than a slash command; ``None`` when unreadable.
+    """Whether this exact channel has an earlier request (a lower id) other than a slash command; ``None`` when
+    unreadable.
 
     A request whose text does not start with ``/`` (or cannot be read) counts as a model turn, so the answer errs
     toward "not new". A full page counts as not new too.

@@ -236,10 +236,14 @@ class _Process:
             return {"whoami": whoami, "operationeventlog": (
                 [{"message": f"Sage durable engagement ledger id: {marker}"}] if marker else [])}
         if "sageChannelHistory" in query:
+            # Applies the query's own id filter, as Mythic would: only earlier requests, or every other one.
+            earlier = "id: {_lt: $id}" in query
+            assert earlier or "id: {_neq: $id}" in query, query
             return {"chat_request": [
                 {"id": rid, "channel_id": variables["ch"], "operation_id": OPERATION, "status": "complete",
                  "request_message": {"message": text}}
-                for rid, text in self.channel_history if rid != variables["id"]]}
+                for rid, text in self.channel_history
+                if (rid < variables["id"] if earlier else rid != variables["id"])]}
         if "sageOpenRequests" in query:
             assert variables == {"op": OPERATION, "container": "sage"}, variables
             return {"chat_request": [dict(row) for row in self.open_requests]}
@@ -1907,3 +1911,74 @@ def test_the_live_checks_fixture_makes_an_earlier_operations_chat_that_the_real_
     assert after_run["b"]["engagement"] != check.digest(old_marker)
     assert [row["previous"] for row in after_run["superseded_b"]] == [check.digest(old_uuid)]
     _no_cards_or_effects(second)
+
+
+NEW_CHANNEL_LABEL = "Remember the label cobalt-two. Do not run tools."
+NEW_CHANNEL_RECALL = "What label did I ask you to remember? Do not run tools."
+
+
+def _with_context(request, earlier_ids, current_id):
+    """Mythic's context for the request: the messages it lists (synthetic ids) and the current message."""
+    from mythic_container.ChatBase import ChatMessageContext
+
+    request.RequestMessageID = current_id
+    request.Context = [ChatMessageContext(id=message_id, author_type="operator", message="earlier")
+                       for message_id in earlier_ids] + [
+        ChatMessageContext(id=current_id, author_type="operator", message=NEW_CHANNEL_LABEL)]
+    return request
+
+
+@pytest.mark.parametrize("context", ["none", "only_later", "earlier"])
+def test_a_new_channel_answered_only_with_an_identity_notice_runs_fresh_when_resent(context):
+    """A transient identity failure on a channel's first message serves nothing; the resend is that channel's first
+    turn, not proof of an earlier served one. ``earlier``: Mythic's context shows a message sent before the first one
+    and nothing is saved, so the resend keeps the restart refusal it always had (near-match). Synthetic Mythic rows."""
+    async def scenario():
+        sage = _Process([AIMessage(content="Noted: cobalt-two.")], operation_uuid=None)
+        first = _request(NEW_CHANNEL_LABEL, 1)
+        if context == "only_later":
+            _with_context(first, [41], 40)
+        elif context == "earlier":
+            _with_context(first, [39], 40)
+        await sage.chat.chat(first)
+        first_texts = list(_texts(sage.chat))
+        sage.operation_uuid = OPERATION_UUID
+        sage.channel_history = [(1, NEW_CHANNEL_LABEL), (2, NEW_CHANNEL_LABEL)]
+        await sage.chat.chat(_request(NEW_CHANNEL_LABEL, 2))
+        return sage, first_texts, await chat_session.load_channel_owner(OPERATION, CHANNEL)
+
+    sage, first_texts, owner = asyncio.run(scenario())
+    assert any("could not confirm which Mythic operation" in text for text in first_texts), first_texts
+    resent = _texts(sage.chat)[len(first_texts):]
+    if context == "earlier":
+        assert any(REFUSAL in text for text in resent) and owner is None and not sage.fake.inputs, resent
+        return
+    assert not any(REFUSAL in text for text in resent), resent
+    assert owner == OPERATION_UUID and len(sage.fake.inputs) == 1
+    assert any(NEW_CHANNEL_LABEL in text for text in _human_texts(sage.fake.inputs[0]))
+    _no_cards_or_effects(sage)
+
+
+@pytest.mark.parametrize("history", ["later_queued", "earlier_served"])
+def test_a_new_channels_first_message_is_served_when_a_second_was_already_queued(history):
+    """Two messages sent while Sage was starting: the first is this channel's first turn and the second continues it.
+    ``earlier_served``: a lower-numbered request with nothing saved keeps the restart refusal (near-match).
+    Synthetic Mythic rows."""
+    async def scenario():
+        rows = ([(1, NEW_CHANNEL_LABEL), (2, NEW_CHANNEL_RECALL)] if history == "later_queued"
+                else [(0, "Earlier question."), (1, NEW_CHANNEL_LABEL), (2, NEW_CHANNEL_RECALL)])
+        sage = _Process([AIMessage(content="Noted: cobalt-two."), AIMessage(content="You asked for cobalt-two.")],
+                        channel_history=rows)
+        await sage.chat.chat(_request(NEW_CHANNEL_LABEL, 1))
+        await sage.chat.chat(_request(NEW_CHANNEL_RECALL, 2))
+        return sage
+
+    sage = asyncio.run(scenario())
+    texts = _texts(sage.chat)
+    if history == "earlier_served":
+        assert any(REFUSAL in text for text in texts) and not sage.fake.inputs, texts
+        return
+    assert not any(REFUSAL in text for text in texts), texts
+    assert len(sage.fake.inputs) == 2 and len(sage.models) == 1
+    assert any(NEW_CHANNEL_LABEL in text for text in _human_texts(sage.fake.inputs[1]))
+    _no_cards_or_effects(sage)
