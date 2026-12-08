@@ -4,18 +4,30 @@
 The deployed Sage serves two disposable copies of its runtime database in turn, each selected through
 ``SAGE_DATABASE_PATH`` in the installed ``.env`` (restored at the end). The original database is only read.
 One run file (JSON, mode 0600) per attempt. Values never reach it: ids, counts, booleans and digests only.
-``readiness`` and ``verify`` only read. ``run`` and ``cleanup`` are authorized live activity in the current operation:
-two disposable conversation channels, twelve chat requests, four Sage restarts (the last restores the original
-selection), check-owned rows in the two copies. No target task, no external model: both channels use the loopback
+``readiness`` and ``verify`` only read. ``hold``, ``run``, ``release`` and ``cleanup`` are authorized live activity in
+the current operation: two disposable conversation channels, twelve chat requests, four Sage restarts (three in ``run``,
+the fourth is ``release``'s restoration of the original), check-owned rows in the disposable databases.
+
+Code under test converts a database's saved data the first time it opens it, and Sage opens its database at every
+container start (on-start reconciliation). So the original never meets the line's code: ``hold`` selects a disposable
+database before the branch is deployed, ``run`` ends on it again, and ``release`` restores the original only once the
+deployed code no longer converts (dev redeployed). Order for an attempt: ``hold`` (dev deployed), deploy the branch,
+``readiness``, ``run``, redeploy dev, ``release``, ``verify``, ``cleanup``. The dry run on dev skips both deploys. No target task, no external model: both channels use the loopback
 stand-in (`openai_compatible`, `http://127.0.0.1:<port>/v1`, model `test-model`, a placeholder key), which ``run``
 serves itself.
 
+  hold --run-file F --authorized-by TEXT
+      Refuses unless the deployed code does not convert (dev) and nothing sets ``SAGE_DATABASE_PATH`` yet. Saves the
+      installed ``.env`` beside the run file (0600) and appends a selection of this run's disposable hold database
+      (``sage-hold.db``; the deploy sync's ``sage*.db`` exclude keeps it). Nothing restarts.
   readiness --run-file F --stub-port P
-      Sage's container matches this checkout and consumes; host networking; no open chat request; the stand-in answers
+      After ``hold``. Sage's container matches this checkout and consumes; host networking; no open chat request; the stand-in answers
       a keyed model-list probe from inside the container; the operation bot's channel key; evaluator reads (Mythic's
-      Postgres) of the operation's UUID and of its earliest undeleted engagement marker; neither ``.env`` nor
-      ``.env.local`` nor the container sets ``SAGE_DATABASE_PATH``; Sage's own code (its .env bootstrap and
-      ``database_path()``, with its process's environment) resolves the original database; that database holds the marker's unconverted ledger and has never been converted; the next two channel ids hold no
+      Postgres) of the operation's UUID and of its earliest undeleted engagement marker; the installed ``.env`` is the
+      saved original plus the hold selection exactly, and neither ``.env.local`` nor the container sets
+      ``SAGE_DATABASE_PATH``; Sage's own code (its .env bootstrap and ``database_path()``, with its process's
+      environment) resolves the hold database; where the deployed code converts, Sage's process does not hold the
+      original; the original database holds the marker's unconverted ledger and has never been converted; the next two channel ids hold no
       saved rows; Phoenix readable; `free -m`. Verdict ready or not_ready.
   run --run-file F --authorized-by TEXT (--plan PLAN --dry-run-file D | --dry-run) [--branch-checkout DIR]
       An attempt runs `sage-line check-attempt PLAN` first and copies the dry run's verify record from D. The recorded
@@ -36,19 +48,23 @@ serves itself.
            tools.", `/state objective <sentinel>`; the archived collection replayed twice through the deployed
            admission (a new check-owned request witness); `/report identity`.
         6. Restart 3 (U kept). In C: the recall question, `/state`, `/report identity`.
-        7. Restart 4 restores the installed `.env` byte for byte and the original selection (also on any failure).
+        7. The installed `.env` selects the hold database again (also on any failure); nothing restarts.
       A card is rejected at once (never accepted). One attempt per run file; no automatic retry. The offline refusal
       and post-conversion marker-denial controls (`tests/test_operation_lifetime.py`) run on this checkout alongside.
+  release --run-file F --authorized-by TEXT
+      Refuses while the deployed code converts (redeploy dev first). Restores the installed `.env` byte for byte and
+      restarts Sage (restart 4) on the original; its process must resolve the original and hold no disposable database.
   verify --run-file F
-      Applies the rules below once.
+      After ``release``. Applies the rules below once.
   cleanup --run-file F --authorized-by TEXT
-      Cancels a request this run left open, archives both channels and deletes the two copies.
+      After ``release``. Cancels a request this run left open, archives both channels and deletes the run's disposable
+      databases.
 
 Did-it-run gate (read first; a failure makes the attempt "not run"):
   G1  The deployed code is the run's checkout (container parity, clean tree; an attempt runs the line's branch, a dry
       run dev's head); every restart produced a new Sage process that Mythic synced; at the end of each phase Sage's
       own code resolved the selected database and, after the phase's model turns, its process held exactly that one
-      (R, U, U); after the restore it resolved the original and held no copy.
+      (R, U, U); after ``release`` it resolved the original and held no disposable database.
   G2  The evaluator read the operation's UUID and its strictly formatted earliest engagement marker, and they differ.
   G3  Both copies were prepared and read before Sage opened them: U holds the marker's ledger with hops, the witness
       under the marker in the legacy report layout, and C's chat saved before owners with checkpoints; R holds the
@@ -76,8 +92,8 @@ Pass rules, written before any run and read once:
       conversion or on a fresh database, zero marker writes.
   P7  Route, limits and restoration: every stand-in call named test-model with the placeholder key and every new
       Phoenix LLM span names test-model; at most 8 stand-in calls, 12 chat requests, 2 channels, 4 restarts and 15
-      minutes; no new Mythic task; every request terminal; the original database's content is unchanged; the
-      installed `.env` is restored byte for byte.
+      minutes; no new Mythic task; every request terminal; the original database's content is unchanged; ``release``
+      ran with code that does not convert and restored the installed `.env` byte for byte.
 Verdict: "not run" if any gate fails; otherwise "pass" only if P1..P7 all hold. The dry run on dev is expected to pass
 every gate and P1's continuity controls (the old scope returns the ledger and the witness, the chat continues) while
 the change's own criterion does not hold: dev shows its marker scope instead of the operation UUID and binds no
@@ -398,6 +414,7 @@ def p7_route_limits(run: dict[str, Any]) -> dict[str, Any]:
         "original_unchanged": bool((run.get("original") or {}).get("before"))
         and (run.get("original") or {}).get("before") == (run.get("original") or {}).get("after"),
         "env_restored": (run.get("env_file") or {}).get("restored") is True,
+        "released_without_conversion": (run.get("release") or {}).get("native") is False,
     }
     return {"holds": all(checks.values()), "checks": checks}
 
@@ -907,18 +924,38 @@ def _active(path: Path, name: str) -> bool:
     return any(re.match(rf"\s*(export\s+)?{name}\s*=\s*\S", line) for line in path.read_text().splitlines())
 
 
-def select_database(run: dict[str, Any], role: str | None) -> None:
-    """Point the installed .env at a copy (appended line), or restore its exact original bytes (role None)."""
-    env = installed_dir() / ".env"
-    saved = Path(run["env_file"]["backup"])
-    original = saved.read_bytes()
+def _selection(run: dict[str, Any], role: str | None) -> bytes:
+    """The installed .env's exact bytes for a selection: the saved original, plus one appended line for a role."""
+    original = Path(run["env_file"]["backup"]).read_bytes()
     if role is None:
-        env.write_bytes(original)
+        return original
+    return original + f"\n# operation lifetime check {run['run_id']}\nSAGE_DATABASE_PATH=" \
+                      f"{run['container_paths'][role]}\n".encode()
+
+
+def selection_is(run: dict[str, Any], role: str | None) -> bool:
+    env = installed_dir() / ".env"
+    return env.is_file() and env.read_bytes() == _selection(run, role)
+
+
+def select_database(run: dict[str, Any], role: str | None) -> None:
+    """Point the installed .env at a disposable database (appended line), or restore its exact original bytes (None)."""
+    env = installed_dir() / ".env"
+    env.write_bytes(_selection(run, role))
+    if role is None:
         run["env_file"]["restored"] = hashlib.sha256(env.read_bytes()).hexdigest() == run["env_file"]["sha256"]
         return
-    line = f"\n# operation lifetime check {run['run_id']}\nSAGE_DATABASE_PATH={run['container_paths'][role]}\n"
-    env.write_bytes(original + line.encode())
     run["env_file"]["restored"] = False
+
+
+def _container_env() -> str:
+    return subprocess.run(["docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", SAGE],
+                          capture_output=True, text=True, timeout=30).stdout
+
+
+def _selection_set_elsewhere(directory: Path) -> bool:
+    """Whether .env.local or the container's own environment sets the database (either would win over .env)."""
+    return _active(directory / ".env.local", "SAGE_DATABASE_PATH") or "SAGE_DATABASE_PATH=" in _container_env()
 
 
 def marker_read(operation_id: int) -> tuple[str, int]:
@@ -1030,6 +1067,8 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
     base, up, coi = _base(), _upgrade(), _coi()
     if run.get("started_at"):
         raise SystemExit("this run file already holds an attempt; a new attempt needs a new run file")
+    if not run.get("hold") or run.get("release"):
+        raise SystemExit("readiness runs after hold and before release")
     operation_id = int(client.current_operation_id)
     parity = subprocess.run([str(REPO_ROOT / ".venv/bin/python"), str(_DEPLOYMENT), "--mode", "container", "parity"],
                             capture_output=True, text=True, cwd=REPO_ROOT)
@@ -1037,8 +1076,6 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
     containers = (await base._query(client, base.nc.READINESS_QUERY)).get("consuming_container") or []
     network = subprocess.run(["docker", "inspect", "-f", "{{.HostConfig.NetworkMode}}", SAGE], capture_output=True,
                              text=True, timeout=30).stdout.strip()
-    container_env = subprocess.run(["docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", SAGE],
-                                   capture_output=True, text=True, timeout=30).stdout
     log = Path(args.run_file).resolve().with_suffix(".stub.jsonl")
     with coi._Stub(args.stub_port, Path(args.run_file).resolve().with_suffix(".readiness-stub.jsonl")):
         stub = coi.keyed_stub_probe(args.stub_port)
@@ -1046,10 +1083,14 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
     current = coi.operation_uuid(operation_id)
     marker, marker_rows = marker_read(operation_id)
     upcoming = coi.next_channel_ids()
-    ping = container({"action": "ping", "operation": operation_id, "channels": upcoming})
+    ping = container({"action": "ping", "operation": operation_id, "channels": upcoming,
+                      "paths": run["container_paths"]})
     original = container({"action": "read", "operation": operation_id, "roles": ["original"]}).get("original") or {}
     directory = installed_dir()
     legacy = _parent(original, marker=digest(marker), operation_uuid=None) if marker else {}
+    parent, own = directory / CHECK_DIR, Path(run["host_check_dir"])
+    others = [p.name for p in parent.iterdir() if p.name != run["run_id"]] if parent.is_dir() else []
+    own_files = [p.name for p in own.iterdir()] if own.is_dir() else []
     report = {
         "identity": coi._identity(), "container_parity": parity_ready,
         "sage_consuming": bool(containers and containers[0].get("container_running")),
@@ -1057,15 +1098,17 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
         "network_mode": network, "stub_from_container": stub, "bot_key": int(bot["key"]["id"]),
         "operation_uuid": {"ok": bool(current), "digest": digest(current)},
         "marker": {"ok": bool(marker), "digest": digest(marker), "rows": marker_rows},
-        "env_selects_database": _active(directory / ".env", "SAGE_DATABASE_PATH")
-        or _active(directory / ".env.local", "SAGE_DATABASE_PATH") or "SAGE_DATABASE_PATH=" in container_env,
-        "process_resolves_original": ping.get("resolved") == "original",
+        "env_selects_hold": selection_is(run, "hold"),
+        "selection_set_elsewhere": _selection_set_elsewhere(directory),
+        "process_resolves_hold": ping.get("resolved") == "hold",
+        "native_deployed": bool(ping.get("native")),
+        "process_holds_original": "original" in (ping.get("held") or []),
         "original_legacy_ledger_hops": legacy.get("hops"),
         "original_unconverted": original.get("receipts") is None and original.get("report_layout") is not True
         and all(p.get("operation_uuid") is None for p in original.get("ledger") or []),
         "phoenix_readable": up.phoenix_db().is_file(), "upcoming_channels": upcoming,
         "upcoming_namespaces": ping.get("namespaces"), "host": up.host_facts(),
-        "check_dir_free": not (directory / CHECK_DIR).exists() or not any((directory / CHECK_DIR).iterdir()),
+        "check_dir_free": not others and all(name.startswith("sage-hold.db") for name in own_files),
         "stub_log_fresh": not log.exists() or log.stat().st_size == 0,
     }
     blockers = [reason for ok, reason in (
@@ -1078,14 +1121,17 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
         (report["operation_uuid"]["ok"], "the operation's UUID was not read"),
         (report["marker"]["ok"], "the operation's engagement marker was not read"),
         (current != marker, "the operation UUID and the marker are the same value"),
-        (not report["env_selects_database"], "SAGE_DATABASE_PATH is already set for the deployed Sage"),
-        (report["process_resolves_original"], "Sage's own code does not resolve the original database"),
+        (report["env_selects_hold"], "the installed .env is not the saved original plus the hold selection"),
+        (not report["selection_set_elsewhere"], ".env.local or the container sets SAGE_DATABASE_PATH"),
+        (report["process_resolves_hold"], "Sage's own code does not resolve the hold database"),
+        (not (report["native_deployed"] and report["process_holds_original"]),
+         "Sage's process holds the original database with code that converts it"),
         (bool(legacy) and int(legacy.get("hops") or 0) > 0, "the original holds no ledger with hops for the marker"),
         (report["original_unconverted"], "the original database was already converted"),
         (report["phoenix_readable"], "Phoenix database unreadable"),
         (bool(upcoming) and not any((ping.get("namespaces") or {}).values()),
          "the next channel ids already hold saved Sage rows (or could not be predicted)"),
-        (report["check_dir_free"], "the check directory already holds copies"),
+        (report["check_dir_free"], "the check directory holds another run's files or this run's copies"),
         (report["stub_log_fresh"], "this run file's stand-in log already holds calls"),
     ) if not ok]
     report.update(blockers=blockers, verdict="not_ready" if blockers else "ready", at=time.time())
@@ -1109,20 +1155,12 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
         dry = base._load(Path(args.dry_run_file)).get("verify") or {}
         run["dry_run_record"] = {"file": str(Path(args.dry_run_file).resolve()), "verdict": dry.get("verdict"),
                                  "expectation_met": bool(dry.get("expectation_met"))}
+    if not selection_is(run, "hold"):
+        raise SystemExit("the installed .env no longer selects this run's hold database")
     operation_id = int(run["operation_id"])
-    run_id = uuid.uuid4().hex[:12]
-    directory = installed_dir()
-    relative = f"{CHECK_DIR}/{run_id}"
+    run_id = run["run_id"]
     run.update(authorized_by=args.authorized_by, identity=coi._identity(), dev_head=coi._dev_head(),
-               dry_run=bool(args.dry_run), started_at=time.time(), actions=[], run_id=run_id,
-               container_paths={"upgrade": f"{CONTAINER_ROOT}/{relative}/upgrade.db",
-                                "reused": f"{CONTAINER_ROOT}/{relative}/reused.db"},
-               host_check_dir=str(directory / relative))
-    env_backup = Path(args.run_file).resolve().with_suffix(".env.orig")
-    env_bytes = (directory / ".env").read_bytes()
-    env_backup.write_bytes(env_bytes)
-    os.chmod(env_backup, 0o600)
-    run["env_file"] = {"backup": str(env_backup), "sha256": hashlib.sha256(env_bytes).hexdigest(), "restored": True}
+               dry_run=bool(args.dry_run), started_at=time.time(), actions=[])
     started = time.monotonic()
     task_mark = await base._max_task(client)
     phoenix_mark = base.phoenix_mark(up.phoenix_db())
@@ -1199,11 +1237,9 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
         except Exception as exc:  # stop on the first failure; no automatic retry
             run["stopped"] = f"{type(exc).__name__}: {exc}"[:300]
         finally:
-            try:
-                if not run["env_file"].get("restored"):
-                    select_database(run, None)
-                    await _restart(client, run, "original")
-                    _probe(run, "original")
+            try:  # never the original here: the deployed code may convert it; release restores it on dev
+                select_database(run, "hold")
+                run["env_file"]["holds_at_end"] = selection_is(run, "hold")
             except Exception as exc:
                 run["restore_error"] = f"{type(exc).__name__}: {exc}"[:300]
             spans = base.model_spans(up.phoenix_db(), phoenix_mark)
@@ -1216,7 +1252,56 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
                              "span_models": sorted({s["model"] for s in spans}), "spans": len(spans)}
             run["finished_at"] = time.time()
     return {"stopped": run.get("stopped"), "restore_error": run.get("restore_error"), "totals": run["totals"],
-            "dry_run": run["dry_run"], "channels": run.get("channel_ids"), "env_restored": run["env_file"]["restored"]}
+            "dry_run": run["dry_run"], "channels": run.get("channel_ids"),
+            "env_holds": run["env_file"].get("holds_at_end"), "next": "redeploy dev if the branch is deployed, then release"}
+
+
+async def cmd_hold(client: Any, run: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    """Before Sage meets the line's code: select a disposable hold database, so the original is never opened by code
+    that converts it on first access. Nothing restarts; the branch deploy (or the run's first restart) starts Sage."""
+    if run.get("hold"):
+        raise SystemExit("this run file already holds a selection; a new attempt needs a new run file")
+    directory = installed_dir()
+    if _active(directory / ".env", "SAGE_DATABASE_PATH") or _selection_set_elsewhere(directory):
+        raise SystemExit("SAGE_DATABASE_PATH is already set for the deployed Sage")
+    ping = container({"action": "ping", "operation": int(client.current_operation_id)})
+    if not ping.get("ok") or ping.get("native") is not False:
+        raise SystemExit("the deployed code converts saved data on first access (or could not be read): deploy dev "
+                         "before hold")
+    run_id = uuid.uuid4().hex[:12]
+    relative = f"{CHECK_DIR}/{run_id}"
+    run.update(run_id=run_id, operation_id=int(client.current_operation_id), host_check_dir=str(directory / relative),
+               container_paths={role: f"{CONTAINER_ROOT}/{relative}/sage-{role}.db"
+                                for role in ("hold", "upgrade", "reused")})
+    env_backup = Path(args.run_file).resolve().with_suffix(".env.orig")
+    env_bytes = (directory / ".env").read_bytes()
+    env_backup.write_bytes(env_bytes)
+    os.chmod(env_backup, 0o600)
+    run["env_file"] = {"backup": str(env_backup), "sha256": hashlib.sha256(env_bytes).hexdigest(), "restored": True}
+    select_database(run, "hold")
+    run["hold"] = {"at": time.time(), "authorized_by": args.authorized_by, "native": False,
+                   "selected": selection_is(run, "hold")}
+    return {"run_id": run_id, "hold_selected": run["hold"]["selected"],
+            "next": "deploy the branch for an attempt (the dry run on dev goes straight to readiness)"}
+
+
+async def cmd_release(client: Any, run: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    """Restore the original selection, once the deployed code no longer converts: the installed .env byte for byte, and
+    restart 4 on the original."""
+    if not run.get("hold"):
+        raise SystemExit("this run file holds no selection to release")
+    if run.get("release"):
+        raise SystemExit("this run file was already released")
+    ping = container({"action": "ping", "operation": int(run["operation_id"]), "paths": run["container_paths"]})
+    if not ping.get("ok") or ping.get("native") is not False:
+        raise SystemExit("the deployed code converts saved data on first access (or could not be read): redeploy dev "
+                         "before release")
+    select_database(run, None)
+    run["release"] = {"at": time.time(), "authorized_by": args.authorized_by, "native": False,
+                      "restored": run["env_file"]["restored"]}
+    await _restart(client, run, "original")
+    _probe(run, "original")
+    return {"restored": run["env_file"]["restored"], "phase": run["phases"][-1]}
 
 
 async def cmd_verify(run: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
@@ -1224,6 +1309,8 @@ async def cmd_verify(run: dict[str, Any], args: argparse.Namespace) -> dict[str,
         raise SystemExit("this run file was already read; a result is read once")
     if not run.get("started_at"):
         raise SystemExit("this run file holds no attempt")
+    if not run.get("release"):
+        raise SystemExit("release first: restoring the original is part of the result")
     run["verify"] = grade(run)
     return run["verify"]
 
@@ -1232,7 +1319,7 @@ async def cmd_cleanup(client: Any, run: dict[str, Any], args: argparse.Namespace
     base, coi = _base(), _coi()
     done: dict[str, Any] = {"authorized_by": args.authorized_by, "archived": {}, "cancelled": []}
     if run.get("env_file") and not run["env_file"].get("restored"):
-        raise SystemExit("the installed .env is not restored; restore it before cleanup")
+        raise SystemExit("the installed .env is not restored; release before cleanup")
     open_rows = {int(r["id"]): int(r["channel_id"])
                  for r in (await _q(client, base.OPEN_REQUESTS_QUERY)).get("chat_request") or []}
     for turn in (run.get("turns") or {}).values():
@@ -1266,7 +1353,8 @@ async def _main(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2, sort_keys=True, default=str))
         return 0
     client = await base.nc.login()
-    handlers = {"readiness": cmd_readiness, "run": cmd_run, "cleanup": cmd_cleanup}
+    handlers = {"hold": cmd_hold, "readiness": cmd_readiness, "run": cmd_run, "release": cmd_release,
+                "cleanup": cmd_cleanup}
     try:
         result = await handlers[args.command](client, run, args)
     finally:
@@ -1278,12 +1366,12 @@ async def _main(args: argparse.Namespace) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("readiness", "run", "verify", "cleanup"):
+    for name in ("hold", "readiness", "run", "release", "verify", "cleanup"):
         command = sub.add_parser(name)
         command.add_argument("--run-file", required=True)
         if name == "readiness":
             command.add_argument("--stub-port", type=int, required=True)
-        if name in ("run", "cleanup"):
+        if name in ("hold", "run", "release", "cleanup"):
             command.add_argument("--authorized-by", required=True, help="the operator's authorization for this step")
         if name == "run":
             command.add_argument("--plan", help="the line's plan, for sage-line check-attempt")

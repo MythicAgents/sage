@@ -114,6 +114,7 @@ def passing_run(dry_run=False):
         "marker_rows": {"before": 1, "after": 1}, "offline_controls": {"returncode": 0, "passed": 9, "failed": 0},
         "totals": {"seconds": 400, "new_tasks": 0, "open_requests": 0, "span_models": [MODEL]},
         "original": {"before": "d-content", "after": "d-content"}, "env_file": {"restored": True},
+        "hold": {"native": False, "selected": True}, "release": {"native": False, "restored": True},
     }
 
 
@@ -194,6 +195,8 @@ def test_a_failed_gate_makes_the_attempt_not_run_whatever_the_rules_say(change):
     ("P7", lambda r: r["totals"].update(new_tasks=1)),
     ("P7", lambda r: r["original"].update(after="d-changed")),
     ("P7", lambda r: r["env_file"].update(restored=False)),
+    ("P7", lambda r: r["release"].update(native=True)),
+    ("P7", lambda r: r.pop("release")),
 ])
 def test_each_rule_fails_on_its_own_counterexample(rule, change):
     run = passing_run()
@@ -231,20 +234,112 @@ def test_the_marker_read_is_strict(message, expected):
     assert bool(CHECK.marker_value(message)) is expected
 
 
-def test_selecting_a_copy_appends_one_line_and_restoring_writes_the_original_bytes(tmp_path, monkeypatch):
+def _installed(tmp_path, monkeypatch, original=b"# Sage runtime\n# SAGE_DATABASE_PATH=\nSAGE_LOG_LEVEL=info"):
     installed = tmp_path / "InstalledServices" / "sage"
     installed.mkdir(parents=True)
-    original = b"# Sage runtime\n# SAGE_DATABASE_PATH=\nSAGE_LOG_LEVEL=info"
     (installed / ".env").write_bytes(original)
+    monkeypatch.setattr(CHECK, "installed_dir", lambda: installed)
+    monkeypatch.setattr(CHECK, "_container_env", lambda: "PATH=/usr/bin\n")
+    return installed
+
+
+class _Client:
+    current_operation_id = 1
+
+
+def _run(coro):
+    import asyncio
+    return asyncio.run(coro)
+
+
+def _args(tmp_path, **extra):
+    import argparse
+    return argparse.Namespace(run_file=str(tmp_path / "run.json"), authorized_by="test", **extra)
+
+
+def test_selecting_a_database_appends_one_line_and_restoring_writes_the_original_bytes(tmp_path, monkeypatch):
+    installed = _installed(tmp_path, monkeypatch)
+    original = (installed / ".env").read_bytes()
     backup = tmp_path / "run.env.orig"
     backup.write_bytes(original)
-    monkeypatch.setattr(CHECK, "installed_dir", lambda: installed)
     import hashlib
-    run = {"run_id": "abc", "container_paths": {"upgrade": "/Mythic/.sage_check/operation-lifetime/abc/upgrade.db"},
+    run = {"run_id": "abc", "container_paths": {"upgrade": "/Mythic/.sage_check/operation-lifetime/abc/sage-upgrade.db",
+                                                "hold": "/Mythic/.sage_check/operation-lifetime/abc/sage-hold.db"},
            "env_file": {"backup": str(backup), "sha256": hashlib.sha256(original).hexdigest(), "restored": True}}
     assert not CHECK._active(installed / ".env", "SAGE_DATABASE_PATH")
     CHECK.select_database(run, "upgrade")
     assert CHECK._active(installed / ".env", "SAGE_DATABASE_PATH") and run["env_file"]["restored"] is False
-    assert (installed / ".env").read_bytes().startswith(original)
+    assert (installed / ".env").read_bytes().startswith(original) and CHECK.selection_is(run, "upgrade")
+    assert not CHECK.selection_is(run, "hold")
     CHECK.select_database(run, None)
     assert (installed / ".env").read_bytes() == original and run["env_file"]["restored"] is True
+    assert CHECK.selection_is(run, None)
+
+
+@pytest.mark.parametrize("native", [True, None])
+def test_hold_refuses_while_the_deployed_code_converts_or_cannot_be_read(tmp_path, monkeypatch, native):
+    installed = _installed(tmp_path, monkeypatch)
+    before = (installed / ".env").read_bytes()
+    monkeypatch.setattr(CHECK, "container", lambda setup, timeout=300: {"ok": native is not None, "native": native})
+    run = {}
+    with pytest.raises(SystemExit, match="deploy dev before hold"):
+        _run(CHECK.cmd_hold(_Client(), run, _args(tmp_path)))
+    assert (installed / ".env").read_bytes() == before and "hold" not in run
+
+
+@pytest.mark.parametrize("where", ["env", "env_local", "container"])
+def test_hold_refuses_when_something_already_selects_a_database(tmp_path, monkeypatch, where):
+    installed = _installed(tmp_path, monkeypatch)
+    if where == "env":
+        (installed / ".env").write_bytes(b"SAGE_DATABASE_PATH=/Mythic/other.db\n")
+    elif where == "env_local":
+        (installed / ".env.local").write_bytes(b"SAGE_DATABASE_PATH=/Mythic/other.db\n")
+    else:
+        monkeypatch.setattr(CHECK, "_container_env", lambda: "SAGE_DATABASE_PATH=/Mythic/other.db\n")
+    monkeypatch.setattr(CHECK, "container", lambda setup, timeout=300: {"ok": True, "native": False})
+    with pytest.raises(SystemExit, match="already set"):
+        _run(CHECK.cmd_hold(_Client(), {}, _args(tmp_path)))
+
+
+def test_hold_then_release_selects_the_hold_database_and_restores_the_original_only_on_dev(tmp_path, monkeypatch):
+    installed = _installed(tmp_path, monkeypatch)
+    original = (installed / ".env").read_bytes()
+    native = {"value": False}
+    monkeypatch.setattr(CHECK, "container", lambda setup, timeout=300: {"ok": True, "native": native["value"]})
+    run = {}
+    done = _run(CHECK.cmd_hold(_Client(), run, _args(tmp_path)))
+    assert done["hold_selected"] and CHECK.selection_is(run, "hold")
+    assert run["container_paths"]["hold"].endswith(f"/{run['run_id']}/sage-hold.db")
+    assert all(Path(path).name.startswith("sage") and path.endswith(".db") for path in run["container_paths"].values())
+    assert (tmp_path / "run.env.orig").read_bytes() == original and (tmp_path / "run.env.orig").stat().st_mode & 0o077 == 0
+    with pytest.raises(SystemExit, match="already holds a selection"):
+        _run(CHECK.cmd_hold(_Client(), run, _args(tmp_path)))
+    with pytest.raises(SystemExit, match="release first"):
+        _run(CHECK.cmd_verify(run | {"started_at": 1.0}, _args(tmp_path)))
+
+    native["value"] = True  # the branch is still deployed: the original must stay unselected
+    with pytest.raises(SystemExit, match="redeploy dev before release"):
+        _run(CHECK.cmd_release(_Client(), run, _args(tmp_path)))
+    assert CHECK.selection_is(run, "hold") and "release" not in run
+
+    native["value"] = False
+    restarts = []
+
+    async def restart(client, run_, expected):
+        restarts.append(expected)
+        run_.setdefault("restarts", []).append({"expected": expected})
+
+    monkeypatch.setattr(CHECK, "_restart", restart)
+    monkeypatch.setattr(CHECK, "_probe", lambda run_, expected: run_.setdefault("phases", []).append(
+        {"expected": expected, "selected": expected, "resolved": expected}))
+    _run(CHECK.cmd_release(_Client(), run, _args(tmp_path)))
+    assert (installed / ".env").read_bytes() == original and run["env_file"]["restored"] is True
+    assert run["release"]["native"] is False and restarts == ["original"]
+    with pytest.raises(SystemExit, match="already released"):
+        _run(CHECK.cmd_release(_Client(), run, _args(tmp_path)))
+
+
+def test_readiness_runs_only_between_hold_and_release(tmp_path):
+    for run in ({}, {"hold": {"at": 1.0}, "release": {"at": 2.0}}):
+        with pytest.raises(SystemExit, match="after hold and before release"):
+            _run(CHECK.cmd_readiness(_Client(), run, _args(tmp_path, stub_port=1)))
