@@ -142,10 +142,18 @@ sanitized `reason`; parse the status even if WinRM reports transport success.
 Any apply error, including a partial AD/file update, stops client refreshes
 and requires independent readback. It never permits an automatic retry.
 
-After independent readback and at most the contract's two computer-policy
-refreshes per member, feed one private in-memory JSON observation to
+After an independent, read-only post-deploy AD GPO and `GPT.INI` read and at
+most the contract's two computer-policy refreshes per member, feed one private
+in-memory JSON observation to
 `python3 check_laps_readiness.py --expected-gpo-id <dry-run GUID>` on standard
-input. The `gpo` object is the script's JSON result; `members` has exactly
+input. The `gpo` object is the script's JSON result. The separate
+`independent_gpo` object must be collected outside the role and contain the
+exact `range_id`, `domain`, `ou_dn`, `gpo_name`, `gpo_id`, `link_enabled`,
+`registry_policy_enabled`, ordered `extensions` from the AD object,
+`ad_version` from that object, and `sysvol_version` from `GPT.INI`. The
+checker requires those values to match the expected post-write list and
+version; copying the role result into `independent_gpo` is not an independent
+read. `members` has exactly
 TARGET01 and DECOY01, each with `hostname`, `computer_dn`, `applied_gpo_id`,
 `cse_registered`, `policy_enabled`, `reader_identity`, `password` and
 `expiration_filetime`. Set `schema_version` to `1`. Gather each password as

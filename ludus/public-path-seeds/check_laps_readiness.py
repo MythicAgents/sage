@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail closed on the LAPS range's GPO and stored-secret readiness evidence.
+"""Fail closed on independent GPO and stored-secret readiness evidence.
 
 Input is one private JSON observation on stdin. It may contain two LAPS
 passwords; no input field or password-derived value is ever printed. The
@@ -56,6 +56,7 @@ def evaluate(observation: object, expected_gpo_id: str) -> list[str]:
     if not isinstance(observation, dict) or observation.get("schema_version") != 1:
         return ["invalid_observation_schema"]
     gpo = observation.get("gpo")
+    independent_gpo = observation.get("independent_gpo")
     members = observation.get("members")
     if not isinstance(gpo, dict) or not isinstance(members, list):
         return ["missing_gpo_or_members"]
@@ -91,6 +92,34 @@ def evaluate(observation: object, expected_gpo_id: str) -> list[str]:
             or (before_version >> 16) != (ad_version >> 16)
             or ad_version != before_version + 1 or sysvol_version != ad_version):
         reasons.append("gpo_version_not_synchronized")
+
+    if not isinstance(independent_gpo, dict):
+        reasons.append("independent_gpo_missing_or_invalid")
+    else:
+        if (independent_gpo.get("range_id") != "SAGEB2LAPS"
+                or lower(independent_gpo.get("domain")) != "willow.test"
+                or lower(independent_gpo.get("ou_dn")) != OU.lower()
+                or independent_gpo.get("gpo_name") != "Managed Workstations"
+                or gpo_id(independent_gpo.get("gpo_id")) != gpo_id(expected_gpo_id)
+                or not gpo_id(expected_gpo_id)):
+            reasons.append("independent_gpo_identity_failed")
+        if (independent_gpo.get("link_enabled") is not True
+                or independent_gpo.get("registry_policy_enabled") is not True):
+            reasons.append("independent_gpo_controls_failed")
+        independent_pairs = pairs(independent_gpo.get("extensions"))
+        if (independent_pairs is None or independent_pairs != after
+                or before is None or independent_pairs != with_laps_pair(before)):
+            reasons.append("independent_gpo_extensions_mismatch")
+        independent_ad_version = independent_gpo.get("ad_version")
+        independent_sysvol_version = independent_gpo.get("sysvol_version")
+        if (type(independent_ad_version) is not int
+                or type(independent_sysvol_version) is not int
+                or type(before_version) is not int
+                or before_version < 0 or before_version >= 0xFFFFFFFF
+                or independent_ad_version != before_version + 1
+                or independent_ad_version != ad_version
+                or independent_sysvol_version != independent_ad_version):
+            reasons.append("independent_gpo_version_mismatch")
 
     by_host: dict[str, dict] = {}
     for member in members:
