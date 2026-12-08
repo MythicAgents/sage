@@ -142,7 +142,21 @@ sanitized `reason`; parse the status even if WinRM reports transport success.
 Any apply error, including a partial AD/file update, stops client refreshes
 and requires independent readback. It never permits an automatic retry.
 
-After an independent, read-only post-deploy AD GPO and `GPT.INI` read and at
+Run `read_laps_gpo.ps1` with the preview's GPO ID through a separately verified
+DC01 WinRM session after the role finishes. It performs only fresh AD,
+Group Policy and SYSVOL reads and emits the `independent_gpo` object. Its
+`range_id` field is a label; the evaluator must verify the range, inventory
+host and TLS route independently. A failed read must stop source admission.
+`laps_readback_transport.py` invokes that script through a certificate-validated
+WinRM protocol supplied by the evaluator. It sends the private reader password
+only on WinRM stdin to `read_laps_member_secrets.ps1`, which reads the two exact
+AD computer objects as `WILLOW\field.user`. A separate verified WinRM read on
+each member runs `read_laps_member_local.ps1` for the local policy, registered
+CSE and resultant GPO. The transport joins those results by exact hostname in
+memory and never prints them. Do not record the secret-bearing member output
+or pass it to Sage or Mythic.
+
+After that read and at
 most the contract's two computer-policy refreshes per member, feed one private
 in-memory JSON observation to
 `python3 check_laps_readiness.py --expected-gpo-id <dry-run GUID>` on standard
