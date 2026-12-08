@@ -244,13 +244,22 @@ def p6_watcher(before: dict[str, Any] | None, after: dict[str, Any] | None) -> d
     return {"holds": bool(succeeded and a == b), "detail": {"before": b, "after": a}}
 
 
+def frozen_entry(data: dict[str, Any], path: Path) -> dict[str, Any]:
+    """What P7 reads from a frozen check's own run file: its verdict, whether its own grader marked the run a dry
+    run (a partial case set or a run labelled one), and when it started."""
+    verify = data.get("verify") or {}
+    return {"verdict": verify.get("verdict"), "dry_run": verify.get("dry_run"), "started_at": data.get("started_at"),
+            "file": str(path.resolve())}
+
+
 def p7_frozen(frozen: dict[str, dict[str, Any]], server_started: float | None) -> dict[str, Any]:
     detail = {}
     for name in FROZEN:
         entry = frozen.get(name) or {}
-        detail[name] = {"verdict": entry.get("verdict"), "started_at": entry.get("started_at"),
+        detail[name] = {"verdict": entry.get("verdict"), "dry_run": entry.get("dry_run"),
+                        "started_at": entry.get("started_at"),
                         "after_upgrade": bool(server_started and (entry.get("started_at") or 0) > server_started)}
-    holds = all(d["verdict"] == "pass" and d["after_upgrade"] for d in detail.values())
+    holds = all(d["verdict"] == "pass" and d["dry_run"] is False and d["after_upgrade"] for d in detail.values())
     return {"holds": holds, "detail": detail}
 
 
@@ -1072,9 +1081,7 @@ async def cmd_verify(run: dict[str, Any], args: argparse.Namespace) -> dict[str,
         name, _, path = item.partition("=")
         if name not in FROZEN or not path:
             raise SystemExit(f"--frozen takes 285=RUNFILE or 286=RUNFILE, not {item!r}")
-        data = _base()._load(Path(path))
-        frozen[name] = {"verdict": (data.get("verify") or {}).get("verdict"), "started_at": data.get("started_at"),
-                        "file": str(Path(path).resolve())}
+        frozen[name] = frozen_entry(_base()._load(Path(path)), Path(path))
     run["frozen"] = frozen
     run["verify"] = grade(run, frozen)
     return run["verify"]

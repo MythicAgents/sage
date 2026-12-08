@@ -19,8 +19,8 @@ import pytest
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
-def _load(name: str, file: str):
-    spec = importlib.util.spec_from_file_location(name, _SCRIPTS / file)
+def _load(name: str, file: str, folder: Path = _SCRIPTS):
+    spec = importlib.util.spec_from_file_location(name, folder / file)
     module = importlib.util.module_from_spec(spec)
     assert spec and spec.loader
     sys.modules[name] = module
@@ -29,6 +29,11 @@ def _load(name: str, file: str):
 
 
 CHECK = _load("check_mythic_4015_upgrade_under_test", "check_mythic_4015_upgrade.py")
+
+
+def _load_test(name: str, file: str):
+    """Another check's test module, for its fixtures."""
+    return _load(name, file, Path(__file__).resolve().parent)
 
 CALLBACK, HOST = 2, "WS01"
 SERVER_STARTED = 1_800_000_000.0
@@ -102,8 +107,8 @@ def _passing_run(*, dry_run: bool = False) -> dict:
     return run
 
 
-FROZEN_PASS = {"285": {"verdict": "pass", "started_at": SERVER_STARTED + 60},
-               "286": {"verdict": "pass", "started_at": SERVER_STARTED + 90}}
+FROZEN_PASS = {"285": {"verdict": "pass", "dry_run": False, "started_at": SERVER_STARTED + 60},
+               "286": {"verdict": "pass", "dry_run": False, "started_at": SERVER_STARTED + 90}}
 
 
 # --- verdicts ------------------------------------------------------------------------------------
@@ -301,6 +306,39 @@ def test_p7_reads_both_frozen_checks_run_after_the_upgrade():
     failed = copy.deepcopy(FROZEN_PASS)
     failed["286"]["verdict"] = "fail"
     assert not CHECK.p7_frozen(failed, SERVER_STARTED)["holds"]
+
+
+def test_p7_refuses_a_frozen_check_run_its_own_grader_marks_partial(tmp_path):
+    """A frozen check's dry run is not that check passing, even when its verdict reads `pass`.
+
+    The #286 check graded by its own `grade_run` on its own passing fixture, cut to the `creator` case: the verdict is
+    `pass` but `dry_run` is true, because `member`, the case that tests the sender rule, never ran. Synthetic case
+    data (the #286 tests' fixture); the grader and the run-file reader are the real ones.
+    """
+    sender = _load("check_sender_model_setting_for_p7", "check_sender_model_setting.py")
+    fixture = _load_test("test_check_sender_model_setting_for_p7", "test_check_sender_model_setting.py")
+
+    def run_file(run: dict, name: str) -> Path:
+        path = tmp_path / name
+        path.write_text(json.dumps({"started_at": SERVER_STARTED + 90, "verify": sender.grade_run(run)}))
+        return path
+
+    partial = fixture._passing_run()
+    partial["requested_cases"] = ["creator"]
+    partial["cases"] = {"creator": partial["cases"]["creator"]}
+    assert sender.grade_run(partial)["verdict"] == "pass", "the grader itself reads a creator-only run as pass"
+
+    full_286 = CHECK.frozen_entry(json.loads(run_file(fixture._passing_run(), "full.json").read_text()),
+                                  tmp_path / "full.json")
+    partial_286 = CHECK.frozen_entry(json.loads(run_file(partial, "partial.json").read_text()),
+                                     tmp_path / "partial.json")
+    passing_285 = {"verdict": "pass", "started_at": SERVER_STARTED + 60, "dry_run": False}
+
+    assert CHECK.p7_frozen({"285": passing_285, "286": full_286}, SERVER_STARTED)["holds"]
+    assert not CHECK.p7_frozen({"285": passing_285, "286": partial_286}, SERVER_STARTED)["holds"]
+    unlabelled = {k: v for k, v in full_286.items() if k != "dry_run"}
+    assert not CHECK.p7_frozen({"285": passing_285, "286": unlabelled}, SERVER_STARTED)["holds"], \
+        "a run file that does not say it was a full run is not read as one"
 
 
 def test_p8_tolerates_range_failures_that_fail_the_same_way():
