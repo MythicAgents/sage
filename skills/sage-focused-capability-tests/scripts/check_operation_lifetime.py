@@ -17,8 +17,10 @@ serves itself.
       ``.env.local`` nor the container sets ``SAGE_DATABASE_PATH``; Sage's process holds the original database; that
       database holds the marker's unconverted ledger and has never been converted; the next two channel ids hold no
       saved rows; Phoenix readable; `free -m`. Verdict ready or not_ready.
-  run --run-file F --authorized-by TEXT (--plan PLAN --dry-run-file D | --dry-run)
-      An attempt runs `sage-line check-attempt PLAN` first and copies the dry run's verify record from D. In order:
+  run --run-file F --authorized-by TEXT (--plan PLAN --dry-run-file D | --dry-run) [--branch-checkout DIR]
+      An attempt runs `sage-line check-attempt PLAN` first and copies the dry run's verify record from D. The recorded
+      witness and the offline controls come from the line's checkout (this one, or DIR when the dry run runs from a
+      dev worktree, where they do not exist). In order:
         1. Two copies of the original (SQLite backup API, inside the container). U, the upgrade copy, gains the
            October 6 native report witness under the current marker in the report layout dev saved. R, the
            reused-number copy, becomes an earlier lifetime's database: the deployed code converts its marker data to a
@@ -101,7 +103,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _SCRIPTS = REPO_ROOT / "skills" / "sage-focused-capability-tests" / "scripts"
 _DEPLOYMENT = REPO_ROOT / "skills" / "sage-goad-reset" / "scripts" / "sage_deployment.py"
-WITNESS_FIXTURE = REPO_ROOT / "Payload_Type/sage/tests/fixtures/model_input_boundaries/report_witness_native.json"
+WITNESS_FIXTURE = "Payload_Type/sage/tests/fixtures/model_input_boundaries/report_witness_native.json"
 
 BRANCH = "feature/operation-lifetime-uuid"
 MARK = "@@SAGE-OPERATION-LIFETIME@@"
@@ -979,10 +981,10 @@ async def _restart(client: Any, run: dict[str, Any], expected: str) -> None:
                                          ("original" if ping.get("ok") else None)})
 
 
-def offline_controls() -> dict[str, Any]:
-    done = subprocess.run([str(REPO_ROOT / ".venv/bin/python"), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+def offline_controls(checkout: Path) -> dict[str, Any]:
+    done = subprocess.run([str(checkout / ".venv/bin/python"), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                            "tests/test_operation_lifetime.py", "-k", OFFLINE_CONTROLS],
-                          cwd=REPO_ROOT / "Payload_Type/sage", capture_output=True, text=True, timeout=600)
+                          cwd=checkout / "Payload_Type/sage", capture_output=True, text=True, timeout=600)
     summary = (done.stdout.strip().splitlines() or [""])[-1]
     passed = re.search(r"(\d+) passed", summary)
     failed = re.search(r"(\d+) (failed|error)", summary)
@@ -1100,7 +1102,8 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
     run["identity_read"] = {"uuid_ok": bool(UUID_RE.match(current)), "marker_ok": bool(marker),
                             "uuid": digest(current), "marker": digest(marker)}
     earlier, old_marker = str(uuid.uuid4()), str(uuid.uuid4())
-    witness = json.loads(WITNESS_FIXTURE.read_text())["row"]
+    checkout = Path(args.branch_checkout).expanduser().resolve() if args.branch_checkout else REPO_ROOT
+    witness = json.loads((checkout / WITNESS_FIXTURE).read_text())["row"]
     secrets = {"uuid": current, "marker": marker}
     original_read = container({"action": "read", "operation": operation_id, "roles": ["original"]})
     run["original"] = {"before": (original_read.get("original") or {}).get("content")}
@@ -1118,7 +1121,7 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
             run["reused_other_lifetimes"] = copied.get("reused_other_lifetimes")
             run["fixture_identities"] = {"earlier_uuid": digest(earlier), "old_marker": digest(old_marker),
                                          "earlier_scope": digest(earlier if native else old_marker)}
-            run["offline_controls"] = offline_controls()
+            run["offline_controls"] = offline_controls(checkout)
             # Phase R: the reused-number copy.
             select_database(run, "reused")
             await _restart(client, run, "reused")
@@ -1252,6 +1255,8 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--plan", help="the line's plan, for sage-line check-attempt")
             command.add_argument("--dry-run-file", help="the dry run's run file (an attempt copies its verify record)")
             command.add_argument("--dry-run", action="store_true", help="the dry run on dev")
+            command.add_argument("--branch-checkout", help="the line's checkout, for the recorded witness and the "
+                                                           "offline controls (default: this checkout)")
     return parser
 
 
