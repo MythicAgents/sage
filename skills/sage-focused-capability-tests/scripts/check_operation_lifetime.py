@@ -14,8 +14,8 @@ serves itself.
       Sage's container matches this checkout and consumes; host networking; no open chat request; the stand-in answers
       a keyed model-list probe from inside the container; the operation bot's channel key; evaluator reads (Mythic's
       Postgres) of the operation's UUID and of its earliest undeleted engagement marker; neither ``.env`` nor
-      ``.env.local`` nor the container sets ``SAGE_DATABASE_PATH``; Sage's process holds the original database; that
-      database holds the marker's unconverted ledger and has never been converted; the next two channel ids hold no
+      ``.env.local`` nor the container sets ``SAGE_DATABASE_PATH``; Sage's own code (its .env bootstrap and
+      ``database_path()``, with its process's environment) resolves the original database; that database holds the marker's unconverted ledger and has never been converted; the next two channel ids hold no
       saved rows; Phoenix readable; `free -m`. Verdict ready or not_ready.
   run --run-file F --authorized-by TEXT (--plan PLAN --dry-run-file D | --dry-run) [--branch-checkout DIR]
       An attempt runs `sage-line check-attempt PLAN` first and copies the dry run's verify record from D. The recorded
@@ -46,8 +46,9 @@ serves itself.
 
 Did-it-run gate (read first; a failure makes the attempt "not run"):
   G1  The deployed code is the run's checkout (container parity, clean tree; an attempt runs the line's branch, a dry
-      run dev's head); every restart produced a new Sage process that Mythic synced; at each phase Sage's process
-      held exactly the selected database (R, U, U, then the original).
+      run dev's head); every restart produced a new Sage process that Mythic synced; at the end of each phase Sage's
+      own code resolved the selected database and, after the phase's model turns, its process held exactly that one
+      (R, U, U); after the restore it resolved the original and held no copy.
   G2  The evaluator read the operation's UUID and its strictly formatted earliest engagement marker, and they differ.
   G3  Both copies were prepared and read before Sage opened them: U holds the marker's ledger with hops, the witness
       under the marker in the legacy report layout, and C's chat saved before owners with checkpoints; R holds the
@@ -231,7 +232,7 @@ def g1_deployment(run: dict[str, Any]) -> dict[str, Any]:
         r.get("returncode") == 0 and r.get("running") and r.get("synced") and isinstance(r.get("started"), (int, float))
         and isinstance(r.get("at"), (int, float)) and r["started"] > r["at"] for r in restarts)
     selected = [p.get("expected") for p in phases] == ["reused", "upgrade", "upgrade", "original"] and all(
-        p.get("selected") == p.get("expected") and p.get("env") == p.get("expected") for p in phases)
+        p.get("selected") == p.get("expected") and p.get("resolved") == p.get("expected") for p in phases)
     holds = bool(ready.get("container_parity")) and identity.get("dirty") is False and bool(code) and restarted and selected
     return {"holds": holds, "code": bool(code), "restarted": restarted, "selected": selected}
 
@@ -429,7 +430,7 @@ def dry_run_expectation(result: dict[str, Any]) -> bool:
 # --------------------------------------------------------------------------------------------------
 
 PROGRAM = r'''
-import asyncio, contextlib, hashlib, json, os, sqlite3, sys, uuid
+import asyncio, contextlib, hashlib, json, os, sqlite3, subprocess, sys, uuid
 from datetime import datetime, timezone
 MARK = "@@SAGE-OPERATION-LIFETIME@@"
 WITNESS_REQUEST = "chat:11:request:21"
@@ -580,9 +581,16 @@ def facts(path, channels=None):
                 "content": content(db, names)}
 
 
+RESOLVE = ("from dotenv_bootstrap import load_sage_dotenv; load_sage_dotenv(); "
+           "from runtime_db import database_path; print(database_path())")
+
+
 def selected(roles):
-    """Which known database Sage's main process holds open, and which one its environment names."""
-    found, env = set(), set()
+    """Which known database Sage's main process holds open, and the environment that process started with.
+
+    Sage's Model keeps a checkpointer connection to its database for the session's life (model.py), so after a
+    phase's model turns the process holds the file it opened; while idle after a restart it may hold none."""
+    found, environ = set(), None
     for pid in os.listdir("/proc"):
         if not pid.isdigit():
             continue
@@ -593,16 +601,28 @@ def selected(roles):
         if not any(part.endswith(b"main.py") for part in cmdline):
             continue
         try:
-            for entry in open(f"/proc/{pid}/environ", "rb").read().split(b"\0"):
-                if entry.startswith(b"SAGE_DATABASE_PATH="):
-                    value = entry.split(b"=", 1)[1].decode()
-                    env.update(role for role, path in roles.items() if os.path.realpath(path) == os.path.realpath(value))
+            environ = dict(entry.decode(errors="replace").split("=", 1) for entry in
+                           open(f"/proc/{pid}/environ", "rb").read().split(b"\0") if b"=" in entry)
             for fd in os.listdir(f"/proc/{pid}/fd"):
                 target = os.readlink(f"/proc/{pid}/fd/{fd}")
                 found.update(role for role, path in roles.items() if target == os.path.realpath(path))
         except OSError:
             continue
-    return sorted(found), sorted(env)
+    return sorted(found), environ
+
+
+def resolved(roles, environ):
+    """The known database Sage's own code resolves: its .env bootstrap and database_path(), run in Sage's directory
+    with the environment Sage's process started with ("other" for an unknown file, None when it cannot be read).
+    /proc/<pid>/environ alone cannot show it: values loaded from .env are set inside the running process."""
+    if environ is None:
+        return None
+    done = subprocess.run([sys.executable, "-c", RESOLVE], env=environ, capture_output=True, text=True, timeout=60)
+    lines = done.stdout.strip().splitlines() if done.returncode == 0 else []
+    if not lines:
+        return None
+    hits = [role for role, path in roles.items() if os.path.realpath(path) == os.path.realpath(lines[-1])]
+    return hits[0] if len(hits) == 1 else "other"
 
 
 def witness_row():
@@ -829,10 +849,10 @@ action = setup["action"]
 paths = setup.get("paths") or {}
 roles = {"original": original, **paths}
 if action == "ping":
-    held, env = selected(roles)
+    held, environ = selected(roles)
     with contextlib.closing(connect(original, readonly=True)) as db:
         names = tables(db)
-        say({"ok": True, "native": NATIVE, "held": held, "env": env,
+        say({"ok": True, "native": NATIVE, "held": held, "resolved": resolved(roles, environ),
              "namespaces": {str(ch): namespace(db, int(ch), names) for ch in setup.get("channels") or []}})
 elif action == "read":
     say({"ok": True, "native": NATIVE, **{role: facts(roles[role], setup.get("chats")) for role in setup["roles"]}})
@@ -974,11 +994,21 @@ async def _restart(client: Any, run: dict[str, Any], expected: str) -> None:
     restart = await up._restart_sage(client)
     restart.update(at=time.time() - float(restart.get("seconds") or 0), started=up.container_started(SAGE))
     run.setdefault("restarts", []).append(restart)
+
+
+def _probe(run: dict[str, Any], expected: str) -> None:
+    """At the end of a phase: the database Sage's process holds (after its model turns) and the one Sage's own code
+    resolves. After the restore no turn runs, so the process must hold no copy and resolve the original."""
     ping = container({"action": "ping", "operation": int(run["operation_id"]), "paths": run["container_paths"]})
-    run.setdefault("phases", []).append({"expected": expected, "selected": (ping.get("held") or [None])[0]
-                                         if len(ping.get("held") or []) == 1 else ping.get("held"),
-                                         "env": (ping.get("env") or [None])[0] if ping.get("env") else
-                                         ("original" if ping.get("ok") else None)})
+    held = ping.get("held") if ping.get("ok") else None
+    if held is None:
+        chosen = None
+    elif expected == "original":
+        chosen = "original" if set(held) <= {"original"} else held
+    else:
+        chosen = held[0] if len(held) == 1 else (held or None)
+    run.setdefault("phases", []).append({"expected": expected, "selected": chosen, "resolved": ping.get("resolved"),
+                                         "at": time.time()})
 
 
 def offline_controls(checkout: Path) -> dict[str, Any]:
@@ -1029,7 +1059,7 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
         "marker": {"ok": bool(marker), "digest": digest(marker), "rows": marker_rows},
         "env_selects_database": _active(directory / ".env", "SAGE_DATABASE_PATH")
         or _active(directory / ".env.local", "SAGE_DATABASE_PATH") or "SAGE_DATABASE_PATH=" in container_env,
-        "process_holds_original": ping.get("held") == ["original"],
+        "process_resolves_original": ping.get("resolved") == "original",
         "original_legacy_ledger_hops": legacy.get("hops"),
         "original_unconverted": original.get("receipts") is None and original.get("report_layout") is not True
         and all(p.get("operation_uuid") is None for p in original.get("ledger") or []),
@@ -1049,7 +1079,7 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
         (report["marker"]["ok"], "the operation's engagement marker was not read"),
         (current != marker, "the operation UUID and the marker are the same value"),
         (not report["env_selects_database"], "SAGE_DATABASE_PATH is already set for the deployed Sage"),
-        (report["process_holds_original"], "Sage's process does not hold the original database"),
+        (report["process_resolves_original"], "Sage's own code does not resolve the original database"),
         (bool(legacy) and int(legacy.get("hops") or 0) > 0, "the original holds no ledger with hops for the marker"),
         (report["original_unconverted"], "the original database was already converted"),
         (report["phoenix_readable"], "Phoenix database unreadable"),
@@ -1142,6 +1172,7 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
                 await _send(client, run, name, channel_b, secrets)
             run["reused_after"] = container({"action": "read", "operation": operation_id, "roles": ["reused"],
                                              "paths": run["container_paths"], "chats": chats}).get("reused")
+            _probe(run, "reused")
             # Phase U: the upgrade copy.
             select_database(run, "upgrade")
             await _restart(client, run, "upgrade")
@@ -1158,11 +1189,13 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
             run["replay"] = {"admitted": replayed.get("admitted"), "request": digest(replay_request)}
             run["actions"].append({"action": "replay_collection", "at": time.time()})
             await _send(client, run, "c_report_replayed", channel_c, secrets)
+            _probe(run, "upgrade")
             await _restart(client, run, "upgrade")
             for name in ("c_recall_restart", "c_state_restart", "c_report_restart"):
                 await _send(client, run, name, channel_c, secrets)
             run["upgrade_final"] = container({"action": "read", "operation": operation_id, "roles": ["upgrade"],
                                               "paths": run["container_paths"], "chats": chats}).get("upgrade")
+            _probe(run, "upgrade")
         except Exception as exc:  # stop on the first failure; no automatic retry
             run["stopped"] = f"{type(exc).__name__}: {exc}"[:300]
         finally:
@@ -1170,6 +1203,7 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
                 if not run["env_file"].get("restored"):
                     select_database(run, None)
                     await _restart(client, run, "original")
+                    _probe(run, "original")
             except Exception as exc:
                 run["restore_error"] = f"{type(exc).__name__}: {exc}"[:300]
             spans = base.model_spans(up.phoenix_db(), phoenix_mark)
