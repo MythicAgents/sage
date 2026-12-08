@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import contextlib
 import json
 import sqlite3
 from pathlib import Path
@@ -764,6 +765,31 @@ def _state_text(path) -> str:
     return slash._render_ledger_markdown(tools, build_chat_request("/state", operation_id=OPERATION, channel_id=40), None)
 
 
+def _dev_stamped_chat(path, channel: int) -> None:
+    """The shape dev saves since it stamps Mythic's UUID beside the marker (4 of the 17 marker chats in the deployed
+    database at planning): the record carries both, its channel has an owner row naming the current UUID, and its
+    request receipt names it too. Values are this module's synthetic ones."""
+    record = _legacy_chat(channel=channel)
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        row = db.execute("SELECT payload FROM sage_chat_channel_sessions WHERE operation_id=? AND channel_id=?",
+                         (OPERATION, channel)).fetchone()
+        saved = json.loads(row[0])
+        saved["operation_uuid"] = CURRENT
+        db.execute("UPDATE sage_chat_channel_sessions SET payload=? WHERE operation_id=? AND channel_id=?",
+                   (json.dumps(saved, sort_keys=True, separators=(",", ":")), OPERATION, channel))
+        db.execute("CREATE TABLE IF NOT EXISTS sage_chat_channel_owners (operation_id INTEGER NOT NULL, channel_id "
+                   "INTEGER NOT NULL, operation_uuid TEXT NOT NULL, goal_floor INTEGER NOT NULL DEFAULT 0, bound_at "
+                   "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (operation_id, channel_id))")
+        db.execute("INSERT INTO sage_chat_channel_owners (operation_id, channel_id, operation_uuid) VALUES (?, ?, ?)",
+                   (OPERATION, channel, CURRENT))
+        db.execute("CREATE TABLE IF NOT EXISTS sage_chat_request_receipts (operation_id INTEGER NOT NULL, request_id "
+                   "INTEGER NOT NULL, channel_id INTEGER NOT NULL, process_uuid TEXT NOT NULL, operation_uuid TEXT, "
+                   "PRIMARY KEY (operation_id, request_id))")
+        db.execute("INSERT INTO sage_chat_request_receipts VALUES (?, ?, ?, ?, ?)",
+                   (OPERATION, 7001, channel, "p" * 32, CURRENT))
+    assert record["channel_id"] == channel
+
+
 def test_the_live_checks_copies_read_as_an_upgrade_and_an_earlier_lifetime_through_the_real_stores(
         tmp_path, mythic, monkeypatch):
     """Offline rehearsal of the line's live check: its own program copies a pre-change database twice, makes U an
@@ -776,6 +802,7 @@ def test_the_live_checks_copies_read_as_an_upgrade_and_an_earlier_lifetime_throu
     _legacy_ledger(original)
     _legacy_chat()
     _legacy_chat("7f3e9a21-4c8b-4d5e-a6f0-1b2c3d4e5f60", channel=RECORD["channel_id"] + 1)  # synthetic: another marker
+    _dev_stamped_chat(original, RECORD["channel_id"] + 2)
     before = _dump(original)
     paths = {"upgrade": str(tmp_path / "check" / "upgrade.db"), "reused": str(tmp_path / "check" / "reused.db")}
     base = {"operation": OPERATION, "original": str(original), "paths": paths, "marker": MARKER,

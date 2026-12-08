@@ -343,3 +343,13 @@ def test_readiness_runs_only_between_hold_and_release(tmp_path):
     for run in ({}, {"hold": {"at": 1.0}, "release": {"at": 2.0}}):
         with pytest.raises(SystemExit, match="after hold and before release"):
             _run(CHECK.cmd_readiness(_Client(), run, _args(tmp_path, stub_port=1)))
+
+
+def test_a_failed_steps_error_is_kept_without_the_runs_identity_values():
+    current, marker, earlier = "8a4d2f61-7c3b-4e95-b0a8-1f6e2d9c4b37", "0ac249b0-503c-49fb-8565-1bb6b89ad498", \
+        "5e0c1b2a-9d8f-4e7a-b6c5-d4e3f2a1b0c9"
+    text = f"Traceback ...\nValueError: a saved chat of {marker} belongs to {current}, not {earlier}"
+    kept = CHECK._redacted(text, {"uuid": current, "marker": marker}, earlier)
+    assert "ValueError" in kept and current not in kept and marker not in kept and earlier not in kept
+    assert "<marker>" in kept and "<uuid>" in kept and "<fixture_0>" in kept
+    assert CHECK._redacted("", {}) is None and len(CHECK._redacted("x" * 5000, {})) == 600

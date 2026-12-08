@@ -700,10 +700,11 @@ def prepare_reused(path, marker, earlier, old_marker):
                     engagement_store.upgrade_identity_layout(db)
                 report_observations.ensure_table(db)
                 db.execute(lifetime_module._RECEIPT_TABLE)
+                restamped = restamp_earlier(db, earlier)
                 ledger_id = engagement_store.convert_legacy_ledger(db, op, marker, earlier)
                 rows = report_observations.convert_legacy_reports(db, op, marker, earlier)
                 chats = chat_session.convert_legacy_records(db, op, marker, earlier)
-                others = other_lifetimes(db, marker)
+                others = {**other_lifetimes(db, marker), "restamped": restamped}
                 insert_witness(db, earlier, True)
                 db.execute(f"INSERT INTO {lifetime_module.RECEIPTS} (mythic_operation_id, operation_uuid, legacy_state, "
                            "legacy_marker, ledger_operation_id, report_rows, chat_records, recorded_at) "
@@ -734,6 +735,31 @@ def prepare_reused(path, marker, earlier, old_marker):
             raise
         db.execute("PRAGMA foreign_keys=ON")
     return others
+
+
+def restamp_earlier(db, earlier):
+    """Everything this copy keeps for the operation belonged to the earlier lifetime. The operation UUID dev stamped
+    beside the marker (on saved chats, owner rows and request receipts: the current one) becomes the earlier UUID, as
+    it would have read in that lifetime, before the deployed conversion runs."""
+    names = tables(db)
+    moved = {"chats": 0, "owners": 0, "receipts": 0}
+    if "sage_chat_channel_sessions" in names:
+        for ch, payload in db.execute("SELECT channel_id, payload FROM sage_chat_channel_sessions WHERE operation_id=?",
+                                      (op,)).fetchall():
+            saved = json.loads(payload)
+            if saved.get("operation_uuid") and saved["operation_uuid"] != earlier:
+                saved["operation_uuid"] = earlier
+                db.execute("UPDATE sage_chat_channel_sessions SET payload=? WHERE operation_id=? AND channel_id=?",
+                           (json.dumps(saved, sort_keys=True, separators=(",", ":")), op, ch))
+                moved["chats"] += 1
+    if "sage_chat_channel_owners" in names:
+        moved["owners"] = db.execute("UPDATE sage_chat_channel_owners SET operation_uuid=? WHERE operation_id=? AND "
+                                     "operation_uuid<>?", (earlier, op, earlier)).rowcount
+    if "sage_chat_request_receipts" in names and "operation_uuid" in columns(db, "sage_chat_request_receipts"):
+        moved["receipts"] = db.execute("UPDATE sage_chat_request_receipts SET operation_uuid=? WHERE operation_id=? "
+                                       "AND operation_uuid IS NOT NULL AND operation_uuid<>?",
+                                       (earlier, op, earlier)).rowcount
+    return moved
 
 
 def other_lifetimes(db, marker):
@@ -907,7 +933,7 @@ def container(setup: dict[str, Any], timeout: int = 300) -> dict[str, Any]:
     for line in reversed(done.stdout.splitlines()):
         if line.startswith(MARK):
             return json.loads(line[len(MARK):])
-    return {"fatal": f"the container program did not report ({done.returncode})", "stderr": done.stderr[-300:]}
+    return {"fatal": f"the container program did not report ({done.returncode})", "stderr": done.stderr[-1500:]}
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1048,6 +1074,17 @@ def _probe(run: dict[str, Any], expected: str) -> None:
                                          "at": time.time()})
 
 
+def _redacted(text: Any, secrets: dict[str, Any], *values: Any) -> str | None:
+    """A failed container step's error tail for the record, with the run's identity values replaced by their names."""
+    if not text:
+        return None
+    text = str(text)[-600:]
+    for name, value in [*secrets.items(), *((f"fixture_{i}", v) for i, v in enumerate(values))]:
+        if isinstance(value, str) and len(value) >= 8:
+            text = text.replace(value, f"<{name}>")
+    return text
+
+
 def offline_controls(checkout: Path) -> dict[str, Any]:
     done = subprocess.run([str(checkout / ".venv/bin/python"), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                            "tests/test_operation_lifetime.py", "-k", OFFLINE_CONTROLS],
@@ -1183,6 +1220,7 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
                                 "witness_row": json.dumps(witness)})
             run["actions"].append({"action": "copy_databases", "at": time.time()})
             if not copied.get("ok"):
+                run["program_error"] = _redacted(copied.get("stderr"), secrets, earlier, old_marker)
                 raise RuntimeError(f"the copies were not prepared: {copied.get('fatal') or copied}")
             native = bool(copied.get("native"))
             run["native_deployed"] = native
@@ -1203,6 +1241,7 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
                                 "old_marker": old_marker})
             run["actions"].append({"action": "seed_chats", "at": time.time()})
             if not seeded.get("ok"):
+                run["program_error"] = _redacted(seeded.get("stderr"), secrets, earlier, old_marker)
                 raise RuntimeError(f"the chats were not seeded: {seeded.get('fatal') or seeded}")
             run["prepared"] = {"upgrade": seeded["upgrade"], "reused": seeded["reused"],
                                "upgrade_read_before_selected": True, "reused_read_before_selected": True}
