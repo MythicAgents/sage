@@ -29,11 +29,19 @@
 - name: Report only nonsecret repair state
   ansible.builtin.debug:
     msg:
+      script_version: "{{ sage_laps_gpo_repair_result.script_version }}"
       status: "{{ sage_laps_gpo_repair_result.status }}"
+      range_id: "{{ sage_laps_gpo_repair_result.range_id }}"
       stage: "{{ sage_laps_gpo_repair_result.failure_stage | default('') }}"
       reason: "{{ sage_laps_gpo_repair_result.reason | default('') }}"
+      domain: "{{ sage_laps_gpo_repair_result.domain | default('') }}"
+      ou_dn: "{{ sage_laps_gpo_repair_result.ou_dn | default('') }}"
+      gpo_name: "{{ sage_laps_gpo_repair_result.gpo_name | default('') }}"
       gpo_id: "{{ sage_laps_gpo_repair_result.gpo_id | default('') }}"
+      link_enabled: "{{ sage_laps_gpo_repair_result.link_enabled | default(false) }}"
+      registry_policy_enabled: "{{ sage_laps_gpo_repair_result.registry_policy_enabled | default(false) }}"
       before_extensions: "{{ sage_laps_gpo_repair_result.before_extensions | default('') }}"
+      extensions: "{{ sage_laps_gpo_repair_result.extensions | default('') }}"
       expected_extensions: "{{ sage_laps_gpo_repair_result.expected_extensions | default('') }}"
       before_version: "{{ sage_laps_gpo_repair_result.before_version | default('') }}"
       expected_next_version: "{{ sage_laps_gpo_repair_result.expected_next_version | default('') }}"
