@@ -25,6 +25,7 @@ from sage_chat.session import (
 )
 from sage_chat.streaming import ChatStreamEmitter
 from sage_chat.headless import HeadlessSageChat, build_chat_request
+from tests.goal_lanes import bind_current_lifetime
 
 
 def _run(coro):
@@ -319,6 +320,8 @@ def test_explicit_auto_recovery_marker_restores_original_objective_and_contract(
         "binding": binding,
         "request_contract_digest": contract.digest,
     }
+    # The recovery row belongs to the lifetime that wrote it, which bound the channel first (synthetic seed).
+    bind_current_lifetime(original.OperationID, original.ChannelID)
     store = FixedStore(original.OperationID, original.ChannelID)
     store.acquire()
     store.write(binding, "clean", saved)
@@ -346,6 +349,7 @@ def test_explicit_auto_recovery_rejects_changed_identity_before_model(monkeypatc
     monkeypatch.setenv("SAGE_AUTO_CONTROLLER_RECOVERY", "1")
     monkeypatch.setenv("SAGE_EVAL_UNBOUNDED_ARM", "1")
     monkeypatch.setattr(recovery, "ControllerRecoveryStore", FixedStore)
+    bind_current_lifetime(1, 90671)  # the lifetime that wrote the recovery row (synthetic seed)
     store = FixedStore(1, 90671)
     store.acquire()
     store.write({"identity": "original"}, "clean", {

@@ -19,6 +19,11 @@ from mythic_container.ChatBase import ChatRequest
 from .service import SageChat
 
 
+# A headless run has no Mythic server to say which operation lifetime a channel belongs to, so every channel it
+# drives belongs to one fixed synthetic lifetime: saved state is selected exactly as before operation identity.
+HEADLESS_OPERATION_UUID = "00000000-0000-4000-8000-000000000001"
+
+
 class HeadlessSageChat(SageChat):
     """A ``SageChat`` that records every response instead of sending it to Mythic.
 
@@ -31,6 +36,18 @@ class HeadlessSageChat(SageChat):
         self.emissions: list[dict[str, Any]] = []
         self.channel_metadata_updates: list[dict[str, Any]] = []
         self.channel_setting_updates: list[dict[str, Any]] = []
+
+    async def _read_operation_uuid(self, request: ChatRequest) -> str | None:
+        return HEADLESS_OPERATION_UUID
+
+    async def _onstart_operation_uuid(self, client: Any, operation_id: int) -> str | None:
+        return HEADLESS_OPERATION_UUID
+
+    async def _earlier_turn_in_channel(self, request: ChatRequest, read_client: Any) -> bool | None:
+        # No Mythic to read: the request's own persisted Context is the channel's history.
+        from .service import _channel_has_prior_context
+
+        return _channel_has_prior_context(request)
 
     def _record(self, kind: str, response_key: str, **fields: Any) -> None:
         self.emissions.append({"kind": kind, "response_key": response_key, **fields})

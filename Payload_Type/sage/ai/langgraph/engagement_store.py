@@ -1057,12 +1057,14 @@ class EngagementStore:
         request_id: str = "",
         only_if_unset: bool = False,
         only_if_changed: bool = False,
+        after_id: int = 0,
     ) -> ChannelGoal | None:
         """Append one goal entry and return it; ``None`` when a condition kept the current entry.
 
         ``only_if_unset`` writes only for a channel with no goal history at all (the one-time migration).
         ``only_if_changed`` writes only when the newest entry differs in kind or text. Both are checked in the
-        write transaction.
+        write transaction. Entries at or below ``after_id`` belong to an earlier lifetime of the same channel
+        numbers and count as no history.
         """
         normalized_text = " ".join(str(text or "").split()) if kind == "text" else ""
         if kind not in GOAL_KINDS or source not in GOAL_SOURCES:
@@ -1070,7 +1072,7 @@ class EngagementStore:
         if kind == "text" and not normalized_text:
             raise ValueError("a text goal needs text")
         with self._transaction(write=True) as connection:
-            current = _newest_goal(connection, int(mythic_operation_id), int(channel_id))
+            current = _newest_goal(connection, int(mythic_operation_id), int(channel_id), int(after_id))
             if only_if_unset and current is not None:
                 return None
             if only_if_changed and current is not None and (current.kind, current.text) == (kind, normalized_text):
@@ -1084,9 +1086,9 @@ class EngagementStore:
             row = connection.execute("SELECT * FROM channel_goals WHERE id = ?", (cursor.lastrowid,)).fetchone()
         return _goal_from_row(row)
 
-    def channel_goal(self, mythic_operation_id: int, channel_id: int) -> ChannelGoal | None:
+    def channel_goal(self, mythic_operation_id: int, channel_id: int, *, after_id: int = 0) -> ChannelGoal | None:
         """The channel's newest goal entry (possibly ``cleared``), or ``None`` when it never had one."""
-        history = self.channel_goal_history(mythic_operation_id, channel_id, limit=1)
+        history = self.channel_goal_history(mythic_operation_id, channel_id, limit=1, after_id=after_id)
         return history[0] if history else None
 
     def channel_goal_entry(self, goal_id: int) -> ChannelGoal | None:
@@ -1099,16 +1101,20 @@ class EngagementStore:
             row = connection.execute("SELECT * FROM channel_goals WHERE id = ?", (int(goal_id),)).fetchone()
         return _goal_from_row(row) if row is not None else None
 
-    def channel_goal_history(self, mythic_operation_id: int, channel_id: int, *, limit: int = 5) -> list[ChannelGoal]:
-        """Newest first. A store file or table that does not exist yet means no goal history."""
+    def channel_goal_history(
+        self, mythic_operation_id: int, channel_id: int, *, limit: int = 5, after_id: int = 0
+    ) -> list[ChannelGoal]:
+        """Newest first, only entries above ``after_id``. A store file or table that does not exist yet means no
+        goal history."""
         if not self.path.exists():
             return []
         with self._transaction(write=False) as connection:
             if not _has_table(connection, "channel_goals"):
                 return []
             rows = connection.execute(
-                "SELECT * FROM channel_goals WHERE mythic_operation_id = ? AND channel_id = ? ORDER BY id DESC LIMIT ?",
-                (int(mythic_operation_id), int(channel_id), max(1, int(limit))),
+                "SELECT * FROM channel_goals WHERE mythic_operation_id = ? AND channel_id = ? AND id > ? "
+                "ORDER BY id DESC LIMIT ?",
+                (int(mythic_operation_id), int(channel_id), int(after_id), max(1, int(limit))),
             ).fetchall()
         return [_goal_from_row(row) for row in rows]
 
@@ -1133,10 +1139,13 @@ def _goal_from_row(row: sqlite3.Row) -> ChannelGoal:
     )
 
 
-def _newest_goal(connection: sqlite3.Connection, mythic_operation_id: int, channel_id: int) -> ChannelGoal | None:
+def _newest_goal(
+    connection: sqlite3.Connection, mythic_operation_id: int, channel_id: int, after_id: int = 0
+) -> ChannelGoal | None:
     row = connection.execute(
-        "SELECT * FROM channel_goals WHERE mythic_operation_id = ? AND channel_id = ? ORDER BY id DESC LIMIT 1",
-        (mythic_operation_id, channel_id),
+        "SELECT * FROM channel_goals WHERE mythic_operation_id = ? AND channel_id = ? AND id > ? "
+        "ORDER BY id DESC LIMIT 1",
+        (mythic_operation_id, channel_id, after_id),
     ).fetchone()
     return _goal_from_row(row) if row is not None else None
 

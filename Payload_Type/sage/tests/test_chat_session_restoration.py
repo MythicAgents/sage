@@ -17,7 +17,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import sqlite3
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -40,6 +42,8 @@ from tests.test_prior_reply_context import _transfer
 
 OPERATION = 1
 CHANNEL = 41
+# Mythic's own operation UUID (``operation.uuid``); a Mythic reset or reinstall gives the operation a new one.
+OPERATION_UUID = "6f1c2b9e-4d3a-4e8f-9a71-0c5d2e8b3f10"
 LABEL_PROMPT = "Remember the label amber-seven. Do not run tools."
 RECALL_PROMPT = "What label did I ask you to remember? Do not run tools."
 REFUSAL = "Sage restarted or this channel's session was replaced"
@@ -68,6 +72,7 @@ def _close_processes(monkeypatch):
     asyncio.run(close())
     _PROCESSES.clear()
     service._CHANNEL_TURN_LOCKS.clear()
+    service._VERIFIED_OPERATION_UUIDS.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -90,8 +95,15 @@ class _Process:
 
     def __init__(self, script, *, card_rows=None, request_rows=None, effects=None, die_after_effect=False,
                  task_records=None, open_requests=None, onstart_error=None, watcher_error=None,
-                 withhold_task_tool=False):
+                 withhold_task_tool=False, operation_uuid=OPERATION_UUID, engagement_marker=None,
+                 channel_history=None):
         _PROCESSES.append(self)
+        # Synthetic Mythic identity rows: the operation's UUID (None: the read fails), Sage's earliest
+        # engagement marker in it (None: none written yet), and the channel's earlier requests.
+        self.operation_uuid = operation_uuid
+        self.engagement_marker = engagement_marker
+        self.channel_history = channel_history if channel_history is not None else []
+        self.identity_reads = 0
         # Synthetic: this process's worker is built without the task tool, so a resumed approved
         # call has no tool to run (the restored worker's tool access narrowed after the card).
         self.withhold_task_tool = withhold_task_tool
@@ -109,6 +121,11 @@ class _Process:
         process = self
 
         class _Chat(HeadlessSageChat):
+            # The real operation identity reads, over this process's synthetic GraphQL rows.
+            _read_operation_uuid = service.SageChat._read_operation_uuid
+            _onstart_operation_uuid = service.SageChat._onstart_operation_uuid
+            _earlier_turn_in_channel = service.SageChat._earlier_turn_in_channel
+
             async def _construct_model(self, kwargs):
                 model = Model(**{
                     **kwargs,
@@ -205,6 +222,24 @@ class _Process:
     # Mythic GraphQL stand-in for the restoration reads (rows are synthetic, built from the
     # exact card Sage emitted or the prompt it recorded; their shape follows Mythic's columns).
     async def execute(self, query, variables):
+        whoami = {"status": "success", "current_operation_id": OPERATION, "active": True, "deleted": False}
+        if "SageOperationIdentity" in query:
+            assert variables == {"op": OPERATION}, variables
+            self.identity_reads += 1
+            if self.operation_uuid is None:
+                raise ConnectionError("synthetic: Mythic GraphQL unavailable")
+            return {"whoami": whoami, "operation": [{"id": OPERATION, "uuid": self.operation_uuid}]}
+        if "SageReportIdentity" in query:
+            marker = self.engagement_marker
+            if marker == "error":
+                raise ConnectionError("synthetic: the event log read failed")
+            return {"whoami": whoami, "operationeventlog": (
+                [{"message": f"Sage durable engagement ledger id: {marker}"}] if marker else [])}
+        if "sageChannelHistory" in query:
+            return {"chat_request": [
+                {"id": rid, "channel_id": variables["ch"], "operation_id": OPERATION, "status": "complete",
+                 "request_message": {"message": text}}
+                for rid, text in self.channel_history if rid != variables["id"]]}
         if "sageOpenRequests" in query:
             assert variables == {"op": OPERATION, "container": "sage"}, variables
             return {"chat_request": [dict(row) for row in self.open_requests]}
@@ -237,6 +272,7 @@ async def _restart(process: _Process) -> None:
         if conn is not None:
             await conn.close()
     service._CHANNEL_TURN_LOCKS.clear()
+    service._VERIFIED_OPERATION_UUIDS.clear()
     await chat_session.remove_session(str(CHANNEL))
 
 
@@ -789,12 +825,12 @@ def test_an_open_turn_without_a_card_is_closed_with_a_notice():
     async def scenario():
         first = _Process([AIMessage(content="Noted: amber-seven.")])
         await first.chat.chat(_request(LABEL_PROMPT, 1))
-        # Synthetic receipt, written by the real writer: the first process had received request 3 (a
-        # turn that sends nothing before its final answer stays pending in Mythic) and died with it.
-        await chat_session.record_request_receipt(
-            build_chat_request("Still working.", channel_id=CHANNEL + 1, operation_id=OPERATION, request_id=3),
-            observation_channel.process_uuid(),
-        )
+        # Synthetic receipt, written by the real writers: the first process had received request 3 (a
+        # turn that sends nothing before its final answer stays pending in Mythic), verified the operation
+        # it belongs to, and died with it.
+        received = build_chat_request("Still working.", channel_id=CHANNEL + 1, operation_id=OPERATION, request_id=3)
+        await chat_session.record_request_receipt(received, observation_channel.process_uuid())
+        await chat_session.stamp_request_receipt(received, observation_channel.process_uuid(), OPERATION_UUID)
         await _restart(first)
         before = await load_channel_session_record(OPERATION, CHANNEL)
         second = _Process([], open_requests=[_open(2), _open(3, channel=CHANNEL + 1, status="pending")])
@@ -994,27 +1030,51 @@ def test_unrestorable_saved_state_gets_a_specific_explanation(damage):
     assert not second.fake.inputs and not second.effects
 
 
-def test_legacy_chat_is_adopted_only_when_mythic_rows_prove_its_generation():
-    async def scenario(matching: bool):
+@pytest.mark.parametrize("history", ["served", "slash_only", "none"])
+def test_a_chat_saved_before_owners_without_proof_is_kept_and_never_adopted(history):
+    """Changed expectation (operator decision 2026-12-07, plan chat-operation-identity): a chat saved before Sage
+    recorded each chat's Mythic operation, with no proof it belongs to the current one, is no longer adopted from
+    a matching stored prompt. With an earlier served turn in the current channel it is kept and refused with an
+    explanation; a genuinely new channel (only slash commands, or nothing, before) starts fresh (#114)."""
+    async def scenario():
         first = _Process([AIMessage(content="Noted: amber-seven.")])
         await first.chat.chat(_request(LABEL_PROMPT, 1))
         thread_id = (await load_channel_session_record(OPERATION, CHANNEL))["thread_id"]
         await _restart(first)
-        # A chat from before this change has a marker and checkpoints but no channel record.
+        # Synthetic mutation, labelled: a chat from before records and owners has a marker and checkpoints only.
         with sqlite3.connect(chat_session.channel_session_db_path()) as db:
             db.execute("DELETE FROM sage_chat_channel_sessions")
+            db.execute("DELETE FROM sage_chat_channel_owners")
         rows = {1: {"id": 1, "channel_id": CHANNEL, "operation_id": OPERATION,
-                    "request_message": {"id": 10, "message": LABEL_PROMPT if matching else "something else"}}}
-        second = _Process([AIMessage(content="You asked me to remember amber-seven.")], request_rows=rows)
-        await second.chat.chat(_request(RECALL_PROMPT, 2))
+                    "request_message": {"id": 10, "message": LABEL_PROMPT}}}
+        earlier = {"served": [(1, LABEL_PROMPT)], "slash_only": [(1, "/goal Read the share list"),
+                                                                  (2, "/mode supervised")], "none": []}[history]
+        second = _Process([AIMessage(content="Noted.")], request_rows=rows, channel_history=earlier)
+        request = _request(RECALL_PROMPT, 3)
+        # Mythic's own context for the prompt carries the channel's earlier messages (synthetic, from `earlier`).
+        from mythic_container.ChatBase import ChatMessageContext
+        request.RequestMessageID = 30
+        request.Context = [ChatMessageContext(id=10 * rid, author_type="operator", message=text)
+                           for rid, text in earlier] + [ChatMessageContext(id=30, author_type="operator",
+                                                                           message=RECALL_PROMPT)]
+        await second.chat.chat(request)
         return second, thread_id
 
-    adopted, thread_id = asyncio.run(scenario(True))
-    assert adopted.models and adopted.models[0]._thread_id_override == thread_id
-    assert any("amber-seven" in text for text in _human_texts(adopted.fake.inputs[-1]))
-    refused, _ = asyncio.run(scenario(False))
-    assert any("could not be matched with certainty" in text for text in _texts(refused.chat))
-    assert not refused.fake.inputs
+    second, thread_id = asyncio.run(scenario())
+    texts = _texts(second.chat)
+    owner = asyncio.run(chat_session.load_channel_owner(OPERATION, CHANNEL))
+    with sqlite3.connect(chat_session.channel_session_db_path()) as db:
+        kept = db.execute("SELECT COUNT(*) FROM checkpoints WHERE thread_id=?", (thread_id,)).fetchone()[0]
+    assert kept > 0
+    if history == "served":
+        assert any("could not be matched with certainty" in text for text in texts), texts
+        assert any("cannot be linked to the current one" in text for text in texts)
+        assert not second.fake.inputs and second.models == [] and owner is None
+        return
+    assert owner == OPERATION_UUID
+    assert second.models and second.models[0]._thread_id_override != thread_id
+    assert not any("amber-seven" in text for text in _human_texts(second.fake.inputs[-1]))
+    assert not any(REFUSAL in text or "could not be matched" in text for text in texts)
 
 
 @pytest.mark.parametrize("approved", [True, False])
@@ -1480,3 +1540,370 @@ def test_after_a_restart_a_decision_sent_with_a_model_change_is_offered_back_and
     closings = _closings(second.chat)
     assert len(closings) == 1 and closings[0]["kind"] == "complete", closings
     assert not _lifecycle_errors(second.chat)
+
+
+# ------------------------------------------------------------------------------------------------
+# A Mythic reset or reinstall reuses operation and channel numbers; Mythic's operation UUID does not repeat.
+# Every case below runs the real handler, session store, SQLite saver and on-start reconciler; the operation
+# UUID, engagement marker and channel history are synthetic GraphQL rows (_Process.execute).
+# ------------------------------------------------------------------------------------------------
+
+NEW_OPERATION_UUID = "a3b4c5d6-e7f8-4a9b-8c0d-1e2f3a4b5c6d"
+ENGAGEMENT = "0ac249b0-503c-49fb-8565-1bb6b89ad498"
+OTHER_ENGAGEMENT = "9d8c7b6a-5f4e-4d3c-8b2a-190817263544"
+NEW_LABEL_PROMPT = "Remember the label cobalt-two. Do not run tools."
+OLD_GOAL = "Read the old share list"
+NEW_GOAL = "Read the new share list"
+
+
+def _goal_request(request_id: int, argument: str):
+    request = _request("", request_id)
+    request.SlashCommand = type("Slash", (), {"Name": "goal", "Argument": argument})()
+    return request
+
+
+def _seen(process: _Process) -> list[str]:
+    return [text for messages in process.fake.inputs for text in _human_texts(messages)]
+
+
+def _no_cards_or_effects(process: _Process) -> None:
+    assert _approval_cards(process.chat) == [] and _controls(process.chat) == [] and process.effects == []
+
+
+def _as_saved_before_owners(*, engagement: str | None) -> None:
+    """Synthetic mutation, labelled: the channel as a Sage without operation owners saved it (no owner row, a
+    record without ``operation_uuid``), with the engagement marker a conversation turn bound, or none."""
+    with sqlite3.connect(chat_session.channel_session_db_path()) as db:
+        db.execute("DELETE FROM sage_chat_channel_owners")
+        for operation_id, channel_id, payload in db.execute(
+                "SELECT operation_id, channel_id, payload FROM sage_chat_channel_sessions").fetchall():
+            record = json.loads(payload)
+            record.pop("operation_uuid", None)
+            record["engagement_uuid"] = engagement
+            db.execute("UPDATE sage_chat_channel_sessions SET payload=? WHERE operation_id=? AND channel_id=?",
+                       (json.dumps(record, sort_keys=True, separators=(",", ":")), operation_id, channel_id))
+
+
+async def _earlier_chat(*, mode: str | None = "supervised", goal: str | None = OLD_GOAL) -> tuple[_Process, dict]:
+    """The earlier operation's chat: a label in its history, then a `/mode` override and a goal when given.
+
+    Supervised with a goal pursues an objective, which needs BloodHound (absent here): continuity cases that
+    resume a turn keep one of the two."""
+    first = _Process([AIMessage(content="Noted: amber-seven.")])
+    await first.chat.chat(_request(LABEL_PROMPT, 1))
+    if mode:
+        await first.chat.chat(_mode_request(2, mode))
+    if goal:
+        await first.chat.chat(_goal_request(3, goal))
+    return first, await load_channel_session_record(OPERATION, CHANNEL)
+
+
+@pytest.mark.parametrize("saved", ["mode", "mode_and_goal"])
+def test_a_new_channel_after_a_mythic_reset_never_inherits_the_earlier_chat(saved):
+    """#225: Mythic reset with Sage's database kept; the new channel has the old chat's numbers and settings."""
+    from sage_chat import channel_goal
+
+    async def scenario():
+        first, old = await _earlier_chat(goal=OLD_GOAL if saved == "mode_and_goal" else None)
+        await _restart(first)
+        second = _Process([AIMessage(content="Noted: cobalt-two."),
+                           AIMessage(content="You asked me to remember cobalt-two.")],
+                          operation_uuid=NEW_OPERATION_UUID)
+        await second.chat.chat(_request(NEW_LABEL_PROMPT, 1))
+        await second.chat.chat(_request(RECALL_PROMPT, 2))
+        new = await load_channel_session_record(OPERATION, CHANNEL)
+        goal = channel_goal.current_request_goal(_request("", 3))
+        await _restart(second)
+        # The replacement binding persists across a later restart in the same operation.
+        third = _Process([AIMessage(content="cobalt-two")], operation_uuid=NEW_OPERATION_UUID)
+        await third.chat.chat(_request(RECALL_PROMPT, 3))
+        return old, second, new, goal, third
+
+    old, second, new, goal, third = asyncio.run(scenario())
+    assert len(second.fake.inputs) == 2 and len(second.models) == 1
+    first_turn, second_turn = (_human_texts(messages) for messages in second.fake.inputs)
+    assert not any("amber-seven" in text for text in first_turn + second_turn), second.fake.inputs
+    assert any("cobalt-two" in text for text in second_turn) and any(RECALL_PROMPT in t for t in second_turn)
+    model = second.models[0]
+    assert model.mode == "conversation" and model._chat_mode_override == ""
+    assert new["thread_id"] != old["thread_id"] and new["operation_uuid"] == NEW_OPERATION_UUID
+    assert new["mode_override"] == "" and new["pending"] is None and goal is None
+    _no_cards_or_effects(second)
+    texts = _texts(second.chat)
+    assert not any(REFUSAL in t or "could not" in t or "restored" in t for t in texts), texts
+    assert third.models[0]._thread_id_override == new["thread_id"]
+    assert any("cobalt-two" in t for t in _seen(third)) and not any("amber-seven" in t for t in _seen(third))
+    with sqlite3.connect(chat_session.channel_session_db_path()) as db:
+        superseded = db.execute("SELECT previous_operation_uuid, operation_uuid, session_payload "
+                                "FROM sage_chat_superseded_channels").fetchall()
+        kept = db.execute("SELECT COUNT(*) FROM checkpoints WHERE thread_id=?", (old["thread_id"],)).fetchone()[0]
+    assert [(row[0], row[1], json.loads(row[2])["thread_id"]) for row in superseded] == [
+        (OPERATION_UUID, NEW_OPERATION_UUID, old["thread_id"])]
+    assert kept > 0
+
+
+@pytest.mark.parametrize("saved", ["mode", "goal"])
+def test_the_same_operation_still_continues_its_thread_scope_and_mode_after_a_restart(saved):
+    """#219 control under identical numbers: the same operation UUID resumes the saved chat unchanged."""
+    from sage_chat import channel_goal
+
+    async def scenario():
+        first, old = await _earlier_chat(mode="supervised" if saved == "mode" else None,
+                                         goal=OLD_GOAL if saved == "goal" else None)
+        await _restart(first)
+        second = _Process([AIMessage(content="You asked me to remember amber-seven.")])
+        await second.chat.chat(_request(RECALL_PROMPT, 4, mode="conversation"))
+        return old, second, channel_goal.current_request_goal(_request("", 5))
+
+    old, second, goal = asyncio.run(scenario())
+    model = second.models[0]
+    assert model._thread_id_override == old["thread_id"]
+    if saved == "mode":
+        assert model.mode == "supervised" and model._chat_mode_override == "supervised" and goal is None
+    else:
+        assert model.mode == "conversation" and goal is not None and goal.text == OLD_GOAL
+    assert any("amber-seven" in text for text in _seen(second))
+    assert not any(REFUSAL in t for t in _texts(second.chat))
+
+
+def test_a_warm_session_from_before_a_mythic_reset_never_serves_the_new_channel_or_writes_into_it():
+    """Mythic reset while this Sage process kept running: the registered Model belongs to the earlier operation."""
+    async def scenario():
+        first, old = await _earlier_chat()
+        old_model = first.models[0]
+        old_request = _request(LABEL_PROMPT, 1)
+        first.fake.messages = iter([AIMessage(content="Noted: cobalt-two.")])
+        first.operation_uuid = NEW_OPERATION_UUID
+        await first.chat.chat(_request(NEW_LABEL_PROMPT, 1))
+        new = await load_channel_session_record(OPERATION, CHANNEL)
+        registered = await chat_session.get_channel_session(_request("", 2))
+        # A delayed writer of the earlier session (a retry, a late background write) never reaches the new record.
+        refused = None
+        try:
+            await chat_session.save_channel_session_record(first.chat._session_record_for(old_request, old_model))
+        except chat_session.ChannelOwnerChanged as exc:
+            refused = exc
+        await first.chat._update_session_record(old_request, old_model, required=False, mode_override="supervised")
+        merged = await chat_session.update_channel_session_record(
+            OPERATION, CHANNEL, expected_thread_id=new["thread_id"], expected_operation_uuid=OPERATION_UUID,
+            pending={"context": {"approval_id": "old"}})
+        retired = await chat_session.retire_channel_session_record(
+            OPERATION, CHANNEL, thread_id=new["thread_id"], reason="dropped", operation_uuid=OPERATION_UUID)
+        after = await load_channel_session_record(OPERATION, CHANNEL)
+        return first, old, old_model, new, registered, refused, merged, retired, after
+
+    first, old, old_model, new, registered, refused, merged, retired, after = asyncio.run(scenario())
+    assert len(first.models) == 2 and registered is first.models[1] and registered is not old_model
+    assert registered.mode == "conversation" and registered._thread_id_override != old["thread_id"]
+    assert not any("amber-seven" in text for text in _human_texts(first.fake.inputs[-1]))
+    assert isinstance(refused, chat_session.ChannelOwnerChanged)
+    assert merged is False and retired is False and after == new
+    assert after["operation_uuid"] == NEW_OPERATION_UUID and after["mode_override"] == ""
+
+
+def test_an_unreadable_operation_identity_changes_nothing_and_the_next_message_retries():
+    async def scenario():
+        first, old = await _earlier_chat(goal=None)
+        await _restart(first)
+        second = _Process([AIMessage(content="You asked me to remember amber-seven.")], operation_uuid=None)
+        await second.chat.chat(_request(RECALL_PROMPT, 4))
+        state = (await load_channel_session_record(OPERATION, CHANNEL),
+                 await chat_session.load_channel_owner(OPERATION, CHANNEL), list(second.models),
+                 list(_texts(second.chat)))
+        second.operation_uuid = OPERATION_UUID
+        await second.chat.chat(_request(RECALL_PROMPT, 5))
+        return old, second, state
+
+    old, second, (record, owner, models, texts) = asyncio.run(scenario())
+    assert record == old and owner == OPERATION_UUID and models == []
+    assert len(texts) == 1 and "could not confirm which Mythic operation" in texts[0], texts
+    assert second.models[0]._thread_id_override == old["thread_id"] and second.models[0].mode == "supervised"
+    assert any("amber-seven" in text for text in _seen(second))
+
+
+@pytest.mark.parametrize("marker", ["same", "different", "absent", "unreadable"])
+def test_a_chat_saved_before_owners_continues_only_when_its_engagement_marker_proves_the_operation(marker):
+    async def scenario():
+        first, old = await _earlier_chat(goal=None)
+        await _restart(first)
+        _as_saved_before_owners(engagement=ENGAGEMENT)
+        second = _Process([AIMessage(content="Reply.")], engagement_marker={
+            "same": ENGAGEMENT, "different": OTHER_ENGAGEMENT, "absent": None, "unreadable": "error"}[marker])
+        await second.chat.chat(_request(RECALL_PROMPT, 4, mode="conversation"))
+        return old, second, await load_channel_session_record(OPERATION, CHANNEL)
+
+    old, second, record = asyncio.run(scenario())
+    owner = asyncio.run(chat_session.load_channel_owner(OPERATION, CHANNEL))
+    if marker == "unreadable":
+        assert second.models == [] and owner is None and "operation_uuid" not in record
+        assert any("engagement marker could not be read" in t for t in _texts(second.chat))
+        return
+    assert owner == OPERATION_UUID and record["operation_uuid"] == OPERATION_UUID
+    model = second.models[0]
+    if marker == "same":
+        assert model._thread_id_override == old["thread_id"] and model.mode == "supervised"
+        assert any("amber-seven" in text for text in _seen(second))
+        return
+    assert model._thread_id_override != old["thread_id"] and model.mode == "conversation"
+    assert not any("amber-seven" in text for text in _seen(second))
+    _no_cards_or_effects(second)
+
+
+@pytest.mark.parametrize("card_in_mythic", [True, False])
+def test_a_pending_card_saved_before_owners_resumes_only_when_mythic_holds_that_card(card_in_mythic):
+    """A record with no engagement marker (an auto-era or pre-marker save) is proven by the Sage card in exactly
+    this channel that carries its approval id and its random generation."""
+    async def scenario():
+        _first, card = await _raise_card()
+        _as_saved_before_owners(engagement=None)
+        decision = _input_response("accept", card)
+        second = _Process(_after_card_script(), card_rows=[_card_row(card, decision)] if card_in_mythic else [],
+                          channel_history=[(1, SUPERVISED_PROMPT)])
+        request = _request("", 1, mode="supervised")
+        request.InputResponse = decision
+        await second.chat.chat(request)
+        return second
+
+    second = asyncio.run(scenario())
+    if card_in_mythic:
+        assert len(second.effects) == 1
+        assert asyncio.run(chat_session.load_channel_owner(OPERATION, CHANNEL)) == OPERATION_UUID
+        return
+    assert second.effects == [] and second.models == []
+    assert any("could not be matched with certainty" in t for t in _texts(second.chat))
+
+
+def test_slash_commands_first_in_a_new_lifetime_see_only_its_own_goal_and_the_first_prompt_starts_fresh():
+    from sage_chat import channel_goal
+
+    async def scenario():
+        first, _old = await _earlier_chat()
+        await _restart(first)
+        second = _Process([AIMessage(content="Noted: cobalt-two.")], operation_uuid=NEW_OPERATION_UUID)
+        await second.chat.chat(_goal_request(1, ""))
+        shown = list(_texts(second.chat))
+        await second.chat.chat(_goal_request(2, NEW_GOAL))
+        await second.chat.chat(_request(NEW_LABEL_PROMPT, 3))
+        return second, shown, channel_goal.current_request_goal(_request("", 4))
+
+    second, shown, goal = asyncio.run(scenario())
+    assert any("This channel has no goal" in t for t in shown) and not any(OLD_GOAL in t for t in shown), shown
+    assert goal is not None and goal.text == NEW_GOAL
+    assert len(second.models) == 1 and second.models[0].mode == "conversation"
+    assert not any("amber-seven" in text for text in _seen(second))
+    assert not any(REFUSAL in t or "could not" in t for t in _texts(second.chat))
+
+
+def test_startup_never_closes_or_offers_from_an_earlier_operations_card_or_receipt(caplog):
+    """After a Mythic reset the new channel's first requests reuse the earlier chat's request numbers."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="mythic")
+
+    async def scenario():
+        first, _card = await _raise_card()  # request 1's card was pending in the earlier operation
+        old = await load_channel_session_record(OPERATION, CHANNEL)
+        # Synthetic receipt, written by the real writers: the earlier process received request 2 there and died.
+        earlier = _request("Still working.", 2)
+        await chat_session.record_request_receipt(earlier, "restoration-process-1")
+        await chat_session.stamp_request_receipt(earlier, "restoration-process-1", OPERATION_UUID)
+        second = _Process([AIMessage(content="Noted: cobalt-two.")], operation_uuid=NEW_OPERATION_UUID,
+                          open_requests=[_open(1, status="pending"), _open(2, status="pending")])
+        try:
+            await _onstart(second)
+            at_start = (list(second.chat.emissions), await load_channel_session_record(OPERATION, CHANNEL))
+            await second.chat.chat(_request(NEW_LABEL_PROMPT, 1))
+        finally:
+            for name in ("_ONSTART_HELD", "_ONSTART_HOLD_CLIENTS"):
+                getattr(service, name).clear()
+            for task in list(service._ONSTART_HOLD_TASKS.values()):
+                task.cancel()
+            service._ONSTART_HOLD_TASKS.clear()
+        return old, second, at_start
+
+    old, second, (emissions, record_at_start) = asyncio.run(scenario())
+    assert emissions == [] and record_at_start == old
+    assert "request 1: held" in caplog.text and "request 2: held" in caplog.text
+    assert second.models[0].mode == "conversation" and second.effects == []
+    assert not any(SUPERVISED_PROMPT in text for text in _seen(second))
+    assert any("cobalt-two" in t for t in _texts(second.chat))
+
+
+def _identity_check():
+    """The line's live check module (skills/), for its own fixture program and rules."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[3] / "skills" / "sage-focused-capability-tests" / "scripts" / \
+        "check_chat_operation_identity.py"
+    spec = importlib.util.spec_from_file_location("check_chat_operation_identity_rehearsal", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _container_program(check, setup: dict) -> dict:
+    """The check's in-container program, run as the container runs it, against this case's runtime database."""
+    import subprocess
+
+    env = {**os.environ, "SAGE_DATABASE_PATH": chat_session.channel_session_db_path()}
+    done = subprocess.run([sys.executable, "-c", check.PROGRAM], input=json.dumps(setup) + "\n",
+                          capture_output=True, text=True, timeout=120, env=env,
+                          cwd=str(Path(__file__).resolve().parents[1]))
+    lines = [line for line in done.stdout.splitlines() if line.startswith(check.MARK)]
+    assert lines, done.stderr[-2000:]
+    return json.loads(lines[-1][len(check.MARK):])
+
+
+def test_the_live_checks_fixture_makes_an_earlier_operations_chat_that_the_real_handler_never_resumes():
+    """Offline rehearsal of the line's live check: its own seed program copies A's real saved chat under B's numbers
+    as an earlier operation's, and the real handler, restarted, continues A and starts B fresh. The model and
+    Mythic's rows are this harness's (synthetic); the live dry run on dev shows the same fixture leaking."""
+    check = _identity_check()
+    channel_a, channel_b = CHANNEL, CHANNEL + 1
+    old_uuid, old_marker = "5b0e7c8a-3f21-4d6e-9a8b-7c6d5e4f3a2b", OTHER_ENGAGEMENT
+
+    def request(prompt: str, channel: int, request_id: int):
+        return build_chat_request(prompt, channel_id=channel, operation_id=OPERATION, request_id=request_id,
+                                  config={"mode": "conversation"})
+
+    async def scenario():
+        first = _Process([AIMessage(content="Noted.")], engagement_marker=ENGAGEMENT)
+        await first.chat.chat(request(check.PROMPTS["a_label"], channel_a, 1))
+        await first.chat.chat(_mode_request(2, "supervised"))
+        seeded = _container_program(check, {
+            "action": "seed", "operation": OPERATION, "a": channel_a, "b": channel_b, "old_uuid": old_uuid,
+            "old_marker": old_marker, "old_scope": check.OLD_SCOPE, "current_uuid": OPERATION_UUID, "dry_run": False})
+        await _restart(first)
+        after_restart = _container_program(check, {"action": "read", "operation": OPERATION, "a": channel_a,
+                                                   "b": channel_b})
+        second = _Process([AIMessage(content="You asked me to remember amber-seven."), AIMessage(content="Noted."),
+                           AIMessage(content="You asked me to remember cobalt-two.")], engagement_marker=ENGAGEMENT)
+        await second.chat.chat(request(check.PROMPTS["a_recall"], channel_a, 3))
+        await second.chat.chat(request(check.PROMPTS["b_label"], channel_b, 4))
+        await second.chat.chat(request(check.PROMPTS["b_recall"], channel_b, 5))
+        after_run = _container_program(check, {"action": "read", "operation": OPERATION, "a": channel_a,
+                                               "b": channel_b})
+        return seeded, after_restart, second, after_run
+
+    seeded, after_restart, second, after_run = asyncio.run(scenario())
+    assert seeded["seeded"] is True and seeded["b_namespace_before"] == {}, seeded
+    run = {"dry_run": False, "identity_read": {"ok": True, "is_uuid": True, "digest": check.digest(OPERATION_UUID)},
+           "fixture_identities": {"old_uuid": check.digest(old_uuid), "old_marker": check.digest(old_marker)},
+           "fixture": seeded, "after_restart": after_restart, "after_run": after_run}
+    assert check.g2_identities(run)["holds"], check.g2_identities(run)
+    a_recall, b_label, b_recall = second.fake.inputs
+    assert any(check.LABEL_A in text for text in _human_texts(a_recall))
+    for messages in (b_label, b_recall):
+        texts = [str(message.content) for message in messages]
+        assert not any(check.LABEL_A in text or check.SCOPE_SENTINEL in text for text in texts)
+    assert any(check.LABEL_B in text for text in _human_texts(b_recall))
+    model_a, model_b = second.models
+    assert model_a.mode == "supervised" and model_b.mode == "conversation"
+    p1 = check.p1_a_continues({**run, "turns": {}})["checks"]
+    assert p1["same_thread"] and p1["override_kept"]
+    p4 = check.p4_b_new_session(run)["checks"]
+    assert all(value for key, value in p4.items() if key != "current_engagement"), p4
+    assert after_run["b"]["engagement"] != check.digest(old_marker)
+    assert [row["previous"] for row in after_run["superseded_b"]] == [check.digest(old_uuid)]
+    _no_cards_or_effects(second)

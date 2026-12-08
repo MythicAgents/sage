@@ -51,6 +51,23 @@ def unreadable_refusal(detail: str) -> str:
     )
 
 
+def identity_unavailable_notice(detail: str) -> str:
+    """Mythic could not confirm which operation the channel belongs to: nothing saved was opened or changed."""
+    return (
+        f"Sage could not confirm which Mythic operation this channel belongs to ({detail}), so it did not open "
+        "this channel's saved conversation or settings. Nothing saved was changed; send your message again once "
+        f"Mythic answers. {_NO_TOOLS}"
+    )
+
+
+# A channel saved before Sage recorded each chat's Mythic operation, with no proof that it belongs to the current
+# one and an earlier turn in the current channel: its history is kept and not resumed (operator decision).
+LEGACY_UNLINKED_DETAIL = (
+    "it was saved before Sage recorded which Mythic operation a chat belongs to, and it cannot be linked to the "
+    "current one; its saved history is kept"
+)
+
+
 def unproven_refusal(detail: str) -> str:
     # With no saved record Sage cannot tell a restart from a replaced session, so the reply keeps
     # the original sentence and adds why the earlier conversation was not adopted.
@@ -157,6 +174,14 @@ _OPEN_REQUESTS_QUERY = (
     "chat_request(where: {operation_id: {_eq: $op}, status: {_in: [\"pending\", \"streaming\"]}, "
     "chat_container: {name: {_eq: $container}}}, order_by: {id: asc}) { "
     "id channel_id operation_id status } }"
+)
+# Earlier requests in exactly this channel, to tell a genuinely new channel from one with served turns.
+_HISTORY_LIMIT = 50
+_CHANNEL_HISTORY_QUERY = (
+    "query sageChannelHistory($op: Int!, $ch: Int!, $id: Int!) { "
+    "chat_request(where: {operation_id: {_eq: $op}, channel_id: {_eq: $ch}, id: {_neq: $id}}, "
+    f"order_by: {{id: asc}}, limit: {_HISTORY_LIMIT}) {{ "
+    "id channel_id operation_id status request_message { message } } }"
 )
 _MYTHIC_TIMEOUT_SECONDS = 5.0
 
@@ -448,6 +473,44 @@ async def stored_request_prompt(
     message = row.get("request_message")
     text = message.get("message") if isinstance(message, Mapping) else None
     return text if isinstance(text, str) else None
+
+
+async def channel_had_model_turn(client: Any, operation_id: int, channel_id: int, request_id: int) -> bool | None:
+    """Whether this exact channel has an earlier request other than a slash command; ``None`` when unreadable.
+
+    A request whose text does not start with ``/`` (or cannot be read) counts as a model turn, so the answer errs
+    toward "not new". A full page counts as not new too.
+    """
+    if client is None:
+        return None
+    try:
+        result = await asyncio.wait_for(
+            mythic.execute_custom_query(
+                client,
+                _CHANNEL_HISTORY_QUERY,
+                variables={"op": int(operation_id), "ch": int(channel_id), "id": int(request_id)},
+            ),
+            timeout=_MYTHIC_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        return None
+    rows = result.get("chat_request") if isinstance(result, Mapping) else None
+    if not isinstance(rows, list):
+        return None
+    if len(rows) >= _HISTORY_LIMIT:
+        return True
+    for row in rows:
+        if (
+            not isinstance(row, Mapping)
+            or row.get("operation_id") != int(operation_id)
+            or row.get("channel_id") != int(channel_id)
+        ):
+            return None
+        message = row.get("request_message")
+        text = message.get("message") if isinstance(message, Mapping) else None
+        if not isinstance(text, str) or not text.strip().startswith("/"):
+            return True
+    return False
 
 
 async def channel_generations(db_path: str, channel_id: int) -> list[str]:

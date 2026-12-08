@@ -124,13 +124,21 @@ _OFFER_ROWS = [row for row in REASK["rows"] if row["kind"] in {"legacy", "down",
 _LIFECYCLE_ROWS = [row for row in REASK["rows"] if row["kind"] == "lifecycle"]
 
 
+@pytest.mark.parametrize("lifetime", ["same", "earlier"])
 @pytest.mark.parametrize("row", _OFFER_ROWS, ids=[row["id"] for row in _OFFER_ROWS])
-def test_recorded_decided_card_is_offered_once_never_reasked_or_discarded(monkeypatch, tmp_path, no_network, row):
+def test_recorded_decided_card_is_offered_once_never_reasked_or_discarded(
+    monkeypatch, tmp_path, no_network, row, lifetime
+):
     """A recorded decided card reaches the real on-start reconciler, resolver, checkpoint reader and validator.
 
     Expected outcome changed from plan r2's re-ask by the operator's 2026-11-20 recovery decision
     (reason in each row): startup offers Continue/Stop and keeps the original approval valid; a
     record saved without its request state is closed with nothing run.
+
+    The recorded records predate operation owners and carry their engagement marker. ``same``: the operation's
+    earliest marker is that one (synthetic identity rows), so the record is bound to the current Mythic operation
+    and replays as above. ``earlier``: Mythic was reset since (a different marker and operation UUID under the same
+    numbers), so nothing is offered or closed from the record, and the record is left as it was.
     """
     import copy
     from types import SimpleNamespace
@@ -157,8 +165,16 @@ def test_recorded_decided_card_is_offered_once_never_reasked_or_discarded(monkey
     request_row = row["request_row"]
     controls: list[dict] = []
 
+    marker = record["engagement_uuid"] if lifetime == "same" else "5e0b7d2a-9c1f-4a3e-8b6d-2f4c1a9e7d30"
+    whoami = {"status": "success", "current_operation_id": operation, "active": True, "deleted": False}
+
     class Mythic:
         async def execute(self, query, variables):
+            if "SageOperationIdentity" in query:
+                return {"whoami": whoami, "operation": [{"id": operation, "uuid": "1d9e4c7b-3a2f-4b8e-9c5d-7e6f0a1b2c3d"}]}
+            if "SageReportIdentity" in query:
+                return {"whoami": whoami,
+                        "operationeventlog": [{"message": f"Sage durable engagement ledger id: {marker}"}]}
             if "sageOpenRequests" in query:
                 assert variables["op"] == operation and variables["container"] == "sage"
                 return {"chat_request": [request_row]}
@@ -184,6 +200,8 @@ def test_recorded_decided_card_is_offered_once_never_reasked_or_discarded(monkey
             return None
 
     class Chat(HeadlessSageChat):
+        _onstart_operation_uuid = service.SageChat._onstart_operation_uuid
+
         async def _onstart_client(self, message):
             return mythic
 
@@ -214,7 +232,7 @@ def test_recorded_decided_card_is_offered_once_never_reasked_or_discarded(monkey
             container_name="sage", operation_id=operation, server_name="mythic", apitoken="onstart-token"))
         saved = await chat_session.load_channel_session_record(operation, channel)
         outcomes = {}
-        if row["kind"] != "legacy":
+        if row["kind"] != "legacy" and lifetime == "same":
             restored, _contract, reason = restoration.restored_pending_context(
                 saved["pending"], action_requests, checkpoint["thread_id"])
             assert restored is not None, reason
@@ -250,6 +268,10 @@ def test_recorded_decided_card_is_offered_once_never_reasked_or_discarded(monkey
     cards = [e for e in chat.emissions
              if (e.get("metadata") or {}).get("special_type") == "input_requested"]
     closings = [e for e in chat.emissions if e.get("complete_request")]
+    if lifetime == "earlier":
+        assert not cards and saved == {**record, "schema_version": saved["schema_version"]}
+        assert all(restoration.TURN_CLOSED_NOTICE == e["content"] for e in closings), closings
+        return
     if row["kind"] == "legacy":
         assert not cards and len(closings) == 1
         assert "without its request state" in closings[0]["content"]

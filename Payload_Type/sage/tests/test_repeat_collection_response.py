@@ -116,6 +116,9 @@ def _request(request_id, prompt="", config=FIXED, card=None, decision="accept"):
 
 
 def _fixed_goal() -> None:
+    from tests.goal_lanes import bind_current_lifetime
+
+    bind_current_lifetime(OPERATION, CONTROLLER_CHANNEL)  # the goal belongs to the channel's current lifetime
     channel_goal.goal_store().record_channel_goal(OPERATION, CONTROLLER_CHANNEL, kind="text", text=GOAL,
                                                   source="operator")
 

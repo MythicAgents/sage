@@ -86,8 +86,8 @@ from .restoration import (
     SAVED_DECISION_UNAVAILABLE_NOTICE,
     STALE_RESPONSE_NOTICE,
     STOPPED_CLOSURE,
-    LEGACY_MODE_NOTICE,
     LEGACY_PENDING_NOTICE,
+    LEGACY_UNLINKED_DETAIL,
     MISMATCHED_CARD_CLOSURE,
     MISMATCHED_CARD_NOTICE,
     RESTORED_NOTICE,
@@ -101,10 +101,11 @@ from .restoration import (
     control_row_choice,
     changed_refusal,
     channel_generations,
+    channel_had_model_turn,
     describe_receipts,
+    identity_unavailable_notice,
     input_response_from_card_row,
     open_container_requests,
-    operator_prompt_for_request,
     paused_action_requests,
     pending_record,
     read_card_row,
@@ -112,7 +113,6 @@ from .restoration import (
     request_number,
     restored_pending_context,
     saved_decision_digest,
-    stored_request_prompt,
     unproven_refusal,
     unreadable_refusal,
     unrun_approved_action_error,
@@ -120,21 +120,25 @@ from .restoration import (
 from .session import (
     CHANNEL_SESSION_ACTIVE,
     ChannelSessionRecordInvalid,
+    begin_channel_lifetime,
+    bind_channel_owner,
     bind_channel_thread_id,
     channel_session_db_path,
     channel_session_key,
-    channel_without_session,
     claim_channel_marker,
+    channel_without_session,
     clear_channel_without_session,
     drop_channel_session,
     get_channel_session,
+    load_channel_owner,
     load_channel_session_record,
     mark_channel_without_session,
     next_channel_thread_id,
     put_channel_session,
     record_request_receipt,
-    request_receipt_process,
+    request_receipt,
     save_channel_session_record,
+    stamp_request_receipt,
     update_channel_session_record,
 )
 from .slash import handle_slash, looks_like_tool_inventory_prompt, render_tool_inventory
@@ -163,6 +167,14 @@ _ONSTART_HOLD_CLIENTS: dict[int, Any] = {}
 _ONSTART_HOLD_TASKS: dict[int, asyncio.Task[None]] = {}
 _HELD_FOR_DELIVERY = "held: pending with no receipt; re-checked after Mythic's delivery window"
 _RECEIPT_WRITES: set[asyncio.Task[None]] = set()  # running receipt writes, kept until each ends
+# The operation UUID this process last read for each operation number, written on each receipt it records so a
+# request queued behind a busy turn is stamped too. Only a hint: a stale value can make startup hold a request
+# for Mythic's delivery window, never close one early, and nothing else reads it.
+_VERIFIED_OPERATION_UUIDS: dict[int, str] = {}
+
+
+class _LegacyRefusal(str):
+    """A refusal for a chat saved before owners were recorded (not an unreadable identity)."""
 _WATCHER_TURN_TASKS: dict[tuple[int, int], asyncio.Task[Any]] = {}
 # Restoration outcome for a request it answered itself without a terminal (a held decision re-offered).
 _RESTORE_HANDLED = "\x00restore-handled"
@@ -742,7 +754,9 @@ class SageChat(Chat):
     @staticmethod
     async def _record_request_receipt(request: ChatRequest) -> None:
         try:
-            await record_request_receipt(request, process_uuid())
+            await record_request_receipt(
+                request, process_uuid(), _VERIFIED_OPERATION_UUIDS.get(int(request.OperationID or 0))
+            )
         except Exception as exc:
             # The turn goes on; without the receipt, a crash orphan of this request waits for the delivery window.
             logger.warning("Request receipt not recorded (%s)", type(exc).__name__)
@@ -761,6 +775,8 @@ class SageChat(Chat):
         lock = _ONSTART_RECONCILE_LOCKS.setdefault(operation_id, asyncio.Lock())
         async with lock:
             client = await self._onstart_client(message)
+            # Saved state under these numbers is used only for the operation lifetime that owns it.
+            current = await self._onstart_operation_uuid(client, operation_id)
             # Every request in this read was created before it, so Mythic's publishing of it ends by read_at + window.
             read_at = time.monotonic()
             rows = await open_container_requests(client, operation_id, self.name)
@@ -768,7 +784,8 @@ class SageChat(Chat):
                 channel_id, request_id = int(row["channel_id"]), int(row["id"])
                 try:
                     outcome = await self._reconcile_open_request(
-                        client, operation_id, channel_id, request_id, str(row.get("status") or "")
+                        client, operation_id, channel_id, request_id, str(row.get("status") or ""),
+                        operation_uuid=current,
                     )
                 except Exception as exc:
                     outcome = f"failed ({type(exc).__name__})"
@@ -812,6 +829,7 @@ class SageChat(Chat):
                     for request_id in due:
                         held.pop(request_id, None)
                     client = _ONSTART_HOLD_CLIENTS.get(operation_id)
+                    current = await self._onstart_operation_uuid(client, operation_id)
                     rows = {int(row["id"]): row
                             for row in await open_container_requests(client, operation_id, self.name)}
                     for request_id, channel_id in due.items():
@@ -822,7 +840,7 @@ class SageChat(Chat):
                             try:
                                 outcome = await self._reconcile_open_request(
                                     client, operation_id, int(row["channel_id"]), request_id,
-                                    str(row.get("status") or ""), after_window=True,
+                                    str(row.get("status") or ""), after_window=True, operation_uuid=current,
                                 )
                             except Exception as exc:
                                 outcome = f"failed ({type(exc).__name__})"
@@ -837,12 +855,44 @@ class SageChat(Chat):
                 _ONSTART_HOLD_TASKS.pop(operation_id, None)
 
     @staticmethod
-    async def _request_receipt(operation_id: int, request_id: int) -> str | None:
+    async def _request_receipt(operation_id: int, request_id: int) -> tuple[str, str | None] | None:
+        """``(process, operation_uuid)`` of the request's receipt; None when absent or unreadable."""
         try:
-            return await request_receipt_process(operation_id, request_id)
+            return await request_receipt(operation_id, request_id)
         except Exception as exc:  # unreadable: treated as no receipt, so the request is held, never closed early
             logger.warning("Request receipt unreadable (%s)", type(exc).__name__)
             return None
+
+    async def _onstart_operation_uuid(self, client: Any, operation_id: int) -> str | None:
+        from .report_identity import operation_uuid
+
+        found = await operation_uuid(client, int(operation_id))
+        if found:
+            _VERIFIED_OPERATION_UUIDS[int(operation_id)] = found
+        else:
+            logger.warning("On-start reconciliation could not read operation %s's identity", operation_id)
+        return found
+
+    async def _owned_by(
+        self, client: Any, operation_id: int, channel_id: int, record: dict[str, Any], current: str
+    ) -> bool:
+        """Whether ``record`` belongs to the current operation lifetime; a provable pre-owner record is bound."""
+        from .report_identity import MARKER_PRESENT, engagement_marker
+
+        owner = await load_channel_owner(operation_id, channel_id)
+        if owner is not None:
+            saved = record.get("operation_uuid")
+            return owner == current and saved in (None, current)
+        thread_id = str(record.get("thread_id") or "")
+        saved = record.get("operation_uuid")
+        if isinstance(saved, str) and saved:
+            proven = saved == current
+        elif isinstance(record.get("engagement_uuid"), str) and record["engagement_uuid"]:
+            state, marker = await engagement_marker(client, operation_id)
+            proven = state == MARKER_PRESENT and marker == record["engagement_uuid"]
+        else:
+            proven = await self._card_proves_generation(client, operation_id, channel_id, record)
+        return proven and await bind_channel_owner(operation_id, channel_id, current, thread_id=thread_id)
 
     @staticmethod
     def _request_task_live(request_id: int) -> bool:
@@ -858,6 +908,7 @@ class SageChat(Chat):
         status: str = "",
         *,
         after_window: bool = False,
+        operation_uuid: str | None = None,
     ) -> str:
         target = ChatRequest(
             container_name=self.name,
@@ -865,6 +916,7 @@ class SageChat(Chat):
             channel_id=channel_id,
             request_id=request_id,
         )
+        target._sage_operation_uuid = operation_uuid
         # Fencing: never touch a request this process is serving.
         if self._request_task_live(request_id):
             return "fenced: request task live"
@@ -876,10 +928,20 @@ class SageChat(Chat):
                 return "fenced: request task live"
             if await get_channel_session(target) is not None:
                 return "fenced: channel session registered"
+            if not operation_uuid:
+                # Which lifetime saved this channel's state, or received this request, cannot be told: never close
+                # or offer from it. Mythic may still deliver the request; the re-check reads the identity again.
+                return _HELD_FOR_DELIVERY if not after_window else "left open: operation identity unavailable"
             request_key = f"chat:{channel_id}:request:{request_id}"
             try:
                 record = await load_channel_session_record(operation_id, channel_id)
             except Exception:
+                record = None
+            if isinstance(record, dict) and not await self._owned_by(
+                client, operation_id, channel_id, record, operation_uuid
+            ):
+                # Saved by an earlier Mythic operation under the same numbers: its claims and cards are not
+                # this request's.
                 record = None
             if isinstance(record, dict) and record.get("status") == CHANNEL_SESSION_ACTIVE:
                 claim = record.get("claim")
@@ -898,9 +960,13 @@ class SageChat(Chat):
             # A turn sends nothing to Mythic before its final answer, so ``pending`` alone cannot tell a request
             # still being delivered from one a dead process received. The receipt can.
             if status == "pending":
-                received_by = await self._request_receipt(operation_id, request_id)
+                received = await self._request_receipt(operation_id, request_id)
+                received_by, received_in = received if received else (None, None)
                 if received_by == process_uuid():
                     return "left open: received by this process"
+                if received_by is not None and received_in != operation_uuid:
+                    # Another process's receipt for these numbers from an unknown or earlier operation lifetime.
+                    received_by = None
                 if received_by is None:
                     if not after_window:
                         return _HELD_FOR_DELIVERY
@@ -1024,6 +1090,7 @@ class SageChat(Chat):
         # is repaired by sending the same key at the next start.
         saved = await update_channel_session_record(
             operation_id, channel_id, expected_thread_id=thread_id, continuation=continuation,
+            expected_operation_uuid=getattr(target, "_sage_operation_uuid", None),
         )
         if not saved:
             return await self._close_card_request(target, thread_id, "its saved session changed")
@@ -1063,6 +1130,7 @@ class SageChat(Chat):
                 int(target.OperationID),
                 int(target.ChannelID),
                 expected_thread_id=thread_id,
+                expected_operation_uuid=getattr(target, "_sage_operation_uuid", None),
                 pending=None,
                 continuation={**continuation, "status": "stopped"},
             )
@@ -1201,6 +1269,7 @@ class SageChat(Chat):
                 int(target.OperationID),
                 int(target.ChannelID),
                 expected_thread_id=thread_id,
+                expected_operation_uuid=getattr(target, "_sage_operation_uuid", None),
                 pending=None,
             )
         except Exception:
@@ -1717,6 +1786,8 @@ class SageChat(Chat):
         # runtime checks see the same command identity as the legacy `chat` task path.
         model.command_name = "chat"
         model._native_chat_explicit_hitl = True
+        # The Mythic operation lifetime this session belongs to; its record writes are refused once another owns it.
+        model._operation_uuid = getattr(request, "_sage_operation_uuid", None)
         # A restored channel keeps its existing checkpoint generation, bound before initialize().
         if thread_id:
             model._thread_id_override = thread_id
@@ -1755,6 +1826,8 @@ class SageChat(Chat):
                 getattr(model, "_chat_mode_override_base_signature", "") or ""
             ),
             "engagement_uuid": getattr(model, "_report_engagement_uuid", None),
+            "operation_uuid": getattr(model, "_operation_uuid", None)
+            or getattr(request, "_sage_operation_uuid", None),
             "pending": None,
             "claim": None,
         }
@@ -1851,6 +1924,189 @@ class SageChat(Chat):
         await auth.login()
         return auth.client
 
+    # ------------------------------------------------------------------------------------------
+    # Which Mythic operation lifetime a channel's saved state belongs to
+    # ------------------------------------------------------------------------------------------
+
+    async def _read_operation_uuid(self, request: ChatRequest) -> str | None:
+        """The request's exact Mythic operation UUID, read through a fresh channel-scoped client, or None.
+
+        Never the warm Model's client: after a Mythic reset its token may belong to the earlier operation."""
+        from .report_identity import operation_uuid
+        try:
+            client = await self._mythic_read_client(request)
+        except Exception as exc:
+            logger.warning("Operation identity client unavailable (%s)", type(exc).__name__)
+            return None
+        return await operation_uuid(client, int(request.OperationID))
+
+    @staticmethod
+    async def _stamp_request_receipt(request: ChatRequest, operation_uuid: str) -> None:
+        try:
+            await stamp_request_receipt(request, process_uuid(), operation_uuid)
+        except Exception as exc:
+            # Unstamped, a crash orphan of this request is held for Mythic's delivery window, never closed early.
+            logger.warning("Request receipt not stamped (%s)", type(exc).__name__)
+
+    async def _resolve_channel_lifetime(self, request: ChatRequest, *, model_free: bool = False) -> str:
+        """Decide which Mythic operation lifetime owns this channel's saved state, before any of it is read.
+
+        Mythic reuses operation and channel numbers after a reset or reinstall; its operation UUID does not repeat.
+        Same owner: the request continues on today's path. A new lifetime: the earlier lifetime's saved state is
+        set aside in one transaction and the request runs exactly as a never-seen channel. Returns "" to continue,
+        or a notice that ends the request with nothing saved opened or changed.
+        """
+        operation_id, channel_id = int(request.OperationID), int(request.ChannelID)
+        current = await self._read_operation_uuid(request)
+        if not current:
+            return identity_unavailable_notice("Mythic did not return this operation's identity")
+        _VERIFIED_OPERATION_UUIDS[operation_id] = current
+        request._sage_operation_uuid = current
+        await self._stamp_request_receipt(request, current)
+        verdict = ""
+        for _attempt in range(2):
+            owner = await load_channel_owner(operation_id, channel_id)
+            if owner == current:
+                verdict = "same"
+            elif owner is not None:
+                verdict = "new"
+            elif await self._serving_unbound(request, current):
+                verdict = "same"
+            else:
+                verdict = await self._legacy_lifetime(request, current)
+            if verdict == "same":
+                break
+            if isinstance(verdict, _LegacyRefusal) and model_free:
+                return ""  # reads nothing saved for the chat; nothing is bound until a prompt can be linked
+            if verdict != "new":
+                return str(verdict)
+            if await begin_channel_lifetime(operation_id, channel_id, current, previous_owner=owner):
+                # Runs as a never-seen channel: nothing saved under these numbers is this lifetime's to restore,
+                # even when Mythic's context shows earlier model-free commands.
+                request._sage_new_lifetime = True
+                logger.info(
+                    "Channel %s of operation %s now belongs to a new Mythic operation lifetime; "
+                    "the earlier lifetime's saved state was set aside", channel_id, operation_id,
+                )
+                break
+        else:
+            return identity_unavailable_notice("this channel's saved owner changed while Sage was checking it")
+        existing = await get_channel_session(request)
+        if existing is not None:
+            stamp = getattr(existing, "_operation_uuid", None)
+            if stamp is not None and stamp != current:
+                # Not closed through its lifecycles: their request ids now name the new operation's requests.
+                await drop_channel_session(request, expected_model=existing, retire=False)
+            elif stamp is None:
+                existing._operation_uuid = current
+        return ""
+
+    @staticmethod
+    async def _serving_unbound(request: ChatRequest, current: str) -> bool:
+        """This process already serves the channel with no owner recorded: bind it to the current lifetime.
+
+        Only a session registered outside a request (headless drivers) has no owner row; it is this process's
+        live session, which takes precedence over anything saved, as it always has."""
+        existing = await get_channel_session(request)
+        if existing is None or getattr(existing, "_operation_uuid", None) not in (None, current):
+            return False
+        thread_id = str(getattr(existing, "_thread_id_override", "") or "")
+        return await bind_channel_owner(int(request.OperationID), int(request.ChannelID), current,
+                                        thread_id=thread_id or None)
+
+    async def _legacy_lifetime(self, request: ChatRequest, current: str) -> str:
+        """A channel saved before owners were recorded: ``same``, ``new``, or a notice (everything kept)."""
+        from .report_identity import MARKER_ABSENT, MARKER_PRESENT, engagement_marker
+
+        operation_id, channel_id = int(request.OperationID), int(request.ChannelID)
+        client: Any = None
+
+        async def read_client() -> Any:
+            nonlocal client
+            if client is None:
+                try:
+                    client = await self._mythic_read_client(request)
+                except Exception as exc:
+                    logger.warning("Legacy ownership client unavailable (%s)", type(exc).__name__)
+            return client
+
+        invalid = ""
+        try:
+            record = await load_channel_session_record(operation_id, channel_id)
+        except ChannelSessionRecordInvalid as exc:
+            record, invalid = None, str(exc)
+        if record is not None:
+            thread_id = str(record.get("thread_id") or "")
+            saved = record.get("operation_uuid")
+            if isinstance(saved, str) and saved:
+                if saved != current:
+                    return "new"
+                return "same" if await bind_channel_owner(operation_id, channel_id, current, thread_id=thread_id) \
+                    else "new"
+            engagement = record.get("engagement_uuid")
+            if isinstance(engagement, str) and engagement:
+                state, marker = await engagement_marker(await read_client(), operation_id)
+                if state == MARKER_PRESENT and marker == engagement:
+                    return "same" if await bind_channel_owner(
+                        operation_id, channel_id, current, thread_id=thread_id) else "new"
+                if state in {MARKER_PRESENT, MARKER_ABSENT}:
+                    return "new"
+                return identity_unavailable_notice("its engagement marker could not be read")
+            if await self._card_proves_generation(await read_client(), operation_id, channel_id, record):
+                return "same" if await bind_channel_owner(
+                    operation_id, channel_id, current, thread_id=thread_id) else "new"
+        nothing_saved = False
+        if record is None and not invalid and not await channel_generations(channel_session_db_path(), channel_id):
+            if await channel_without_session(operation_id, channel_id):
+                return "new"  # Sage recorded that these numbers never had a session to resume
+            nothing_saved = True
+        had_turn = await self._earlier_turn_in_channel(request, read_client)
+        if had_turn is None:
+            return identity_unavailable_notice("this channel's earlier requests could not be read")
+        if not had_turn:
+            return "new"  # a new channel: nothing it holds came from an earlier turn
+        if invalid:
+            return _LegacyRefusal(unreadable_refusal(invalid))
+        # A served channel whose state Sage cannot restore keeps the restart refusal it always had.
+        return _LegacyRefusal(unproven_refusal(
+            "no saved conversation was found" if nothing_saved else LEGACY_UNLINKED_DETAIL))
+
+    async def _earlier_turn_in_channel(self, request: ChatRequest, read_client: Any) -> bool | None:
+        """Whether Mythic shows an earlier model turn in exactly this channel; None when it cannot be read."""
+        if getattr(request, "InputResponse", None) is not None:
+            return True  # a decision answers a card an earlier turn of this channel raised
+        return await channel_had_model_turn(
+            await read_client(), int(request.OperationID), int(request.ChannelID), int(request.RequestID)
+        )
+
+    @staticmethod
+    async def _card_proves_generation(
+        client: Any, operation_id: int, channel_id: int, record: dict[str, Any]
+    ) -> bool:
+        """A Sage card in exactly this channel carries the record's own approval id and random generation."""
+        thread_id = str(record.get("thread_id") or "")
+        pending = record.get("pending") if isinstance(record.get("pending"), dict) else {}
+        claim = record.get("claim") if isinstance(record.get("claim"), dict) else {}
+        context = pending.get("context") if isinstance(pending.get("context"), dict) else {}
+        approval_ids = {str(value) for value in (context.get("approval_id"), claim.get("approval_id")) if value}
+        for approval_id in sorted(approval_ids):
+            try:
+                row = await read_card_row(client, operation_id, channel_id, approval_id)
+            except Exception:
+                row = None
+            card = ((row or {}).get("metadata") or {}).get("input_requested") or {}
+            data = card.get("data") if isinstance(card, dict) else None
+            saved = (data or {}).get("sage_approval_context") if isinstance(data, dict) else None
+            if (
+                isinstance(saved, dict)
+                and str(saved.get("approval_id") or "") == approval_id
+                and thread_id
+                and str(saved.get("thread_id") or "") == thread_id
+                and str(saved.get("operation_id") or "") == str(operation_id)
+            ):
+                return True
+        return False
+
     @staticmethod
     def _apply_saved_mode_override(model: Any, record: dict[str, Any], signature: str) -> None:
         """Reapply a saved `/mode` override exactly as `/mode` set it, only on unchanged config.
@@ -1897,13 +2153,16 @@ class SageChat(Chat):
             record = await load_channel_session_record(operation_id, channel_id)
         except ChannelSessionRecordInvalid as exc:
             return None, unreadable_refusal(str(exc)), []
-        if record is None and await channel_without_session(operation_id, channel_id):
-            return None, "", []
+        if record is None:
+            # A new channel, or a new operation lifetime of these numbers, is marked as having no session yet.
+            # Otherwise the channel was served and its saved conversation is gone: an older one is kept, never
+            # adopted from matching prompt text.
+            if await channel_without_session(operation_id, channel_id):
+                return None, "", []
+            return None, unproven_refusal("no saved conversation was found"), []
         kwargs = build_model_kwargs(request)
         bloodhound_env = _bloodhound_env_or_empty(request)
         signature = _model_config_signature(kwargs, bloodhound_env)
-        if record is None:
-            return await self._adopt_legacy_session(request, kwargs, signature)
         if record.get("status") != CHANNEL_SESSION_ACTIVE:
             return None, RETIRED_REFUSAL, []
         if record.get("apitoken_id") != int(request.APITokenID):
@@ -1983,6 +2242,7 @@ class SageChat(Chat):
             try:
                 await update_channel_session_record(
                     operation_id, channel_id, expected_thread_id=thread_id,
+                    expected_operation_uuid=getattr(model, "_operation_uuid", None),
                     core_signature=str(getattr(model, "_chat_request_core_signature", "") or ""),
                     model=str(getattr(model, "model", "") or ""),
                     **{REASONING_EFFORT_FIELD: _reasoning_effort_of(model)},
@@ -2269,71 +2529,6 @@ class SageChat(Chat):
         if isinstance(state, dict):
             state["_subgoal_state"] = subgoal.to_dict()
 
-    async def _adopt_legacy_session(
-        self,
-        request: ChatRequest,
-        kwargs: dict[str, Any],
-        signature: str,
-    ) -> tuple[Any | None, str, list[str]]:
-        """Adopt a pre-record channel only when Mythic's rows prove which generation it used."""
-        try:
-            from ai.langgraph.sqlite_checkpointer import SageAsyncSqliteSaver
-        except ImportError:  # pragma: no cover
-            from ..ai.langgraph.sqlite_checkpointer import SageAsyncSqliteSaver  # type: ignore
-        operation_id, channel_id = int(request.OperationID), int(request.ChannelID)
-        db_path = channel_session_db_path()
-        generations = await channel_generations(db_path, channel_id)
-        if not generations:
-            return None, unproven_refusal("no saved conversation was found"), []
-        latest: dict[str, tuple[int, str, dict[str, Any]]] = {}
-        async with aiosqlite.connect(db_path, timeout=5) as conn:
-            saver = SageAsyncSqliteSaver(conn)
-            for thread_id in generations:
-                saved = await saver.aget_tuple(
-                    {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
-                )
-                values = (
-                    dict((saved.checkpoint or {}).get("channel_values") or {})
-                    if saved is not None else {}
-                )
-                request_id = str(values.get("_request_id") or "")
-                number = request_number(request_id, channel_id)
-                if number is not None:
-                    latest[thread_id] = (number, request_id, values)
-        if not latest:
-            return None, unproven_refusal("no saved request names this channel"), []
-        client = await self._mythic_read_client(request)
-        proven: list[tuple[int, str, dict[str, Any]]] = []
-        for thread_id, (number, request_id, values) in latest.items():
-            stored = await stored_request_prompt(client, operation_id, channel_id, number)
-            recorded = operator_prompt_for_request(values, request_id)
-            if stored is not None and recorded is not None and stored == recorded:
-                proven.append((number, thread_id, values))
-        if not proven:
-            return None, unproven_refusal("Mythic's records do not match a saved request"), []
-        highest = max(number for number, _, _ in proven)
-        owners = [entry for entry in proven if entry[0] == highest]
-        if len(owners) != 1:
-            return None, unproven_refusal("more than one saved conversation claims it"), []
-        _, thread_id, values = owners[0]
-        model = await self._build_model(request, kwargs, signature, thread_id=thread_id)
-        notices = [RESTORED_NOTICE]
-        saved_mode = str(values.get("mode") or "")
-        if saved_mode in {"conversation", "supervised", "auto"} and saved_mode != model.mode:
-            notices.append(LEGACY_MODE_NOTICE.format(mode=model.mode, previous=saved_mode))
-        try:
-            await model.restore_session_state_from_checkpoint(thread_id)
-        except Exception as exc:
-            return None, unreadable_refusal(
-                f"its saved conversation is unreadable ({type(exc).__name__})"
-            ), []
-        await put_channel_session(request, model)
-        await self._save_session_record(request, model)
-        # A legacy card's approval context lived only in the old process; it cannot be proven.
-        record = self._session_record_for(request, model)
-        notices.extend(await self._restore_pending_work(request, model, record, thread_id))
-        return model, "", notices
-
     async def _observe_bloodhound_turn(self, model: Any, request: ChatRequest) -> None:
         """Record this turn's BloodHound state on the Model, and tell a channel once when it loses BloodHound.
 
@@ -2531,6 +2726,21 @@ class SageChat(Chat):
         async def _serialized_handler(turn) -> dict[str, Any] | None:
             model: Any | None = None
             native_response_text = ""
+            # Before any saved channel state is read: which Mythic operation lifetime owns it. Model-free commands
+            # that never restore a session (below) still run in a channel whose saved chat cannot be linked.
+            entry_slash = str(getattr(getattr(request, "SlashCommand", None), "Name", "") or "").lower().lstrip("/")
+            model_free = (
+                (entry_slash == "state" and not str(getattr(request.SlashCommand, "Argument", "") or "").strip())
+                or entry_slash in {"report", "tools", "acp", "goal"}
+                or (not entry_slash and getattr(request, "SlashCommand", None) is None
+                    and looks_like_tool_inventory_prompt(prompt))
+            )
+            lifetime_notice = await self._resolve_channel_lifetime(request, model_free=model_free)
+            if lifetime_notice:
+                await self.send_complete(
+                    request, turn.response_key, content=lifetime_notice, complete_request=True
+                )
+                return None
             # A process restart clears the channel-keyed Model registry. Its scope,
             # evidence selections, and turn authority are not reconstructed from chat
             # prose. The marker in Sage's existing checkpoint DB catches a resumed
@@ -2656,7 +2866,7 @@ class SageChat(Chat):
             if existing_at_entry is None and not read_only_state and not read_only_report and not tool_discovery and not acp_control and not goal_control and (
                 not first_channel_claim
                 or (first_channel_claim and _channel_has_prior_context(request))
-            ) and recovery_state is None:
+            ) and recovery_state is None and not getattr(request, "_sage_new_lifetime", False):
                 # This process has no Model for a channel it has seen before. Rebuild it from the
                 # channel record and its checkpoint, or explain specifically why that is unsafe.
                 restored_model, refusal, restoration_notices = await self._restore_channel_session(

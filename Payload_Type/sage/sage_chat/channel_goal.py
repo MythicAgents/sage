@@ -19,7 +19,7 @@ from typing import Any
 from mythic_container.ChatBase import ChatRequest
 
 from .config import legacy_autonomous_solve_requested
-from .session import channel_session_db_path
+from .session import channel_goal_floor, channel_session_db_path
 
 try:
     from ai.langgraph.engagement_store import ChannelGoal, EngagementStore
@@ -60,6 +60,11 @@ def _ids(request: ChatRequest) -> tuple[int, int]:
     return int(request.OperationID), int(request.ChannelID)
 
 
+def _floor(request: ChatRequest) -> int:
+    """Entries at or below this id were recorded by an earlier Mythic operation under the same numbers."""
+    return channel_goal_floor(channel_session_db_path(), *_ids(request))
+
+
 def request_goal_from_entry(entry: ChannelGoal | None) -> RequestGoal | None:
     if entry is None or not entry.active:
         return None
@@ -68,7 +73,7 @@ def request_goal_from_entry(entry: ChannelGoal | None) -> RequestGoal | None:
 
 def current_request_goal(request: ChatRequest) -> RequestGoal | None:
     """The channel's current goal as a typed request goal, or ``None`` (no goal, or cleared)."""
-    return request_goal_from_entry(goal_store().channel_goal(*_ids(request)))
+    return request_goal_from_entry(goal_store().channel_goal(*_ids(request), after_id=_floor(request)))
 
 
 def request_goal_for_contract(contract: Any) -> RequestGoal | None:
@@ -91,6 +96,7 @@ def migrate_legacy_autonomous_solve(request: ChatRequest) -> bool:
         actor="sage",
         request_id=str(request.RequestID),
         only_if_unset=True,
+        after_id=_floor(request),
     )
     return entry is not None
 
@@ -115,6 +121,7 @@ def migrate_pre_retirement_session(request: ChatRequest, record: Mapping[str, An
         actor="sage",
         request_id=str(request.RequestID),
         only_if_unset=True,
+        after_id=_floor(request),
     )
     return entry is not None
 
@@ -125,7 +132,8 @@ def record_auto_goal(request: ChatRequest, prompt: str) -> None:
     if not text:
         return
     store = goal_store()
-    current = store.channel_goal(*_ids(request))
+    floor = _floor(request)
+    current = store.channel_goal(*_ids(request), after_id=floor)
     if current is not None and current.kind == GoalKind.EACH_PROMPT.value:
         return  # every prompt is already the goal
     store.record_channel_goal(
@@ -136,6 +144,7 @@ def record_auto_goal(request: ChatRequest, prompt: str) -> None:
         actor="sage",
         request_id=str(request.RequestID),
         only_if_changed=True,
+        after_id=floor,
     )
 
 
@@ -175,9 +184,10 @@ def handle_goal_command(request: ChatRequest, arg: str) -> str:
     text = " ".join(str(arg or "").split())
     store = goal_store()
     operation_id, channel_id = _ids(request)
+    floor = _floor(request)
     actor = f"apitoken:{getattr(request, 'APITokenID', '')}"
     if text.casefold() == "clear":
-        current = store.channel_goal(operation_id, channel_id)
+        current = store.channel_goal(operation_id, channel_id, after_id=floor)
         if current is None or not current.active:
             return "This channel has no goal. Supervised requests stop when their requested actions finish."
         store.record_channel_goal(operation_id, channel_id, kind="cleared", source="operator", actor=actor,
@@ -193,7 +203,7 @@ def handle_goal_command(request: ChatRequest, arg: str) -> str:
             "In Supervised, each request pursues this goal and every action still needs your approval. "
             "Conversation ignores it. A request already running keeps the goal it started with.",
         ))
-    history = store.channel_goal_history(operation_id, channel_id, limit=5)
+    history = store.channel_goal_history(operation_id, channel_id, limit=5, after_id=floor)
     if not history or not history[0].active:
         lines = ["This channel has no goal. Supervised requests stop when their requested actions finish. "
                  "Set one with `/goal <text>`."]

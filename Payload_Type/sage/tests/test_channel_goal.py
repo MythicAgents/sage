@@ -635,8 +635,6 @@ def test_a_goal_channels_card_resumes_after_a_restart_under_its_goal(controller_
     paused request keeps its goal entry (its contract digest) and pursues the goal's text again, never the prompt.
     Stand-ins are those of the shared approval harness (scripted policy model, Mythic sink); the controller is real."""
     config = {"mode": "supervised", "policy_mode": "hybrid"}
-    channel_goal.goal_store().record_channel_goal(OPERATION, CONTROLLER_CHANNEL, kind="text", text=G,
-                                                  source="operator")
     seen: dict = {}
 
     def request(request_id, prompt="", card=None):
@@ -648,7 +646,12 @@ def test_a_goal_channels_card_resumes_after_a_restart_under_its_goal(controller_
 
     async def scenario():
         first = _ControllerProcess(controller_world)
-        await first.chat.chat(request(1, P))
+        # The operator sets the goal with `/goal` first: goals are kept per Mythic operation lifetime of the channel.
+        goal = build_chat_request("", channel_id=CONTROLLER_CHANNEL, operation_id=OPERATION, request_id=1,
+                                  config=config)
+        goal.SlashCommand = type("Slash", (), {"Name": "goal", "Argument": G})()
+        await first.chat.chat(goal)
+        await first.chat.chat(request(2, P))
         before = first.models[-1]
         seen["stop"] = before._request_contract.stop_condition.value
         seen["goal_before"] = before.mythic_client._request_goal_objective
@@ -656,7 +659,7 @@ def test_a_goal_channels_card_resumes_after_a_restart_under_its_goal(controller_
         card = first.cards()[0]
         await _process_death(first)
         second = _ControllerProcess(controller_world)
-        await second.chat.chat(request(1, card=card))
+        await second.chat.chat(request(2, card=card))
         after = second.models[-1]
         seen["stop_after"] = after._request_contract.stop_condition.value
         seen["goal_after"] = after.mythic_client._request_goal_objective

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from mythic_container.ChatBase import ChatRequest
-from runtime_db import DatabaseUnavailable, database_path, unavailable_message
+from runtime_db import DatabaseUnavailable, database_path, run_write_transaction, unavailable_message
 
 try:  # package vs. flat import, matching the rest of ai/langgraph
     from ai.langgraph.model import add_session, get_session, remove_session
@@ -122,42 +122,84 @@ async def clear_channel_without_session(request: ChatRequest) -> None:
 
 # Which Sage process received each chat request: four ids, no content. ``chat()`` writes it first, before the
 # channel lock, so a request queued behind a busy turn is recorded too. At startup it tells a request an
-# earlier process received (lost with that process) from one Mythic may still be delivering.
-async def _request_receipts(db: aiosqlite.Connection) -> None:
-    await db.execute(
+# earlier process received (lost with that process) from one Mythic may still be delivering. Request ids restart
+# with a Mythic reset, so the turn stamps the receipt with the operation UUID it verified; another process's receipt
+# counts at startup only when that UUID is the current one.
+def _ensure_receipt_table(db: sqlite3.Connection) -> None:
+    db.execute(
         "CREATE TABLE IF NOT EXISTS sage_chat_request_receipts ("
         "operation_id INTEGER NOT NULL, request_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, "
         "process_uuid TEXT NOT NULL, PRIMARY KEY (operation_id, request_id))"
     )
+    columns = {row[1] for row in db.execute("PRAGMA table_info(sage_chat_request_receipts)")}
+    if "operation_uuid" not in columns:
+        db.execute("ALTER TABLE sage_chat_request_receipts ADD COLUMN operation_uuid TEXT")
 
 
-async def record_request_receipt(request: ChatRequest, process_id: str) -> None:
-    """Record that ``process_id`` received ``request``; a redelivery (a card decision) replaces it."""
+async def _receipt_write(body) -> Any:
+    path = channel_session_db_path()
+
+    def run(db: sqlite3.Connection) -> Any:
+        _ensure_receipt_table(db)
+        return body(db)
+
+    try:
+        return await run_write_transaction(path, run)
+    except sqlite3.OperationalError as exc:
+        raise DatabaseUnavailable(unavailable_message(path, exc)) from exc
+
+
+async def record_request_receipt(
+    request: ChatRequest, process_id: str, operation_uuid: str | None = None
+) -> None:
+    """Record that ``process_id`` received ``request``; a redelivery (a card decision) replaces it.
+
+    ``operation_uuid`` is the operation identity this process last verified, if any. A stale one only makes
+    startup hold the request for Mythic's delivery window. A receipt taken over by another process keeps no stamp
+    of the earlier one."""
     operation_id, request_id = int(request.OperationID or 0), int(request.RequestID or 0)
     if operation_id <= 0 or request_id <= 0 or not process_id:
         return
-    async with _connect(channel_session_db_path()) as db:
-        await _request_receipts(db)
-        await db.execute(
-            "INSERT INTO sage_chat_request_receipts (operation_id, request_id, channel_id, process_uuid) "
-            "VALUES (?, ?, ?, ?) ON CONFLICT (operation_id, request_id) DO UPDATE SET "
-            "channel_id = excluded.channel_id, process_uuid = excluded.process_uuid",
-            (operation_id, request_id, int(request.ChannelID or 0), str(process_id)),
-        )
-        await db.commit()
+    await _receipt_write(lambda db: db.execute(
+        "INSERT INTO sage_chat_request_receipts "
+        "(operation_id, request_id, channel_id, process_uuid, operation_uuid) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT (operation_id, request_id) DO UPDATE SET "
+        "operation_uuid = CASE WHEN process_uuid = excluded.process_uuid "
+        "AND channel_id = excluded.channel_id THEN COALESCE(operation_uuid, excluded.operation_uuid) "
+        "ELSE excluded.operation_uuid END, "
+        "channel_id = excluded.channel_id, process_uuid = excluded.process_uuid",
+        (operation_id, request_id, int(request.ChannelID or 0), str(process_id), operation_uuid or None),
+    ))
+
+
+async def stamp_request_receipt(request: ChatRequest, process_id: str, operation_uuid: str) -> None:
+    """Mark this process's receipt as received under the verified operation ``operation_uuid``."""
+    operation_id, request_id = int(request.OperationID or 0), int(request.RequestID or 0)
+    if operation_id <= 0 or request_id <= 0 or not process_id or not operation_uuid:
+        return
+    await _receipt_write(lambda db: db.execute(
+        "INSERT INTO sage_chat_request_receipts "
+        "(operation_id, request_id, channel_id, process_uuid, operation_uuid) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT (operation_id, request_id) DO UPDATE SET channel_id = excluded.channel_id, "
+        "process_uuid = excluded.process_uuid, operation_uuid = excluded.operation_uuid",
+        (operation_id, request_id, int(request.ChannelID or 0), str(process_id), str(operation_uuid)),
+    ))
+
+
+async def request_receipt(operation_id: int, request_id: int) -> tuple[str, str | None] | None:
+    """``(process_uuid, operation_uuid or None)`` of the process that last received this request, or None."""
+    row = await _receipt_write(lambda db: db.execute(
+        "SELECT process_uuid, operation_uuid FROM sage_chat_request_receipts "
+        "WHERE operation_id=? AND request_id=?",
+        (int(operation_id), int(request_id)),
+    ).fetchone())
+    return (str(row[0]), str(row[1]) if row[1] else None) if row else None
 
 
 async def request_receipt_process(operation_id: int, request_id: int) -> str | None:
     """The identity of the process that last received this request, or None if none recorded it."""
-    async with _connect(channel_session_db_path()) as db:
-        await _request_receipts(db)
-        cursor = await db.execute(
-            "SELECT process_uuid FROM sage_chat_request_receipts WHERE operation_id=? AND request_id=?",
-            (int(operation_id), int(request_id)),
-        )
-        row = await cursor.fetchone()
-        await db.commit()
-    return str(row[0]) if row else None
+    found = await request_receipt(operation_id, request_id)
+    return found[0] if found else None
 
 
 # Versioned per-channel restoration record, kept beside the marker in the same runtime file.
@@ -189,21 +231,7 @@ async def _ensure_session_table(db: aiosqlite.Connection) -> None:
     )
 
 
-async def load_channel_session_record(operation_id: int, channel_id: int) -> dict | None:
-    """Return the stored record, ``None`` when absent; an unreadable row raises."""
-    path = channel_session_db_path()
-    try:
-        async with _connect(path) as db:
-            await _ensure_session_table(db)
-            cursor = await db.execute(
-                "SELECT schema_version, payload FROM sage_chat_channel_sessions "
-                "WHERE operation_id=? AND channel_id=?",
-                (int(operation_id), int(channel_id)),
-            )
-            row = await cursor.fetchone()
-            await db.commit()
-    except sqlite3.OperationalError as exc:
-        raise DatabaseUnavailable(unavailable_message(path, exc)) from exc
+def _decode_record(row: Any, operation_id: int, channel_id: int) -> dict | None:
     if row is None:
         return None
     schema_version, payload = row
@@ -227,31 +255,111 @@ async def load_channel_session_record(operation_id: int, channel_id: int) -> dic
     return record
 
 
-async def save_channel_session_record(record: dict) -> None:
-    """Replace the channel's record in one transaction."""
-    payload = dict(record)
-    payload["schema_version"] = CHANNEL_SESSION_SCHEMA_VERSION
-    operation_id = int(payload["operation_id"])
-    channel_id = int(payload["channel_id"])
-    payload["operation_id"] = operation_id
-    payload["channel_id"] = channel_id
+async def load_channel_session_record(operation_id: int, channel_id: int) -> dict | None:
+    """Return the stored record, ``None`` when absent; an unreadable row raises."""
     path = channel_session_db_path()
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     try:
         async with _connect(path) as db:
             await _ensure_session_table(db)
-            await db.execute(
-                "INSERT INTO sage_chat_channel_sessions "
-                "(operation_id, channel_id, schema_version, payload, updated_at) "
-                "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP) "
-                "ON CONFLICT(operation_id, channel_id) DO UPDATE SET "
-                "schema_version=excluded.schema_version, payload=excluded.payload, "
-                "updated_at=excluded.updated_at",
-                (operation_id, channel_id, CHANNEL_SESSION_SCHEMA_VERSION, encoded),
+            cursor = await db.execute(
+                "SELECT schema_version, payload FROM sage_chat_channel_sessions "
+                "WHERE operation_id=? AND channel_id=?",
+                (int(operation_id), int(channel_id)),
             )
+            row = await cursor.fetchone()
             await db.commit()
     except sqlite3.OperationalError as exc:
         raise DatabaseUnavailable(unavailable_message(path, exc)) from exc
+    return _decode_record(row, operation_id, channel_id)
+
+
+class ChannelOwnerChanged(RuntimeError):
+    """A write for a chat lifetime that no longer owns the channel: the channel now belongs to a newer Mythic
+    operation lifetime, so a delayed, retried or stale writer must not attach its fields to the new session."""
+
+
+# Which Mythic operation lifetime owns each channel's saved state. Mythic's numeric operation and channel ids
+# restart after a database reset or reinstall; its operation UUID does not repeat. ``goal_floor`` hides goal
+# entries an earlier lifetime recorded under the same numbers (the goal history is append-only).
+def _ensure_sync_tables(db: sqlite3.Connection) -> None:
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS sage_chat_channel_sessions ("
+        "operation_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, "
+        "schema_version INTEGER NOT NULL, payload TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+        "PRIMARY KEY (operation_id, channel_id))"
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS sage_chat_channel_owners ("
+        "operation_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, operation_uuid TEXT NOT NULL, "
+        "goal_floor INTEGER NOT NULL DEFAULT 0, bound_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+        "PRIMARY KEY (operation_id, channel_id))"
+    )
+
+
+def _owner_row(db: sqlite3.Connection, operation_id: int, channel_id: int) -> tuple[str, int] | None:
+    row = db.execute(
+        "SELECT operation_uuid, goal_floor FROM sage_chat_channel_owners WHERE operation_id=? AND channel_id=?",
+        (int(operation_id), int(channel_id)),
+    ).fetchone()
+    return (str(row[0]), int(row[1])) if row else None
+
+
+def _record_row(db: sqlite3.Connection, operation_id: int, channel_id: int) -> Any:
+    return db.execute(
+        "SELECT schema_version, payload FROM sage_chat_channel_sessions WHERE operation_id=? AND channel_id=?",
+        (int(operation_id), int(channel_id)),
+    ).fetchone()
+
+
+def _write_record(db: sqlite3.Connection, payload: dict) -> None:
+    db.execute(
+        "INSERT INTO sage_chat_channel_sessions "
+        "(operation_id, channel_id, schema_version, payload, updated_at) "
+        "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP) "
+        "ON CONFLICT(operation_id, channel_id) DO UPDATE SET "
+        "schema_version=excluded.schema_version, payload=excluded.payload, "
+        "updated_at=excluded.updated_at",
+        (payload["operation_id"], payload["channel_id"], CHANNEL_SESSION_SCHEMA_VERSION,
+         json.dumps(payload, sort_keys=True, separators=(",", ":"))),
+    )
+
+
+def _check_owner(db: sqlite3.Connection, operation_id: int, channel_id: int, operation_uuid: Any) -> None:
+    owner = _owner_row(db, operation_id, channel_id)
+    if owner is not None and operation_uuid != owner[0]:
+        raise ChannelOwnerChanged("this channel's saved session belongs to a newer Mythic operation")
+
+
+async def _session_write(body) -> Any:
+    path = channel_session_db_path()
+
+    def run(db: sqlite3.Connection) -> Any:
+        _ensure_sync_tables(db)
+        return body(db)
+
+    try:
+        return await run_write_transaction(path, run)
+    except sqlite3.OperationalError as exc:
+        raise DatabaseUnavailable(unavailable_message(path, exc)) from exc
+
+
+async def save_channel_session_record(record: dict) -> None:
+    """Replace the channel's record in one transaction, only for the lifetime that owns the channel.
+
+    A record names its ``operation_uuid``; once the channel has an owner, a record for any other lifetime (or
+    none) is refused with ``ChannelOwnerChanged``, in the same transaction as the write.
+    """
+    payload = dict(record)
+    payload["schema_version"] = CHANNEL_SESSION_SCHEMA_VERSION
+    payload["operation_id"] = int(payload["operation_id"])
+    payload["channel_id"] = int(payload["channel_id"])
+
+    def body(db: sqlite3.Connection) -> None:
+        _check_owner(db, payload["operation_id"], payload["channel_id"], payload.get("operation_uuid"))
+        _write_record(db, payload)
+
+    await _session_write(body)
 
 
 # A channel's coding-agent selection (`/acp`): which deployment-provisioned profile it uses and the model it
@@ -323,17 +431,32 @@ async def update_channel_session_record(
     channel_id: int,
     *,
     expected_thread_id: str | None = None,
+    expected_operation_uuid: str | None = None,
     **fields: Any,
 ) -> bool:
-    """Merge fields into an existing record; False when absent or bound to another generation."""
-    record = await load_channel_session_record(operation_id, channel_id)
-    if record is None:
-        return False
-    if expected_thread_id is not None and record.get("thread_id") != expected_thread_id:
-        return False
-    record.update(fields)
-    await save_channel_session_record(record)
-    return True
+    """Merge fields into an existing record in one transaction.
+
+    False when absent, bound to another generation, or (with ``expected_operation_uuid``) owned by another
+    Mythic operation lifetime. An unreadable row raises ``ChannelSessionRecordInvalid``.
+    """
+    def body(db: sqlite3.Connection) -> bool:
+        record = _decode_record(_record_row(db, operation_id, channel_id), operation_id, channel_id)
+        if record is None:
+            return False
+        if expected_thread_id is not None and record.get("thread_id") != expected_thread_id:
+            return False
+        if expected_operation_uuid is not None:
+            owner = _owner_row(db, operation_id, channel_id)
+            saved = record.get("operation_uuid")
+            if (owner is not None and owner[0] != expected_operation_uuid) or (
+                saved is not None and saved != expected_operation_uuid
+            ):
+                return False
+        record.update(fields)
+        _write_record(db, record)
+        return True
+
+    return await _session_write(body)
 
 
 async def retire_channel_session_record(
@@ -342,6 +465,7 @@ async def retire_channel_session_record(
     *,
     thread_id: str,
     reason: str,
+    operation_uuid: str | None = None,
 ) -> bool:
     """Mark an intentionally dropped session so a later restart keeps today's refusal."""
     try:
@@ -349,6 +473,7 @@ async def retire_channel_session_record(
             operation_id,
             channel_id,
             expected_thread_id=thread_id,
+            expected_operation_uuid=operation_uuid,
             status=CHANNEL_SESSION_RETIRED,
             retired_reason=str(reason or "dropped"),
             pending=None,
@@ -411,9 +536,131 @@ async def drop_channel_session(
                 int(request.ChannelID),
                 thread_id=thread_id,
                 reason=reason,
+                operation_uuid=getattr(current, "_operation_uuid", None) or None,
             )
         except DatabaseUnavailable:
             # The in-memory drop already happened; a later restore then sees an active row and
             # validates it like any other, so this degrades to restoration, never to new authority.
             pass
     return True
+
+
+# ------------------------------------------------------------------------------------------------
+# Channel lifetimes: which Mythic operation (by its UUID) the saved state under two numbers belongs to
+# ------------------------------------------------------------------------------------------------
+
+async def load_channel_owner(operation_id: int, channel_id: int) -> str | None:
+    """The operation UUID that owns this channel's saved state, or ``None`` before any was bound."""
+    owner = await _session_write(lambda db: _owner_row(db, operation_id, channel_id))
+    return owner[0] if owner else None
+
+
+def channel_goal_floor(db_path: str | Path, operation_id: int, channel_id: int) -> int:
+    """Goal entries at or below this id belong to an earlier lifetime of the same numbers (0: none hidden)."""
+    path = Path(db_path)
+    if not path.exists():
+        return 0
+    connection = sqlite3.connect(str(path), timeout=5)
+    try:
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sage_chat_channel_owners'"
+        ).fetchone() is None:
+            return 0
+        row = connection.execute(
+            "SELECT goal_floor FROM sage_chat_channel_owners WHERE operation_id=? AND channel_id=?",
+            (int(operation_id), int(channel_id)),
+        ).fetchone()
+    finally:
+        connection.close()
+    return int(row[0]) if row else 0
+
+
+async def bind_channel_owner(
+    operation_id: int, channel_id: int, operation_uuid: str, *, thread_id: str | None = None
+) -> bool:
+    """Bind a channel saved before owners existed to the operation it was proven to belong to, once.
+
+    With ``thread_id``, the saved record naming that generation is stamped in the same transaction. False when
+    another lifetime already owns the channel."""
+    def body(db: sqlite3.Connection) -> bool:
+        owner = _owner_row(db, operation_id, channel_id)
+        if owner is not None:
+            return owner[0] == operation_uuid
+        db.execute(
+            "INSERT INTO sage_chat_channel_owners (operation_id, channel_id, operation_uuid) VALUES (?, ?, ?)",
+            (int(operation_id), int(channel_id), str(operation_uuid)),
+        )
+        if thread_id:
+            record = _decode_record(_record_row(db, operation_id, channel_id), operation_id, channel_id)
+            if record is not None and record.get("thread_id") == thread_id and not record.get("operation_uuid"):
+                record["operation_uuid"] = str(operation_uuid)
+                _write_record(db, record)
+        return True
+
+    return await _session_write(body)
+
+
+async def begin_channel_lifetime(
+    operation_id: int, channel_id: int, operation_uuid: str, *, previous_owner: str | None
+) -> bool:
+    """Give the channel's numbers to a new Mythic operation lifetime, in one transaction.
+
+    The earlier lifetime's record, coding-agent selection and controller-recovery row move to
+    ``sage_chat_superseded_channels`` (its checkpoints stay where they are, unreferenced); its seen-marker and
+    new-channel mark are cleared; its goal entries fall below the new floor. The request then runs exactly as a never-seen channel. False when the
+    owner changed since the caller read it (the caller decides again)."""
+    def body(db: sqlite3.Connection) -> bool:
+        owner = _owner_row(db, operation_id, channel_id)
+        current = owner[0] if owner else None
+        if current == operation_uuid:
+            return True
+        if current != previous_owner:
+            return False
+        ids = (int(operation_id), int(channel_id))
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS sage_chat_superseded_channels ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, operation_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, "
+            "previous_operation_uuid TEXT, operation_uuid TEXT NOT NULL, session_payload TEXT, acp_binding TEXT, "
+            "controller_recovery TEXT, "
+            "superseded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        )
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        record_row = _record_row(db, *ids)
+        acp = (
+            db.execute("SELECT profile, model FROM sage_acp_channel_bindings WHERE operation_id=? AND channel_id=?",
+                       ids).fetchone()
+            if "sage_acp_channel_bindings" in tables else None
+        )
+        recovery = (
+            db.execute("SELECT binding_digest, phase, payload FROM sage_auto_controller_recovery "
+                       "WHERE operation_id=? AND channel_id=?", ids).fetchone()
+            if "sage_auto_controller_recovery" in tables else None
+        )
+        if record_row is not None or acp is not None or recovery is not None:
+            db.execute(
+                "INSERT INTO sage_chat_superseded_channels (operation_id, channel_id, previous_operation_uuid, "
+                "operation_uuid, session_payload, acp_binding, controller_recovery) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (*ids, previous_owner, str(operation_uuid), record_row[1] if record_row else None,
+                 json.dumps({"profile": acp[0], "model": acp[1]}) if acp else None,
+                 json.dumps({"binding_digest": recovery[0], "phase": recovery[1], "payload": recovery[2]})
+                 if recovery else None),
+            )
+        db.execute("DELETE FROM sage_chat_channel_sessions WHERE operation_id=? AND channel_id=?", ids)
+        for table in ("sage_chat_channel_markers", "sage_chat_channels_without_session", "sage_acp_channel_bindings",
+                      "sage_auto_controller_recovery"):
+            if table in tables:
+                db.execute(f"DELETE FROM {table} WHERE operation_id=? AND channel_id=?", ids)
+        floor = 0
+        if "channel_goals" in tables:
+            floor = int(db.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM channel_goals WHERE mythic_operation_id=? AND channel_id=?", ids
+            ).fetchone()[0])
+        db.execute(
+            "INSERT INTO sage_chat_channel_owners (operation_id, channel_id, operation_uuid, goal_floor, bound_at) "
+            "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(operation_id, channel_id) DO UPDATE SET "
+            "operation_uuid=excluded.operation_uuid, goal_floor=excluded.goal_floor, bound_at=excluded.bound_at",
+            (*ids, str(operation_uuid), floor),
+        )
+        return True
+
+    return await _session_write(body)

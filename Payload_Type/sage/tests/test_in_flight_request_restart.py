@@ -28,6 +28,7 @@ from sage_chat.restoration import TURN_CLOSED_NOTICE
 from tests.test_chat_session_restoration import (  # noqa: F401  (autouse fixtures)
     CHANNEL,
     OPERATION,
+    OPERATION_UUID,
     _close_processes,
     _mythic_rows,
     _onstart,
@@ -133,8 +134,11 @@ def test_a_message_sent_while_sage_restarts_is_answered_once(monkeypatch, caplog
 
 def test_a_message_an_earlier_process_received_is_closed_at_startup(monkeypatch):
     async def scenario():
-        # Synthetic receipt, written by the real writer: the previous process received request 9 and died.
-        await chat_session.record_request_receipt(_request("Still working.", 9), observation_channel.process_uuid())
+        # Synthetic receipt, written by the real writers: the previous process received request 9, verified the
+        # operation it belongs to, and died.
+        received = _request("Still working.", 9)
+        await chat_session.record_request_receipt(received, observation_channel.process_uuid())
+        await chat_session.stamp_request_receipt(received, observation_channel.process_uuid(), OPERATION_UUID)
         monkeypatch.setattr(observation_channel, "_process_uuid", "restarted-process")
         sage = _Process([], open_requests=[_open(9, status="pending")])
         terminals = _mythic_terminals(sage)
@@ -182,6 +186,7 @@ def test_a_streaming_message_is_closed_at_startup():
 def test_a_message_queued_behind_a_busy_turn_has_a_receipt_and_closes_at_startup():
     async def scenario():
         first = _Process([])
+        await _onstart(first)  # the container's start: it reads the operation's identity
         lock, waiting = await _queue_behind_busy_turn(first, 11)
         received_by = await chat_session.request_receipt_process(OPERATION, 11)
         first_process = observation_channel.process_uuid()
@@ -232,7 +237,7 @@ def test_the_recheck_never_touches_a_request_this_process_now_serves(became, cap
 def test_a_failed_receipt_write_still_answers_and_a_later_orphan_waits_for_the_window(monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger="mythic")
 
-    async def refuse(request, process_id):
+    async def refuse(request, process_id, operation_uuid=None):
         raise chat_session.sqlite3.OperationalError("database is locked")  # synthetic sage.db failure
 
     monkeypatch.setattr(service, "record_request_receipt", refuse)

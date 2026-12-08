@@ -30,6 +30,11 @@ def _setup(tmp_path, monkeypatch):
     from sage_chat import report_identity, report_observations
     monkeypatch.setattr(session, "_CHANNEL_MARKER_DB_PATH", str(tmp_path / "sage.db"))
     monkeypatch.setenv("SAGE_DATABASE_PATH", str(tmp_path / "sage.db"))
+    # As Sage's startup does (main.py): sage.db is in WAL mode before any request writes to it. The operation
+    # memory store's own switch to WAL ignores busy_timeout, so a file left in rollback mode by an earlier writer
+    # can fail that switch while another connection reads.
+    from runtime_db import probe_database
+    probe_database(tmp_path / "sage.db")
     monkeypatch.setattr(session, "next_channel_thread_id",
                         lambda request: f"{request.ChannelID}:generation:synthetic-report")
     async def canonical(client, operation_id, *, create=False):
