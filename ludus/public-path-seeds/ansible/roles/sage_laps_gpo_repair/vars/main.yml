@@ -1,0 +1,6 @@
+---
+# SHA-256 of the canonical laps_gpo_repair.ps1 at this source revision.
+sage_laps_gpo_repair_script_sha256: "047a51e8a8b893a13c7d5015faa3bc144f6016b59e1c7029a519eaab87b3b4b7"
+sage_laps_gpo_repair_gpo_id: "{B0ED6BA6-6AE4-467A-8A76-1152341D0FCB}"
+sage_laps_gpo_repair_before_extensions: "[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]"
+sage_laps_gpo_repair_after_extensions: "{{ sage_laps_gpo_repair_before_extensions }}[{D76B9641-3288-4F75-942D-087DE603E3EA}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]"

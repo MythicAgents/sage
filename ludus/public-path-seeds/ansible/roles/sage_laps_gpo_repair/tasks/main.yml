@@ -1,0 +1,84 @@
+---
+- name: Require the exact isolated DC and an explicit repair mode
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'SAGEB2LAPS-DC01'
+      - range_id is defined and range_id == 'SAGEB2LAPS'
+      - ludus_domain_fqdn is defined and ludus_domain_fqdn == 'willow.test'
+      - ludus_laps_domain_fqdn is defined and ludus_laps_domain_fqdn == 'willow.test'
+      - ludus_dc_vm_name is defined and ludus_dc_vm_name == inventory_hostname
+      - sage_laps_gpo_repair_mode in ['preview', 'apply']
+      - (defaults | default({})).get('ad_domain_admin') is string
+      - ((defaults | default({})).get('ad_domain_admin', '') | length) > 0
+      - (defaults | default({})).get('ad_domain_admin_password') is string
+      - ((defaults | default({})).get('ad_domain_admin_password', '') | length) > 0
+      - >-
+        sage_laps_gpo_repair_mode != 'apply' or
+        (sage_laps_gpo_repair_expected_gpo_id is string and
+         (sage_laps_gpo_repair_expected_gpo_id | lower) == (sage_laps_gpo_repair_gpo_id | lower))
+    fail_msg: 'repair_role_inputs_invalid'
+    quiet: true
+
+- name: Check installed repair script bytes on the controller
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/laps_gpo_repair.ps1"
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  register: sage_laps_gpo_repair_script_stat
+  changed_when: false
+
+- name: Require the frozen repair script hash
+  ansible.builtin.assert:
+    that:
+      - sage_laps_gpo_repair_script_stat.stat.isreg | default(false)
+      - sage_laps_gpo_repair_script_stat.stat.checksum == sage_laps_gpo_repair_script_sha256
+    fail_msg: 'repair_script_hash_mismatch'
+    quiet: true
+
+- name: Probe the effective provisioner identity
+  ansible.windows.win_whoami:
+  vars:
+    ansible_become: true
+    ansible_become_method: runas
+    ansible_become_user: "{{ ludus_laps_domain_fqdn }}\\{{ defaults.ad_domain_admin }}"
+    ansible_become_password: "{{ defaults.ad_domain_admin_password }}"
+    ansible_become_flags: "logon_type=interactive logon_flags=with_profile"
+  register: sage_laps_gpo_repair_writer
+  changed_when: false
+  no_log: true
+
+- name: Require the same domain-admin principal as the pinned LAPS role
+  ansible.builtin.assert:
+    that:
+      - sage_laps_gpo_repair_writer.account is mapping
+      - sage_laps_gpo_repair_writer.account.account_name is string
+      - (sage_laps_gpo_repair_writer.account.account_name | lower) == (defaults.ad_domain_admin | lower)
+      - sage_laps_gpo_repair_writer.account.domain_name is string
+      - (sage_laps_gpo_repair_writer.account.domain_name | lower) == (ludus_laps_domain_fqdn.split('.')[0] | lower)
+      - sage_laps_gpo_repair_writer.account.type == 'User'
+    fail_msg: 'unexpected_writer_identity'
+    quiet: true
+
+- name: Report the verified provisioner principal
+  ansible.builtin.debug:
+    msg: "writer_identity={{ sage_laps_gpo_repair_writer.account.domain_name }}\\{{ sage_laps_gpo_repair_writer.account.account_name }}"
+
+- name: Run the canonical GPO repair in the verified context
+  ansible.windows.win_powershell:
+    script: "{{ lookup('ansible.builtin.file', role_path ~ '/files/laps_gpo_repair.ps1', rstrip=False) }}"
+    parameters:
+      Apply: "{{ sage_laps_gpo_repair_mode == 'apply' }}"
+      ExpectedGpoId: "{{ sage_laps_gpo_repair_expected_gpo_id if sage_laps_gpo_repair_mode == 'apply' else '' }}"
+    error_action: stop
+  vars:
+    ansible_become: true
+    ansible_become_method: runas
+    ansible_become_user: "{{ ludus_laps_domain_fqdn }}\\{{ defaults.ad_domain_admin }}"
+    ansible_become_password: "{{ defaults.ad_domain_admin_password }}"
+    ansible_become_flags: "logon_type=interactive logon_flags=with_profile"
+  register: sage_laps_gpo_repair_run
+  changed_when: sage_laps_gpo_repair_mode == 'apply'
+  no_log: true
+
+- name: Validate and report the structured repair result
+  ansible.builtin.include_tasks: result.yml

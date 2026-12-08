@@ -1,0 +1,5 @@
+---
+# An absent mode fails validation. The range config must explicitly choose
+# preview or apply; there is no implicit write path.
+sage_laps_gpo_repair_mode: ""
+sage_laps_gpo_repair_expected_gpo_id: ""

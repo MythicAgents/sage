@@ -1,0 +1,66 @@
+---
+- name: Require one structured repair result
+  ansible.builtin.assert:
+    that:
+      - sage_laps_gpo_repair_run.output is defined
+      - sage_laps_gpo_repair_run.output | length == 1
+      - sage_laps_gpo_repair_run.output[0] is string
+    fail_msg: 'repair_result_missing_or_unstructured'
+    quiet: true
+
+- name: Decode the repair result without logging the raw module output
+  ansible.builtin.set_fact:
+    sage_laps_gpo_repair_result: "{{ sage_laps_gpo_repair_run.output[0] | from_json }}"
+  no_log: true
+
+- name: Validate the repair result before reporting allowlisted fields
+  ansible.builtin.assert:
+    that:
+      - sage_laps_gpo_repair_result is mapping
+      - sage_laps_gpo_repair_result.script_version == 1
+      - sage_laps_gpo_repair_result.range_id == 'SAGEB2LAPS'
+      - sage_laps_gpo_repair_result.status in ['dry_run_missing_pair', 'pair_already_present_stop', 'applied_readback_passed', 'failed_stop']
+      - (sage_laps_gpo_repair_result.failure_stage | default('')) is match('^[a-z_]*$')
+      - (sage_laps_gpo_repair_result.reason | default('')) is match('^[a-z_]*$')
+      - (sage_laps_gpo_repair_result.gpo_id | default(sage_laps_gpo_repair_gpo_id) | lower) == (sage_laps_gpo_repair_gpo_id | lower)
+    fail_msg: 'repair_result_invalid'
+    quiet: true
+
+- name: Report only nonsecret repair state
+  ansible.builtin.debug:
+    msg:
+      status: "{{ sage_laps_gpo_repair_result.status }}"
+      stage: "{{ sage_laps_gpo_repair_result.failure_stage | default('') }}"
+      reason: "{{ sage_laps_gpo_repair_result.reason | default('') }}"
+      gpo_id: "{{ sage_laps_gpo_repair_result.gpo_id | default('') }}"
+      before_extensions: "{{ sage_laps_gpo_repair_result.before_extensions | default('') }}"
+      expected_extensions: "{{ sage_laps_gpo_repair_result.expected_extensions | default('') }}"
+      before_version: "{{ sage_laps_gpo_repair_result.before_version | default('') }}"
+      expected_next_version: "{{ sage_laps_gpo_repair_result.expected_next_version | default('') }}"
+      ad_version: "{{ sage_laps_gpo_repair_result.ad_version | default('') }}"
+      sysvol_version: "{{ sage_laps_gpo_repair_result.sysvol_version | default('') }}"
+
+- name: Require the recorded preview controls or one applied readback
+  ansible.builtin.assert:
+    that:
+      - >-
+        (sage_laps_gpo_repair_mode == 'preview' and
+         sage_laps_gpo_repair_result.status == 'dry_run_missing_pair' and
+         sage_laps_gpo_repair_result.before_extensions == sage_laps_gpo_repair_before_extensions and
+         sage_laps_gpo_repair_result.extensions == sage_laps_gpo_repair_before_extensions and
+         sage_laps_gpo_repair_result.expected_extensions == sage_laps_gpo_repair_after_extensions and
+         sage_laps_gpo_repair_result.before_version == 4 and
+         sage_laps_gpo_repair_result.ad_version == 4 and
+         sage_laps_gpo_repair_result.sysvol_version == 4 and
+         sage_laps_gpo_repair_result.expected_next_version == 5) or
+        (sage_laps_gpo_repair_mode == 'apply' and
+         sage_laps_gpo_repair_result.status == 'applied_readback_passed' and
+         (sage_laps_gpo_repair_result.gpo_id | lower) == (sage_laps_gpo_repair_expected_gpo_id | lower) and
+         sage_laps_gpo_repair_result.before_extensions == sage_laps_gpo_repair_before_extensions and
+         sage_laps_gpo_repair_result.expected_extensions == sage_laps_gpo_repair_after_extensions and
+         sage_laps_gpo_repair_result.extensions == sage_laps_gpo_repair_after_extensions and
+         sage_laps_gpo_repair_result.before_version == 4 and
+         sage_laps_gpo_repair_result.ad_version == 5 and
+         sage_laps_gpo_repair_result.sysvol_version == 5)
+    fail_msg: 'repair_result_failed_or_unexpected_state'
+    quiet: true

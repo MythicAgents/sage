@@ -1,0 +1,6 @@
+galaxy_info:
+  author: Sage range research
+  description: Previews or applies one versioned LAPS GPO repair on an isolated DC.
+  license: GPL-3.0-or-later
+  min_ansible_version: "2.15"
+dependencies: []

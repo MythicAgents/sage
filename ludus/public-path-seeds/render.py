@@ -20,7 +20,10 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 BLUEPRINTS = ("sage-laps-reader", "sage-acl-chain", "sage-gmsa-reader")
-VENDORED_ROLES = {"sage-gmsa-reader": ("sage_public_gmsa",)}
+VENDORED_ROLES = {
+    "sage-gmsa-reader": ("sage_public_gmsa",),
+    "sage-laps-reader": ("sage_laps_gpo_repair",),
+}
 PASSWORD_LINE = re.compile(
     r'(?m)^(?P<prefix>[ \t]*password:[ \t]*)"\{\{[ \t]*(?P<name>SAGE_SECRET_[A-Z0-9_]+)[ \t]*\}\}"(?P<suffix>[ \t]*)$'
 )
@@ -80,10 +83,14 @@ def render(blueprint: str) -> Path:
         for filename in ("blueprint.yml", "requirements.yml"):
             shutil.copy2(source.parent / filename, selected_dir / filename)
         for role in VENDORED_ROLES.get(blueprint, ()):
+            role_dir = source_dir / "ansible" / "roles" / role
             shutil.copytree(
                 ROOT / "ansible" / "roles" / role,
-                source_dir / "ansible" / "roles" / role,
+                role_dir,
             )
+            if role == "sage_laps_gpo_repair":
+                (role_dir / "files").mkdir(mode=0o700)
+                shutil.copy2(ROOT / "laps_gpo_repair.ps1", role_dir / "files" / "laps_gpo_repair.ps1")
         write_private(selected_dir / "range-config.yml", rendered)
         write_private(
             output / "credentials.json",

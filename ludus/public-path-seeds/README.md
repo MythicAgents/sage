@@ -37,6 +37,9 @@ gMSA blueprint also vendors the small `sage_public_gmsa` role. It adds the
 `ServiceReaders` group to the gMSA's allowed readers while preserving SVC01's
 computer principal, then grants `svcRange$` local administrator membership on
 SVC01. It checks the configured relationships and fails on an absent object.
+The LAPS blueprint also vendors `sage_laps_gpo_repair` with a byte-for-byte
+copy of the canonical `laps_gpo_repair.ps1`. The draft config does not select
+the repair role; it requires a separate exact-range lifecycle.
 No third-party role code is copied into this source.
 
 ## Preparing the deployment input
@@ -98,13 +101,30 @@ explains why an applied registry value alone does not prove that the LAPS
 extension ran. The deployed range's actual GPO list must be read before
 calling the omission its root cause.
 
-`laps_gpo_repair.ps1` is a versioned post-provision step for the **one**
-`SAGEB2LAPS` DC and `Managed Workstations` GPO. Run its body through the
-verified DC WinRM session without copying it to a guest. With no flags it is
-read-only and returns a sanitized JSON dry run. If it reports
-`pair_already_present_stop`, stop and investigate client processing instead.
+`laps_gpo_repair.ps1` is the canonical versioned post-provision step for the
+**one** `SAGEB2LAPS` DC and `Managed Workstations` GPO. The dedicated role
+runs it through `win_powershell` in Ludus's existing LAPS domain-admin
+`runas` context. The role requires the exact DC, range, provisioner variables
+and an explicit `preview` or `apply` mode; its default mode fails closed.
+Before either mode, it checks the installed script bytes and probes the
+effective provisioner identity with `win_whoami`. The role suppresses raw
+module output and reports only selected nonsecret state. Ludus's own role
+setup play sets the DC's existing role variables before this role starts, so
+the server-side Ansible log must be treated as sensitive.
+
+Use `laps_role_config.py` on a private `0600` copy of the exact deployed
+config to prepare and validate a preview variant. It adds only this role and
+its mode on DC01. An apply variant also requires the GPO ID returned by the
+preview. Keep the original bytes for restoration and verify that Ludus's
+readback matches them after the role is removed from the config. The tool
+never contacts Ludus or prints configuration values. Installing the role,
+setting a config, deploying, and powering the range require a separate exact
+live contract.
+
+The script's `preview` is read-only and returns a sanitized JSON dry run. If
+it reports `pair_already_present_stop`, stop and investigate client processing instead.
 If it reports `dry_run_missing_pair`, an exact live contract may allow one
-`-Apply -ExpectedGpoId <dry-run GUID>` invocation. The apply path verifies
+`apply` invocation with that GPO ID. The apply path verifies
 domain, OU, sole direct link, GPO identity, existing Registry pair and
 policy, and synchronized AD/SYSVOL versions. The read-only result includes
 `expected_next_version` and `expected_extensions`. Apply repeats the
