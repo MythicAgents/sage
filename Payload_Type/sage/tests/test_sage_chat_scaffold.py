@@ -4553,6 +4553,9 @@ _EXPECTED_CONFIG_OPTIONS = {
     # domains. Sage expands the URL into BLOODHOUND_DOMAIN/PORT/SCHEME at the subprocess boundary,
     # so the MCP server is unaffected. Removals here are as deliberate as additions.
     "BLOODHOUND_URL", "BLOODHOUND_TOKEN_ID", "BLOODHOUND_TOKEN_KEY",
+    # Ghostwriter report drafting (/report ghostwriter): where Ghostwriter is and which report. The operator's
+    # token is deliberately not an option; it is the GHOSTWRITER_API_KEY user secret only.
+    "GHOSTWRITER_URL", "GHOSTWRITER_REPORT_ID",
 }
 
 
