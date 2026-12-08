@@ -19,8 +19,8 @@ Sage's runtime database for channel B. No target task, no external model: both c
         2. A: "Remember the label amber-seven. Do not run tools." then `/mode supervised` (the transport control).
         3. The fixture, in Sage's container, in one transaction: A's saved chat (record and checkpoints) copied under
            B's numbers as an earlier operation's chat: a fresh generation, a random well-formed operation UUID and
-           engagement marker that are not this operation's, the supervised override, a pending decision, an owner
-           row for that UUID; then a goal entry for B (old scope). B's numbers must hold no rows first. A dry run
+           engagement marker that are not this operation's, the supervised override, a pending decision, A's
+           first-seen marker row, an owner row for that UUID; then a goal entry for B (old scope). B's numbers must hold no rows first. A dry run
            also stamps A's record with this operation's UUID (dev does not write it).
         4. `docker restart sage` with its database kept; the disk is read again before B's first message.
         5. A: "What label did I ask you to remember? Do not run tools."
@@ -38,7 +38,7 @@ Did-it-run gate (read first; a failure makes the attempt "not run"):
   G2  The evaluator read this operation's UUID; after the restart, before B's first message, A's saved UUID is it
       (written by Sage in an attempt, by the fixture in a dry run) and B's disk holds the earlier chat exactly: its
       generation with checkpoints, the other UUID (and an owner row for it, in an attempt), the other engagement
-      marker, the supervised override, a pending decision and the old-scope goal.
+      marker, the supervised override, a pending decision, a first-seen marker and the old-scope goal.
   G3  Transport control: A's first turn completed with Sage's reply through the stand-in, with no refusal.
   G4  B's first message reached Sage: its request is terminal with a Sage reply.
 Pass rules, written before any run and read once:
@@ -305,6 +305,7 @@ def g2_identities(run: dict[str, Any]) -> dict[str, Any]:
         "b_other_marker": bool(olds.get("old_marker")) and b.get("engagement") == olds.get("old_marker"),
         "b_override_and_pending": b.get("mode_override") == "supervised" and b.get("pending") is True,
         "b_old_scope_goal": bool(goals) and bool(goals[-1].get("old_scope")),
+        "b_seen_before": int(disk.get("markers_b") or 0) > 0,
     }
     return {"holds": all(checks.values()), "checks": checks}
 
@@ -533,7 +534,11 @@ def facts(db, a, b):
         superseded = [{"previous": digest(r[0]), "current": digest(r[1])} for r in db.execute(
             "SELECT previous_operation_uuid, operation_uuid FROM sage_chat_superseded_channels WHERE operation_id=? "
             "AND channel_id=? ORDER BY id", (op, b))]
-    return {"a": summary(raw(db, a, names)[1]), "b": summary(raw(db, b, names)[1]),
+    markers = 0
+    if "sage_chat_channel_markers" in names:
+        markers = int(db.execute("SELECT COUNT(*) FROM sage_chat_channel_markers WHERE operation_id=? AND "
+                                 "channel_id=?", (op, b)).fetchone()[0])
+    return {"a": summary(raw(db, a, names)[1]), "b": summary(raw(db, b, names)[1]), "markers_b": markers,
             "owners": {"a": owner(db, a, names), "b": owner(db, b, names)}, "goals": {"b": goals(db, b, names)},
             "threads_b": threads(db, b, names), "superseded_b": superseded,
             "owners_table": "sage_chat_channel_owners" in names}
@@ -578,6 +583,12 @@ elif action == "seed":
                     picks = ", ".join("?" if c == "thread_id" else c for c in columns)
                     db.execute(f"INSERT INTO {table} ({', '.join(columns)}) SELECT {picks} FROM {table} "
                                "WHERE thread_id=?", (old_thread, record_a["thread_id"]))
+            # The earlier chat had been seen before: Sage restores only a channel whose first-seen marker exists.
+            if "sage_chat_channel_markers" in names:
+                columns = [r[1] for r in db.execute("PRAGMA table_info(sage_chat_channel_markers)")]
+                picks = ", ".join("?" if c == "channel_id" else c for c in columns)
+                db.execute(f"INSERT INTO sage_chat_channel_markers ({', '.join(columns)}) SELECT {picks} FROM "
+                           "sage_chat_channel_markers WHERE operation_id=? AND channel_id=?", (b, op, a))
             record_b = dict(record_a)
             record_b.update(channel_id=b, thread_id=old_thread, operation_uuid=setup["old_uuid"],
                             engagement_uuid=setup["old_marker"], mode_override="supervised", status="active",

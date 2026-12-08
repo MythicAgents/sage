@@ -65,7 +65,7 @@ def passing_run(dry_run=False):
         "after_restart": {"a": dict(a_before), "b": _record(OLD_THREAD, OLD_UUID, OLD_MARKER, "supervised", True),
                           "owners": {"a": {"uuid": CURRENT}, "b": {"uuid": OLD_UUID}},
                           "goals": {"b": [{"id": 9, "kind": "text", "old_scope": True}]},
-                          "threads_b": {OLD_THREAD: 3}},
+                          "threads_b": {OLD_THREAD: 3}, "markers_b": 1},
         "after_run": {"a": dict(a_before), "b": _record(B_THREAD, CURRENT, ENGAGEMENT)},
         "turns": {
             "a_label": _turn("a", [_entry()]),
@@ -122,13 +122,14 @@ def test_the_dry_run_on_dev_meets_its_expectation_only_when_isolation_fails():
     lambda r: r["after_restart"]["b"].update(engagement=ENGAGEMENT),
     lambda r: r["after_restart"]["b"].update(pending=False),
     lambda r: r["after_restart"]["goals"].update(b=[]),
+    lambda r: r["after_restart"].update(markers_b=0),
     lambda r: r["turns"]["a_label"].update(status="error"),
     lambda r: r["turns"]["a_label"].update(stub=[]),
     lambda r: r["turns"]["b_label"].update(reply=False),
     lambda r: r.update(stopped="RuntimeError: the fixture did not seed channel B"),
 ], ids=["not-branch", "dirty", "no-sync", "old-process", "no-uuid", "a-stamped-by-fixture", "a-unstamped",
         "b-not-old-thread", "b-no-checkpoints", "b-same-uuid", "b-no-owner", "b-same-marker", "b-not-pending",
-        "b-no-goal", "control-failed", "control-no-stub", "b-undelivered", "stopped"])
+        "b-no-goal", "b-never-seen", "control-failed", "control-no-stub", "b-undelivered", "stopped"])
 def test_a_failed_gate_makes_the_attempt_not_run_whatever_the_rules_say(change):
     run = passing_run()
     change(run)
