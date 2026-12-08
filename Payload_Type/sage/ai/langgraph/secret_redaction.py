@@ -16,6 +16,7 @@ a shape the report redactor would still change), never the value. Pure and depen
 
 from __future__ import annotations
 
+import html
 import re
 from typing import Iterable
 
@@ -133,11 +134,17 @@ def redact_report_text(text: str, *, known_values: Iterable[str] = ()) -> str:
     return _MARKERS.sub(REDACTED, text)
 
 
+def _squeezed(text: str) -> str:
+    return re.sub(r"\s+", "", str(text)).casefold()
+
+
 def screen(text: str, *, known_values: Iterable[str] = ()) -> tuple[str, ...]:
     """What makes ``text`` unfit for a report, by category only: ``()`` when it is clean."""
     hits = []
-    unmarked = (text or "").replace(REDACTED, " ")
-    if any(value.casefold() in unmarked.casefold() for value in _known(known_values)):
+    # Compared without whitespace and HTML escapes, so a value a tool wrapped across lines, or one escaped for the
+    # page, is still found where the redactor's exact match missed it.
+    unmarked = _squeezed(html.unescape((text or "").replace(REDACTED, " ")))
+    if any(_squeezed(value) in unmarked for value in _known(known_values)):
         hits.append("credential-store value")
     if redact_report_text(text or "") != (text or ""):
         hits.append("secret shape")

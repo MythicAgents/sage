@@ -90,7 +90,7 @@ def _gpo_entities(root: str, facts: set[str], row: ProofRow, identities: Mapping
     principal = identities.get(row.callback_id, "")
     if principal:
         entities.append(Entity("principal", principal))
-    return entities, cause
+    return list(dict.fromkeys(entities)), cause  # a DC is named by both affects facts
 
 
 def _laps_entities(root: str, facts: set[str], row: ProofRow, identities: Mapping[str, str]):

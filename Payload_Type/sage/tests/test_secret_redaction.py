@@ -11,6 +11,7 @@ this run; their inputs below are SYNTHETIC, labelled, with near-matches that mus
 
 from __future__ import annotations
 
+import html
 import hashlib
 import json
 import re
@@ -187,3 +188,17 @@ def test_the_screen_names_what_it_found_never_the_value():
     assert all(value not in hit for hit in hits)
     assert "secret shape" in sr.screen(ROWS["16:output"])  # raw dcsync output is refused
     assert sr.screen("Hash NTLM: [REDACTED] and nothing else") == ()
+
+
+def test_the_screen_finds_a_store_value_the_redactor_missed():
+    """SYNTHETIC: a store value a tool wrapped across two lines, and one HTML-escaped for the page. Neither half
+    matches a shape or the exact value, so the redactor leaves them; the screen still refuses the text."""
+    value = "CorrectHorse&Battery-Staple-2024"
+    wrapped = f"  Credential : {value[:14]}\n               {value[14:]}"
+    escaped = f"<pre>{html.escape(value)}</pre>"
+    assert value not in wrapped and value not in escaped
+
+    for text in (wrapped, escaped):
+        assert sr.redact_report_text(text, known_values=[value]) == text
+        assert sr.screen(text, known_values=[value]) == ("credential-store value",)
+    assert sr.screen("Credential : CorrectHorse and more", known_values=[value]) == ()

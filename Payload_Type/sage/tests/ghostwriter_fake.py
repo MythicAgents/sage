@@ -1,0 +1,143 @@
+"""An in-memory stand-in for Ghostwriter v7.3.8's GraphQL API, served through ``httpx.MockTransport``.
+
+It reproduces only the behaviour Sage relies on, as read in Ghostwriter's source: `attachFinding` copies the library
+entry's fields and tags into a new report finding assigned to the caller (`ghostwriter/api/views.py`
+`GraphqlAttachFinding`); a user-role insert is preset `added_as_blank: true` (`public_reporting_reportfindinglink.yaml`
+insert permissions); `setTags` replaces the whole tag set (`SetTags`); `reportedFinding_by_tag` returns matching report
+findings in every report the user can see (`ObjectsByTag`). It answers by the request's `operationName` and records
+every request so tests can assert what Sage sent. It is the transport stub, not Sage code.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+
+import httpx
+
+TOKEN = "test-ghostwriter-token"  # not a Ghostwriter token format on purpose
+
+
+class FakeGhostwriter:
+    def __init__(self, *, role: str = "user", library=None, reports=(1, 2)):
+        self.role = role
+        self.reports = {number: {"id": number, "title": f"Report {number}"} for number in reports}
+        self.library = {item["id"]: copy.deepcopy(item) for item in (library or [])}
+        self.findings: dict[int, dict] = {}
+        self.tags: dict[int, list[str]] = {}
+        self.requests: list[dict] = []
+        self.next_id = 500
+        self.fail_operation = ""
+        self.echo_auth = False
+
+    # --- transport -------------------------------------------------------------------------------------------------
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self._handle)
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.requests.append({"path": request.url.path, "auth": request.headers.get("authorization", ""), **body})
+        if request.headers.get("authorization") != f"Bearer {TOKEN}":
+            return httpx.Response(401, json={"errors": [{"message": "invalid token"}]})
+        operation = body.get("operationName", "")
+        if operation == self.fail_operation:
+            # Some servers echo the credential they rejected; Sage must not pass that on.
+            echoed = request.headers.get("authorization", "") if self.echo_auth else ""
+            return httpx.Response(200, json={"errors": [{"message": f"{operation} failed {echoed}".strip()}]})
+        handler = getattr(self, f"op_{operation}", None)
+        if handler is None:
+            return httpx.Response(200, json={"errors": [{"message": f"unknown operation {operation}"}]})
+        return httpx.Response(200, json={"data": handler(body.get("variables") or {})})
+
+    # --- reads ------------------------------------------------------------------------------------------------------
+    def op_SageWhoami(self, v):
+        return {"whoami": {"username": "consultant", "role": self.role, "expires": None}}
+
+    def op_SageReport(self, v):
+        return {"report_by_pk": self.reports.get(v["id"])}
+
+    def op_SageLibrary(self, v):
+        terms = [term.strip("%").casefold() for term in v["terms"]]
+        rows = [item for item in sorted(self.library.values(), key=lambda item: item["id"])
+                if any(term in item["title"].casefold() for term in terms)][: v["limit"]]
+        return {"finding": [{"id": item["id"], "title": item["title"],
+                             "severity": {"severity": item.get("severity", "High")},
+                             "type": {"findingType": item.get("type", "Network")}} for item in rows]}
+
+    def op_SageLibraryIds(self, v):
+        return {"finding": [{"id": number} for number in sorted(self.library)]}
+
+    def op_SageSchema(self, v):
+        query = ["whoami", "report_by_pk", "finding", "reportedFinding", "reportedFinding_by_pk",
+                 "reportedFinding_by_tag", "tags", "findingSeverity", "findingType"]
+        mutation = ["attachFinding", "insert_reportedFinding_one", "update_reportedFinding_by_pk", "setTags",
+                    "insert_finding_one", "update_finding_by_pk"]
+        return {"__schema": {"queryType": {"fields": [{"name": name} for name in query]},
+                             "mutationType": {"fields": [{"name": name} for name in mutation]}}}
+
+    def op_SageSeverities(self, v):
+        return {"findingSeverity": [{"id": 1, "severity": "Informational"}, {"id": 4, "severity": "High"},
+                                    {"id": 5, "severity": "Critical"}]}
+
+    def op_SageFindingTypes(self, v):
+        return {"findingType": [{"id": 1, "findingType": "Network"}, {"id": 2, "findingType": "Physical"}]}
+
+    def op_SageReportFinding(self, v):
+        found = self.findings.get(v["id"])
+        return {"reportedFinding_by_pk": copy.deepcopy(found)}
+
+    def op_SageReportFindingsByTag(self, v):
+        return {"reportedFinding_by_tag": [{"id": number} for number, tags in sorted(self.tags.items())
+                                           if v["tag"] in tags and number in self.findings]}
+
+    def op_SageReportFindingsInReport(self, v):
+        return {"reportedFinding": [{"id": number} for number in sorted(v["ids"])
+                                    if number in self.findings and self.findings[number]["reportId"] == v["reportId"]]}
+
+    def op_SageTags(self, v):
+        return {"tags": {"tags": list(self.tags.get(v["id"], []))}}
+
+    # --- writes ------------------------------------------------------------------------------------------------------
+    def _new(self, report_id: int, fields: dict) -> int:
+        self.next_id += 1
+        row = {"id": self.next_id, "reportId": report_id, "title": "", "description": "", "impact": "",
+               "mitigation": "", "replication_steps": "", "affectedEntities": "", "findingGuidance": "",
+               "references": "", "complete": False, "addedAsBlank": False, "severityId": 1, "findingTypeId": 1}
+        row.update(fields)
+        self.findings[self.next_id] = row
+        self.tags[self.next_id] = []
+        return self.next_id
+
+    def op_SageAttach(self, v):
+        item = self.library[v["findingId"]]
+        number = self._new(v["reportId"], {key: item.get(key, "") for key in (
+            "title", "description", "impact", "mitigation", "replication_steps", "references", "findingGuidance")})
+        self.tags[number] = list(item.get("tags", []))
+        return {"attachFinding": {"id": number}}
+
+    def op_SageInsert(self, v):
+        fields = dict(v["object"])
+        report_id = fields.pop("reportId")
+        fields["addedAsBlank"] = True  # Hasura's user-role preset
+        return {"insert_reportedFinding_one": {"id": self._new(report_id, fields)}}
+
+    def op_SageUpdate(self, v):
+        row = self.findings.get(v["id"])
+        if row is None:
+            return {"update_reportedFinding_by_pk": None}
+        row.update(v["set"])
+        return {"update_reportedFinding_by_pk": {"id": v["id"]}}
+
+    def op_SageSetTags(self, v):
+        self.tags[v["id"]] = list(v["tags"])
+        return {"setTags": {"tags": list(v["tags"])}}
+
+    # --- helpers for tests ---------------------------------------------------------------------------------------
+    def consultant_edit(self, number: int, **fields) -> None:
+        self.findings[number].update(fields)
+
+    def consultant_delete(self, number: int) -> None:
+        self.findings.pop(number)
+
+    def sent(self, operation: str) -> list[dict]:
+        return [request for request in self.requests if request.get("operationName") == operation]
