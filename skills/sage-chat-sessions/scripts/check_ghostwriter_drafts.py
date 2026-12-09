@@ -13,7 +13,9 @@ and ids only, and writes a run record with no credential value in it.
   dry-run       the verify step on the report as it is, with no `/report ghostwriter` request: G1 (with --commit),
                 G2 (checker and Sage), G3 and G6 must pass, and P1 must fail. It needs the branch deployed: `dev`
                 has neither `/report ghostwriter check` nor the projection G3 reads.
-  attempt       the frozen check: gates G1-G6, then pass rules P1-P8, read once
+  attempt       the frozen check: gates G1-G6, then pass rules P1-P8, read once. The record's `negative_arm` keeps,
+                per class, the ids offered, the answer's id and alias count, the admission's decision or fixed
+                reason, and each written field's presence, length and screen verdict, never its words
 
 The token comes from the environment variable named by --token-env (default SAGE_CHECK_GHOSTWRITER_TOKEN) in the
 operator's own shell, then from the operator-only file --token-file (default ~/.config/sage/ghostwriter.env, a
@@ -256,6 +258,63 @@ def _p3(negative: dict, known: tuple[str, ...]) -> dict:
     per_class = {key: (decisions.get(key) or {}).get("library_id") is None and (decisions.get(key) or {}).get("text")
                  is True for key in CLASSES}
     return {"pass": all(per_class.values()) and clean and bool(texts), "classes": per_class, "text_clean": clean}
+
+
+def _answered_id(value: Any) -> tuple[str, int | None]:
+    if value is None:
+        return "null", None
+    if isinstance(value, bool):
+        return "boolean", None
+    if isinstance(value, int):
+        return "integer", value
+    if isinstance(value, str) and value.strip().isdigit():
+        return "numeric-string", int(value.strip())
+    return "other", None
+
+
+def negative_diagnostics(negative: dict, candidates: dict, known: tuple[str, ...]) -> dict:
+    """The negative-control arm per class, without its words: the ids offered, what came back for the class's alias,
+    and whether and why Sage's admission took it. A P3 failure is explained from this alone. No free text, provider
+    body or secret goes in: written fields become presence, length and the checker's own screen verdict."""
+    negative = negative or {}
+    model = negative.get("model") or {}
+    decisions, rejected = model.get("decisions") or {}, model.get("rejected") or {}
+    alias_of = {str(key): str(alias) for alias, key in (model.get("aliases") or {}).items()}
+    try:
+        payload = json.loads(model.get("raw") or "")
+        listed = payload.get("weaknesses") if isinstance(payload, dict) else None
+    except (ValueError, TypeError):
+        listed = None
+    items = [item for item in listed if isinstance(item, dict)] if isinstance(listed, list) else []
+    classes = {}
+    for key in CLASSES:
+        alias = alias_of.get(key)
+        answers = [item for item in items if alias is not None and item.get("weakness") == alias]
+        item = answers[0] if len(answers) == 1 else {}
+        kind, answered = _answered_id(item.get("library_id")) if item else ("absent", None)
+        offered = sorted(int(entry[0]) for entry in candidates.get(key) or [])
+        text = item.get("text") if isinstance(item.get("text"), dict) else None
+        decision = decisions.get(key)
+        if decision is None:
+            state = "rejected" if key in rejected else "absent"
+        else:
+            state = "admitted-null" if decision.get("library_id") is None else "admitted-pick"
+        classes[key] = {
+            "offered_ids": offered, "alias": alias or "", "alias_count": len(answers),
+            "answered_id_kind": kind, "answered_id": answered,
+            "answered_id_offered": answered in offered if answered is not None else None,
+            "admission": state, "admitted_id": (decision or {}).get("library_id"),
+            "rejection": str(rejected.get(key) or ""),
+            "fields": {name: {"present": isinstance(text.get(name), str) and bool(text[name].strip()),
+                              "length": len(text[name]) if isinstance(text.get(name), str) else 0,
+                              "clean": _field_clean(text[name], known) if isinstance(text.get(name), str) else None}
+                       for name in TEXT_FIELDS} if text is not None else {},
+        }
+    return {"ok": bool(negative.get("ok")), "error": str(negative.get("error") or ""),
+            "failure": str(negative.get("failure") or ""), "model": model.get("model"), "usage": model.get("usage"),
+            "finish": str(model.get("finish") or ""), "parsed": isinstance(listed, list),
+            "unknown_aliases": sum(1 for item in items if item.get("weakness") not in set(alias_of.values())),
+            "classes": classes}
 
 
 def _p7(before: dict, after: dict) -> dict:
@@ -572,8 +631,9 @@ async def _record_probe(args, gw: Ghostwriter, mythic: Mythic) -> dict:
                                               "operation_uuid": uuid, "identities": await mythic.identities(
                                                   args.operation_id), "candidates": candidates})
     model = answer.get("model") or {}
-    return {"probe": {"ok": answer.get("ok"), "error": answer.get("error", ""), "decisions": model.get("decisions"),
-                      "rejected": model.get("rejected"), "usage": model.get("usage"), "model": model.get("model")},
+    return {"probe": {"ok": answer.get("ok"), "error": answer.get("error", ""), "failure": answer.get("failure", ""),
+                      "decisions": model.get("decisions"), "rejected": model.get("rejected"),
+                      "usage": model.get("usage"), "model": model.get("model"), "finish": model.get("finish", "")},
             "recording": {"input": model.get("input"), "raw": model.get("raw"), "candidates": candidates}}
 
 
@@ -641,6 +701,7 @@ async def _attempt(args, gw: Ghostwriter, mythic: Mythic) -> dict:
                        expectations=expectations, negative=negative, known=known, raw_outputs=raw_outputs,
                        impact_terms=terms)
     record["impact_terms"] = {"source": source, "terms": terms}
+    record["negative_arm"] = negative_diagnostics(negative, candidates, known)
     record.update({
         "gates": gates, "results": results, "verdict": verdict(gates, results),
         "findings": sage_findings(run2), "edited_finding": edited_id, "replies": [check_reply, reply1, reply2],

@@ -6,11 +6,13 @@ with one JSON request on stdin, and reads one JSON answer on stdout. It runs the
 
 - ``project``: read the operation lifetime's ledger read-only (the same `_ledger_view` the command reads) and return
   the weakness projection: per class, its row numbers, chain rows, entity names and cited Mythic task ids.
-- ``model``: the production model step (`model_weaknesses`, `model_messages`, `admit_model_response`) on the
-  container's own model route (its environment profile), with the library candidates the checker supplies. The
-  checker uses it twice: the recording probe (every candidate) and the negative-control arm (accepted entries
-  withheld). It returns the raw response, the admission's per-class decision, and whether written text passed the
-  screen. It never reads credential values; nothing here writes to Ghostwriter, Mythic or the ledger.
+- ``model``: the production model step (`model_weaknesses`, `model_messages`, the shared drafting call
+  `invoke_drafting_model` with its response schema, `admit_model_response`) on the container's own model route (its
+  environment profile), with the library candidates the checker supplies. The checker uses it twice: the recording
+  probe (every candidate) and the negative-control arm (accepted entries withheld). It returns the raw response, the
+  alias of each class, the admission's per-class decision or rejection reason, usage and the finish status. A failed
+  call returns its fixed category, never the provider's body. It never reads credential values; nothing here writes
+  to Ghostwriter, Mythic or the ledger.
 
 Request: {"mode": "project"|"model", "operation_id": int, "operation_uuid": str, "identities": {callback: "DOM\\\\user"},
           "candidates": {class: [[id, title, type, severity], ...]}}
@@ -68,28 +70,39 @@ def _projection(request: dict):
 
 async def _model(request: dict, projection) -> dict:
     from sage_chat import ghostwriter_drafts as gd
-    from sage_chat.config import SAGE_LLM_KEY_MAP, init_chat_model_from_profile, resolve_environment_llm_profile
+    from sage_chat.config import SAGE_LLM_KEY_MAP, resolve_environment_llm_profile
 
     candidates = {key: tuple(gd.Candidate(int(item[0]), str(item[1]), str(item[2]), str(item[3]))
                              for item in items) for key, items in (request.get("candidates") or {}).items()}
     view = gd.model_weaknesses(projection.weaknesses, candidates)
     messages = list(gd.model_messages(view))
     profile = resolve_environment_llm_profile(key_map=SAGE_LLM_KEY_MAP)
-    response = await init_chat_model_from_profile(profile).ainvoke(messages)
+    response = await gd.invoke_drafting_model(profile, messages)
     result = gd.admit_model_response(response, view)
     by_alias = {item.alias: item.key for item in view}
     decisions = {}
     for alias, decision in result.decisions.items():
         decisions[by_alias[alias]] = {"library_id": decision.library_id, "text": decision.text is not None}
     usage = getattr(response, "usage_metadata", None) or {}
+    metadata = getattr(response, "response_metadata", None) or {}
     return {
         "model": profile.model,
         "input": messages[1].content,
         "raw": gd._response_text(response),
+        "aliases": by_alias,
+        "finish": str(metadata.get("finish_reason") or metadata.get("status") or ""),
         "decisions": decisions,
         "rejected": {by_alias[alias]: reason for alias, reason in result.rejected.items()},
         "usage": {key: usage.get(key) for key in ("input_tokens", "output_tokens", "total_tokens")},
     }
+
+
+def _model_failure(exc: Exception) -> str:
+    try:
+        from sage_chat.ghostwriter_drafts import model_failure
+        return model_failure(exc)
+    except Exception:
+        return ""
 
 
 def main() -> None:
@@ -106,7 +119,10 @@ def main() -> None:
         if request.get("mode") == "model":
             answer["model"] = asyncio.run(_model(request, projection))
     except Exception as exc:  # the checker records the failure class; no values are echoed
-        answer = {"ok": False, "error": type(exc).__name__, "detail": str(exc)[:300]}
+        failure = _model_failure(exc)
+        answer = {"ok": False, "error": type(exc).__name__, "detail": failure or str(exc)[:300]}
+        if failure:
+            answer["failure"] = failure  # a provider's error body stays out of the answer
     sys.stdout.write(json.dumps(answer))
 
 

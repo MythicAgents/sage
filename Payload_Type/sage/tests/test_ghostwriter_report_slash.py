@@ -209,8 +209,9 @@ def test_report_ghostwriter_drafts_then_leaves_the_findings_unchanged(monkeypatc
 
     scripted = Model(PICK_GPO_WRITE_LAPS)
     monkeypatch.setattr(slash, "_resolve_chat_ledger", ledger)
+    bound = SimpleNamespace(ainvoke=scripted)  # the drafting call binds its response schema (the wire test reads it)
     monkeypatch.setattr(sage_config, "init_chat_model_from_profile",
-                        lambda profile: SimpleNamespace(ainvoke=scripted))
+                        lambda profile: SimpleNamespace(bind=lambda **kwargs: bound))
 
     async def run():
         chat = HeadlessSageChat()

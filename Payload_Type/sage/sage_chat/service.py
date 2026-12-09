@@ -747,8 +747,9 @@ class SageChat(Chat):
                     "setting.\n\n" + "\n".join(f"- {problem}" for problem in settings.problems))
         try:
             from ai.langgraph.weakness_projection import proof_callback_ids, project
-            from .config import init_chat_model_from_profile, resolve_llm_profile
-            from .ghostwriter_drafts import DraftTable, MythicEvidence, draft_findings, render_reply
+            from .config import resolve_llm_profile
+            from .ghostwriter_drafts import (DraftTable, MythicEvidence, draft_findings, invoke_drafting_model,
+                                             render_reply)
             from .slash import _resolve_chat_ledger
             tools = await _resolve_chat_ledger(model, request)
             binding = getattr(tools, "_ledger_binding", None)
@@ -764,8 +765,8 @@ class SageChat(Chat):
             table = DraftTable(self._operation_memory().store, request.OperationID, operation_uuid,
                                settings.report_id)
 
-            async def invoke(messages):
-                return await init_chat_model_from_profile(resolve_llm_profile(request)).ainvoke(messages)
+            async def invoke(messages):  # the channel's own route, the drafting call's schema
+                return await invoke_drafting_model(resolve_llm_profile(request), messages)
 
             report = await draft_findings(projection, client=GhostwriterClient(settings.url, settings.token),
                                           table=table, evidence=evidence, invoke_model=invoke,

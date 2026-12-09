@@ -42,12 +42,71 @@ When you choose none, write the finding for a client reader: description (the
 weakness and its root cause), impact (what an attacker achieved from it),
 mitigation, and replication_steps (how to verify the weakness). Never include
 passwords, hashes, keys, tickets or other credential values.
-Return exact JSON only:
-{"weaknesses":[{"weakness":"alias","library_id":candidate id or null,
-"text":null or {"description":"...","impact":"...","mitigation":"...",
-"replication_steps":"..."}}]}
+Answer in the response schema supplied with this request: one item per weakness,
+with its alias and either the chosen candidate's id and null text, or a null id
+and the written text.
 Answer every supplied alias exactly once. Use only candidate ids supplied for that
 alias. You have no tools and no action authority."""
+
+
+def _closed(properties: dict, required: Iterable[str]) -> dict:
+    return {"type": "object", "additionalProperties": False, "required": list(required), "properties": properties}
+
+
+# The provider-enforced shape of the answer (Chat Completions `response_format`; the Responses route carries it as
+# `text.format`). It holds no candidate set, expected answer or length bound: the admission below owns those, and
+# Bedrock's structured output drops string length keywords anyway.
+RESPONSE_FORMAT = {"type": "json_schema", "json_schema": {"name": "finding_drafts", "strict": True, "schema": _closed(
+    {"weaknesses": {"type": "array", "items": {"anyOf": [
+        _closed({"weakness": {"type": "string"}, "library_id": {"type": "integer"}, "text": {"type": "null"}},
+                ("weakness", "library_id", "text")),
+        _closed({"weakness": {"type": "string"}, "library_id": {"type": "null"},
+                 "text": _closed({name: {"type": "string"} for name in TEXT_FIELDS}, TEXT_FIELDS)},
+                ("weakness", "library_id", "text")),
+    ]}}}, ("weaknesses",))}}
+
+
+class DraftingRouteError(RuntimeError):
+    """The configured model route has no way to carry the response schema. Nothing was sent."""
+
+
+def drafting_model(profile: Any) -> Any:
+    """The resolved channel model with the response schema bound. Only the OpenAI-family adapter (Chat Completions, or
+    Responses, which langchain-openai converts) sends `response_format`; any other route is refused, never swapped."""
+    try:
+        from ai.openai_api import is_family
+        from .config import init_chat_model_from_profile
+    except ImportError:  # pragma: no cover - top-level import fallback
+        from ai.openai_api import is_family  # type: ignore
+        from sage_chat.config import init_chat_model_from_profile  # type: ignore
+    if not is_family(getattr(profile, "provider", "")):
+        raise DraftingRouteError("the configured model route cannot carry the response schema")
+    return init_chat_model_from_profile(profile).bind(response_format=RESPONSE_FORMAT)
+
+
+async def invoke_drafting_model(profile: Any, messages: Iterable[Any]) -> Any:
+    """The one drafting call, shared by `/report ghostwriter` and its live check: one invocation, no tools. An answer
+    that fails is reported, never sent back to the model for repair."""
+    return await drafting_model(profile).ainvoke(list(messages))
+
+
+def model_failure(exc: BaseException) -> str:
+    """A fixed category for a failed drafting call. Never the provider's body or the model's text."""
+    import openai
+
+    if isinstance(exc, DraftingRouteError):
+        return "the configured model route cannot carry the response schema"
+    if isinstance(exc, openai.LengthFinishReasonError):
+        return "the model's response was truncated"
+    if isinstance(exc, openai.ContentFilterFinishReasonError):
+        return "the model's response was filtered"
+    if isinstance(exc, openai.BadRequestError):
+        return "the model route refused the request (HTTP 400)"
+    if isinstance(exc, openai.APIStatusError):
+        return f"the model route answered HTTP {int(getattr(exc, 'status_code', 0) or 0)}"
+    if isinstance(exc, openai.APIError):
+        return f"the model call failed ({type(exc).__name__})"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -159,11 +218,32 @@ def _text(value: Any, known_values: Iterable[str]) -> DraftText:
     return DraftText(**fields)
 
 
+def _response_failure(response: Any) -> str:
+    """A fixed reason when the completed response cannot be an answer at all: refused, tool output, or cut short.
+    None of these can be pinned to one weakness, so each rejects them all; the model's own words are never kept."""
+    extra = getattr(response, "additional_kwargs", None) or {}
+    metadata = getattr(response, "response_metadata", None) or {}
+    content = getattr(response, "content", None)
+    blocks = content if isinstance(content, list) else ()
+    if extra.get("refusal") or any(isinstance(block, Mapping) and block.get("type") == "refusal" for block in blocks):
+        return "the model refused"
+    if getattr(response, "tool_calls", None) or getattr(response, "invalid_tool_calls", None) or extra.get("tool_calls"):
+        return "the response carried tool output"
+    if metadata.get("finish_reason") == "length" or metadata.get("status") == "incomplete":
+        return "the model's response was truncated"
+    if metadata.get("finish_reason") == "content_filter":
+        return "the model's response was filtered"
+    return ""
+
+
 def admit_model_response(response: Any, weaknesses: Iterable[ModelWeakness], *,
                          known_values: Iterable[str] = ()) -> ModelResult:
     """Admit the model's answer per weakness. Ids, keys and everything written beyond the text stay code-owned."""
     by_alias = {weakness.alias: weakness for weakness in weaknesses}
     known = tuple(known_values)
+    failure = _response_failure(response)
+    if failure:
+        return ModelResult(rejected={alias: failure for alias in by_alias})
     try:
         payload = json.loads(_response_text(response))
         items = payload.get("weaknesses") if isinstance(payload, dict) else None
@@ -691,7 +771,8 @@ def _failure(exc: Exception) -> str:
         from sage_chat.ghostwriter_client import GhostwriterError  # type: ignore
     if isinstance(exc, GhostwriterError):
         return f"Ghostwriter: {exc}"
-    return f"{type(exc).__name__}"
+    category = model_failure(exc)
+    return f"model step: {category}" if category else f"{type(exc).__name__}"
 
 
 _RESULT_TEXT = {"created": "drafted", "updated": "updated", "unchanged": "unchanged", "deleted": "not recreated",

@@ -383,12 +383,15 @@ def test_the_helpers_model_mode_runs_the_production_step_and_maps_aliases_to_cla
     sent = []
 
     class Scripted:  # SYNTHETIC model: library 11 for the GPO class, written text for LAPS
+        def bind(self, **kwargs):  # the drafting call binds its response schema (the wire test reads it)
+            return self
+
         async def ainvoke(self, messages):
             sent.append(messages)
             return await Model(PICK_GPO_WRITE_LAPS)(messages)
 
     monkeypatch.setattr(config, "resolve_environment_llm_profile",
-                        lambda **kwargs: type("Profile", (), {"model": "scripted"})())
+                        lambda **kwargs: type("Profile", (), {"model": "scripted", "provider": "openai"})())
     monkeypatch.setattr(config, "init_chat_model_from_profile", lambda profile: Scripted())
     answer = _helper(monkeypatch, capsys, {
         "mode": "model", "operation_id": 1, "operation_uuid": LIFETIME, "identities": {"2": "CHILD\\analyst"},
@@ -422,6 +425,9 @@ def test_the_helper_takes_the_services_environment_steps(monkeypatch, capsys, tm
     resolved = []
 
     class Scripted:
+        def bind(self, **kwargs):  # the drafting call binds its response schema (the wire test reads it)
+            return self
+
         async def ainvoke(self, messages):
             resolved.append(os.environ.get("SSL_CERT_FILE", ""))
             return await Model(PICK_GPO_WRITE_LAPS)(messages)
