@@ -300,6 +300,32 @@ def test_no_store_value_or_shape_reaches_the_findings_the_run_wrote(run):
                     assert secret_redaction.screen(value, known_values=KNOWN) == ()
 
 
+
+def test_p5_reads_task_output_as_mythic_serves_it(run):
+    """Mythic's `response_text` is `encode(response, 'base64')`, wrapped at 76 characters. The checker's own
+    `raw_outputs` must decode it as Sage's evidence path does, or P5's positive control never finds a store value
+    (the cold review's block, 2026-12-09)."""
+    import base64
+    import types
+
+    from tests.test_ghostwriter_drafting import Mythic as StubMythic
+
+    served = StubMythic(DEC05)
+
+    async def wire(mythic, task_display_id, custom_return_attributes=None):
+        rows = await served.get_all_task_output_by_id(mythic, task_display_id)
+        return [{**row, "response_text": base64.encodebytes(base64.b64decode(row["response_text"])).decode()}
+                for row in rows]  # Postgres-style base64: a newline every 76 characters
+
+    reader = check.Mythic.__new__(check.Mythic)
+    reader.client = object()
+    reader.cs = types.SimpleNamespace(nc=types.SimpleNamespace(mythic=types.SimpleNamespace(
+        get_all_task_output_by_id=wire)))
+    raw = asyncio.run(reader.raw_outputs(1, sorted(RAW)))
+
+    assert raw == RAW
+    assert run.evaluate(raw_outputs=raw)["P5"]["pass"] is True
+
 # --- the container helper, run in-process on a ledger bound to a Mythic lifetime --------------------------------------
 
 LIFETIME = "6f1c2a52-8d4e-4b6e-9a51-0c2f3b7d9e10"

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import getpass
 import hashlib
 import html
@@ -365,6 +366,15 @@ def _chat_sessions():
     return module
 
 
+def _decoded_output(text: str) -> str:
+    """Mythic serves `response_text` as `encode(response, 'base64')`, wrapped at 76 characters. Decode it as Sage's
+    evidence path does (`MythicTools` task output: base64, then UTF-8), keeping the text as served when either fails."""
+    try:
+        return base64.b64decode(text).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return text
+
+
 class Mythic:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args, self.cs, self.client = args, _chat_sessions(), None
@@ -403,7 +413,8 @@ class Mythic:
         out = {}
         for task in ids:
             rows = await self.cs.nc.mythic.get_all_task_output_by_id(mythic=self.client, task_display_id=int(task))
-            out[task] = "".join(str(row.get("response_text") or "") for row in rows or [] if isinstance(row, dict)
+            out[task] = "".join(_decoded_output(str(row.get("response_text") or "")) for row in rows or []
+                                if isinstance(row, dict)
                                 and int((row.get("task") or {}).get("operation_id") or op) == op)
         return out
 
