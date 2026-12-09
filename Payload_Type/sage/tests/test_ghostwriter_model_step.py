@@ -4,13 +4,15 @@ candidates (or none), and write the finding text only when none matched.
 Producer: the channel's live model, one tool-free JSON response. Consumer: `ghostwriter_drafts.admit_model_response`,
 the code admission. Inputs come from the real projection of the recorded deployed ledger
 (`fixtures/ghostwriter_weakness_ledgers.json`, see `test_weakness_projection`). The library candidates and every model
-response here are SYNTHETIC, labelled: no recorded response exists for this boundary yet (the readiness probe records
-real ones as battery rows). These tests prove the admission's wiring and rules, not the model's choice.
+response in the tests above the battery rows are SYNTHETIC, labelled; they prove the admission's wiring and rules, not
+the model's choice. The battery rows (`fixtures/model_input_boundaries/ghostwriter_library_picks.json`) replay the live
+model's recorded answer, and labelled mutations of it, through the same admission.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -159,3 +161,48 @@ def test_a_weakness_with_no_candidates_may_only_be_written(weaknesses):
 
     assert "not a candidate" in picked.rejected[laps]
     assert written.decisions[laps].text == gd.DraftText(**TEXT)
+
+
+# --- battery rows: the live model's recorded answer, replayed through the real admission -----------------------------
+
+LIBRARY_PICKS = json.loads((Path(__file__).resolve().parent / "fixtures" / "model_input_boundaries"
+                            / "ghostwriter_library_picks.json").read_text(encoding="utf-8"))
+
+
+def _recorded_view() -> tuple[gd.ModelWeakness, ...]:
+    """The model's view rebuilt from the recorded input; keys come from the projection's class table by label."""
+    from ai.langgraph.weakness_projection import CLASSES
+
+    key_by_label = {item.label: item.key for item in CLASSES}
+    return tuple(gd.ModelWeakness(
+        alias=item["weakness"], key=key_by_label[item["class"]], label=item["class"],
+        entities=tuple((entity["kind"], entity["name"]) for entity in item["entities"]),
+        root_cause_facts=tuple(item["root_cause_facts"]), impact_effects=tuple(item["impact_effects"]),
+        candidates=tuple(gd.Candidate(c["id"], c["title"], c["type"], c["severity"], tuple(c["tags"]))
+                         for c in item["library_candidates"]))
+        for item in json.loads(LIBRARY_PICKS["input"])["weaknesses"])
+
+
+def test_the_recorded_input_is_what_the_model_step_sends_for_that_view():
+    view = _recorded_view()
+    assert gd.model_messages(view)[1].content == LIBRARY_PICKS["input"]
+    assert [(item.alias, item.key) for item in view] == [("W1", "gpo-acl"), ("W2", "laps-read")]
+
+
+@pytest.mark.parametrize("row", LIBRARY_PICKS["rows"], ids=lambda row: row["id"])
+def test_battery_row_through_the_admission(row):
+    result = gd.admit_model_response(AIMessage(content=row["response"]), _recorded_view())
+    expected = row["expected"]
+
+    assert {alias: decision.library_id for alias, decision in result.decisions.items()} == expected["decided"]
+    assert all(decision.text is None for decision in result.decisions.values())
+    assert sorted(result.rejected) == expected["rejected"]
+    assert list(result.unknown_aliases) == expected["unknown"]
+
+
+def test_the_recorded_answer_picks_each_class_from_the_operators_accepted_entries():
+    result = gd.admit_model_response(AIMessage(content=LIBRARY_PICKS["rows"][0]["response"]), _recorded_view())
+    accepted = LIBRARY_PICKS["operator_inputs"]["accepted_library_entries"]
+    assert LIBRARY_PICKS["rows"][0]["source"] == "recorded"
+    assert {decision.key: decision.library_id for decision in result.decisions.values()} == {
+        key: ids[0] for key, ids in accepted.items()}

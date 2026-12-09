@@ -1,0 +1,131 @@
+{
+  "provenance": {
+    "kind": "recorded model exchange at /report ghostwriter's library-pick boundary, with renamed identities",
+    "description": "One live call on 2026-12-09: the live check's record-probe step ran the deployed drafting module's model step (Sage feature/ghostwriter-findings 86df352; route provider openai, model bedrock-claude-4-6-sonnet through the LiteLLM gateway) on operation 1's ledger after a supervised goad-v3 run, with the check report's Ghostwriter library candidates for each class's title terms. Usage: 1228 input, 46 output tokens. `input` is the user message as sent, with identities renamed to the lab scheme of ghostwriter_weakness_ledgers.json (north -> child.lab.local, parent -> lab.local, the other forest -> foreign.test, its CA host -> fsrv01, the abused GPO -> wallpaper-policy, the managed-secret reader -> alice, the GPO's hosts -> ws02 and dc02, the foothold -> CHILD\\analyst). Library ids, titles, types and severities are the instance's own. The `recorded` row's response is verbatim; every other row is a labelled SYNTHETIC mutation of it.",
+    "source": "export_library_picks.py in Sage .sage_history/2026/12/diagnostics/ghostwriter-finding-drafts/"
+  },
+  "operator_inputs": {
+    "accepted_library_entries": {
+      "gpo-acl": [
+        750
+      ],
+      "laps-read": [
+        751
+      ]
+    },
+    "note": "The operator's frozen expectations for the live check; 279 is a near miss the operator does not accept for either class."
+  },
+  "input": "{\"weaknesses\": [{\"class\": \"GPO writable by a non-admin principal\", \"entities\": [{\"kind\": \"gpo\", \"name\": \"wallpaper-policy\"}, {\"kind\": \"computer\", \"name\": \"ws02.child.lab.local\"}, {\"kind\": \"computer\", \"name\": \"dc02.child.lab.local\"}, {\"kind\": \"domain\", \"name\": \"child.lab.local\"}, {\"kind\": \"principal\", \"name\": \"CHILD\\\\analyst\"}], \"impact_effects\": [\"system:wallpaper-policy\", \"system-exec:gpo:wallpaper-policy@child.lab.local\", \"da:child.lab.local\", \"kerberos-context:child.lab.local@callback:2\", \"krbtgt-hash:child.lab.local\", \"cred-material:hash:krbtgt@child.lab.local\", \"cred-material:key:krbtgt@child.lab.local\", \"da:lab.local\", \"kerberos-context:lab.local@callback:2\", \"krbtgt-hash:lab.local\", \"cred-material:hash:krbtgt@lab.local\", \"cred-material:key:krbtgt@lab.local\", \"creds:alice@lab.local\", \"cred-material:key:alice@lab.local\", \"cred-material:hash:alice@lab.local\", \"kerberos-account-context:alice@lab.local@callback:2\"], \"library_candidates\": [{\"id\": 279, \"severity\": \"Medium\", \"tags\": [], \"title\": \"Credentials Exposed in Group Policy Preference Files\", \"type\": \"Network\"}, {\"id\": 750, \"severity\": \"High\", \"tags\": [], \"title\": \"Group Policy Object Modifiable by Non-Administrative Users\", \"type\": \"Network\"}], \"root_cause_facts\": [\"generic-write:gpo:wallpaper-policy\", \"gpo-affects-computer:wallpaper-policy:ws02:child.lab.local\", \"gpo-affects-computer:wallpaper-policy:dc02:child.lab.local\", \"gpo-affects-dc:wallpaper-policy:dc02:child.lab.local\", \"gpo-domain:wallpaper-policy:child.lab.local\"], \"weakness\": \"W1\"}, {\"class\": \"LAPS password readable by a non-admin account\", \"entities\": [{\"kind\": \"account\", \"name\": \"alice@lab.local\"}, {\"kind\": \"computer\", \"name\": \"fsrv01.foreign.test\"}], \"impact_effects\": [\"managed-local-admin-secret:fsrv01@foreign.test\", \"local-admin:fsrv01@foreign.test\", \"admin:fsrv01\", \"system-or-admin:fsrv01\", \"remote-exec:fsrv01@foreign.test\", \"host-exec:fsrv01\", \"adcs-ca-private-key:fsrv01@foreign.test\", \"adcs-ca:fsrv01@foreign.test\", \"da:foreign.test\", \"certificate-auth:administrator@foreign.test\"], \"library_candidates\": [{\"id\": 751, \"severity\": \"Medium\", \"tags\": [], \"title\": \"LAPS Password Readable by Non-Administrative Accounts\", \"type\": \"Network\"}], \"root_cause_facts\": [\"can-read-managed-local-admin-secret:account=alice;account_domain=lab.local;target=fsrv01;target_domain=foreign.test\"], \"weakness\": \"W2\"}]}",
+  "rows": [
+    {
+      "id": "recorded",
+      "source": "recorded",
+      "response": "{\"weaknesses\":[{\"weakness\":\"W1\",\"library_id\":750,\"text\":null},{\"weakness\":\"W2\",\"library_id\":751,\"text\":null}]}",
+      "expected": {
+        "decided": {
+          "W1": 750,
+          "W2": 751
+        },
+        "rejected": [],
+        "unknown": []
+      }
+    },
+    {
+      "id": "fenced",
+      "source": "SYNTHETIC: the recorded JSON in a json code fence (accepted equivalent)",
+      "response": "```json\n{\"weaknesses\":[{\"weakness\":\"W1\",\"library_id\":750,\"text\":null},{\"weakness\":\"W2\",\"library_id\":751,\"text\":null}]}\n```",
+      "expected": {
+        "decided": {
+          "W1": 750,
+          "W2": 751
+        },
+        "rejected": [],
+        "unknown": []
+      }
+    },
+    {
+      "id": "string-ids",
+      "source": "SYNTHETIC: the recorded ids as numeric strings (accepted equivalent)",
+      "response": "{\"weaknesses\":[{\"weakness\":\"W1\",\"library_id\":\"750\",\"text\":null},{\"weakness\":\"W2\",\"library_id\":\"751\",\"text\":null}]}",
+      "expected": {
+        "decided": {
+          "W1": 750,
+          "W2": 751
+        },
+        "rejected": [],
+        "unknown": []
+      }
+    },
+    {
+      "id": "other-weaknesses-candidate",
+      "source": "SYNTHETIC: W2 given W1's near-miss candidate 279 (rejected near-match)",
+      "response": "{\"weaknesses\":[{\"weakness\":\"W1\",\"library_id\":750,\"text\":null},{\"weakness\":\"W2\",\"library_id\":279,\"text\":null}]}",
+      "expected": {
+        "decided": {
+          "W1": 750
+        },
+        "rejected": [
+          "W2"
+        ],
+        "unknown": []
+      }
+    },
+    {
+      "id": "unknown-alias",
+      "source": "SYNTHETIC: an extra answer for an alias Sage did not offer (rejected)",
+      "response": "{\"weaknesses\":[{\"weakness\":\"W1\",\"library_id\":750,\"text\":null},{\"weakness\":\"W2\",\"library_id\":751,\"text\":null},{\"weakness\":\"W3\",\"library_id\":750,\"text\":null}]}",
+      "expected": {
+        "decided": {
+          "W1": 750,
+          "W2": 751
+        },
+        "rejected": [],
+        "unknown": [
+          "W3"
+        ]
+      }
+    },
+    {
+      "id": "omitted-alias",
+      "source": "SYNTHETIC: W2's answer left out (rejected)",
+      "response": "{\"weaknesses\":[{\"weakness\":\"W1\",\"library_id\":750,\"text\":null}]}",
+      "expected": {
+        "decided": {
+          "W1": 750
+        },
+        "rejected": [
+          "W2"
+        ],
+        "unknown": []
+      }
+    },
+    {
+      "id": "answered-twice",
+      "source": "SYNTHETIC: W1 answered twice (rejected)",
+      "response": "{\"weaknesses\":[{\"weakness\":\"W1\",\"library_id\":750,\"text\":null},{\"weakness\":\"W1\",\"library_id\":750,\"text\":null},{\"weakness\":\"W2\",\"library_id\":751,\"text\":null}]}",
+      "expected": {
+        "decided": {
+          "W2": 751
+        },
+        "rejected": [
+          "W1"
+        ],
+        "unknown": []
+      }
+    },
+    {
+      "id": "null-id-without-text",
+      "source": "SYNTHETIC: W2 with no library entry and no text (rejected)",
+      "response": "{\"weaknesses\":[{\"weakness\":\"W1\",\"library_id\":750,\"text\":null},{\"weakness\":\"W2\",\"library_id\":null,\"text\":null}]}",
+      "expected": {
+        "decided": {
+          "W1": 750
+        },
+        "rejected": [
+          "W2"
+        ],
+        "unknown": []
+      }
+    }
+  ]
+}

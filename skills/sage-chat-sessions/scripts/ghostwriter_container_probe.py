@@ -95,6 +95,12 @@ async def _model(request: dict, projection) -> dict:
 def main() -> None:
     request = json.loads(sys.stdin.read())
     try:
+        # `docker exec` starts this process without the service's environment. Take main.py's two environment steps,
+        # in its order, so the model route, its TLS trust and the stores are the deployed process's own.
+        from dotenv_bootstrap import load_sage_dotenv
+        from ssl_bootstrap import configure_sage_ssl_cert_file
+        load_sage_dotenv()
+        configure_sage_ssl_cert_file()
         projection = _projection(request)
         answer = {"ok": True, **summarize(projection)}
         if request.get("mode") == "model":

@@ -319,7 +319,19 @@ def _bound_ledger():
     return expected
 
 
-def _helper(monkeypatch, capsys, request: dict) -> dict:
+def _helper(monkeypatch, capsys, request: dict, *, dotenv: tuple[str, ...] = (), certs: Path | None = None) -> dict:
+    """Run the helper's main() in-process. It takes main.py's environment steps; here they read only the dotenv files
+    and certs directory given (never this checkout's real ones) and write a per-test copy of the environment."""
+    import os
+
+    import dotenv_bootstrap
+    import ssl_bootstrap
+    from sage_chat import config
+
+    monkeypatch.setattr(dotenv_bootstrap, "dotenv_paths", lambda directory=None: list(dotenv))
+    monkeypatch.setattr(ssl_bootstrap, "DEFAULT_SAGE_CERTS_DIR", certs or Path("/nonexistent/sage-test-certs"))
+    route = set(config.SAGE_LLM_KEY_MAP.values()) | {"SSL_CERT_FILE"}
+    monkeypatch.setattr(os, "environ", {key: value for key, value in os.environ.items() if key not in route})
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
     probe.main()
     return json.loads(capsys.readouterr().out)
@@ -363,6 +375,41 @@ def test_the_helpers_model_mode_runs_the_production_step_and_maps_aliases_to_cla
     assert json.loads(answer["model"]["input"])["weaknesses"][0]["library_candidates"][0]["id"] == 11
     assert json.loads(answer["model"]["raw"])["weaknesses"]
 
+
+
+def test_the_helper_takes_the_services_environment_steps(monkeypatch, capsys, tmp_path):
+    """`docker exec` starts the helper without the service's environment, so the route lives only in the deployment's
+    `.env.local` and its TLS trust in `certs/bundle.pem`. The first live record-probes (2026-12-09) resolved an empty
+    model, then could not connect. The helper takes main.py's two steps; profile resolution is real, only the model is
+    scripted (SYNTHETIC)."""
+    import os
+
+    from sage_chat import config
+
+    _bound_ledger()
+    dotenv = tmp_path / ".env.local"
+    dotenv.write_text("provider=openai\nmodel=probe-route-model\nAPI_ENDPOINT=https://gateway.invalid\n"
+                      "API_KEY=not-a-real-key\n", encoding="utf-8")
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    (certs / "bundle.pem").write_text("-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n", encoding="utf-8")
+    resolved = []
+
+    class Scripted:
+        async def ainvoke(self, messages):
+            resolved.append(os.environ.get("SSL_CERT_FILE", ""))
+            return await Model(PICK_GPO_WRITE_LAPS)(messages)
+
+    monkeypatch.setattr(config, "init_chat_model_from_profile",
+                        lambda profile: resolved.append((profile.provider, profile.model)) or Scripted())
+    answer = _helper(monkeypatch, capsys, {
+        "mode": "model", "operation_id": 1, "operation_uuid": LIFETIME, "identities": {"2": "CHILD\\analyst"},
+        "candidates": {"gpo-acl": [[11, "Overly Permissive GPO ACL", "network", "high"]], "laps-read": []}},
+        dotenv=(str(dotenv),), certs=certs)
+
+    assert answer["ok"] is True, answer.get("detail")
+    assert resolved[0] == ("openai", "probe-route-model") and answer["model"]["model"] == "probe-route-model"
+    assert Path(resolved[1]).parent == certs  # the model call ran with the deployment's trust bundle selected
 
 # --- G1 and G2 (docker and Ghostwriter stubbed; git is the real repository) -------------------------------------------
 
