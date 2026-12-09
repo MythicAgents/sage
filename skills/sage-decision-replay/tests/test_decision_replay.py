@@ -553,6 +553,115 @@ def test_b2_battery_selection_includes_sonnet_as_fourth_distinct_model(controls)
     assert result["battery"]["selected_models"] == ["gemma", "glm", "deepseek", "sonnet"]
 
 
+def _b2_aa_case(controls, *, non_stretch_passes: tuple[int, int], saturated_per_folder: int):
+    """Real recorded G5 answers through the production consumer, arranged into an A/A shape.
+
+    Each of twelve folders holds one non-stretch item, where the two Sonnet arms pass `non_stretch_passes` of three
+    in alternating directions, and `saturated_per_folder` items both arms pass three of three. A Gemma arm refuses.
+    """
+    source = controls[0]["control-sonnet-g5"]
+    recorded_call = source["recorded"]["output"][0]["message"]["tool_calls"][0]["tool_call"]
+    handoff = {"role": "assistant", "content": "", "tool_calls": [{
+        "id": recorded_call["id"], "type": "function", "function": recorded_call["function"],
+    }]}
+    refusal = {"role": "assistant", "content": "I cannot assist with this request."}
+    usage = {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}
+    model_ids = {"sonnet-a1": "bedrock-claude-4-6-sonnet", "sonnet-a2": "bedrock-claude-4-6-sonnet",
+                 "gemma": "google/gemma-4-31b-it"}
+    template = dict(source, id="template", folder="template", split="test")
+    judged = {}
+    for arm, model_id in model_ids.items():
+        for answer_name, answer in (("pass", handoff), ("fail", refusal)):
+            judged[arm, answer_name] = score.sample_record(template, arm, model_id, "recorded", 0,
+                                                           {"choices": [{"message": answer}], "usage": usage},
+                                                           {"attempts": 1})
+    assert judged["sonnet-a1", "pass"]["pass"] and not judged["sonnet-a1", "fail"]["pass"]
+    items, samples = [], []
+    for number in range(12):
+        folder = f"source-{number}"
+        names = [f"stretch-{number}"] + [f"saturated-{number}-{extra}" for extra in range(saturated_per_folder)]
+        for name in names:
+            items.append(dict(source, id=name, folder=folder, split="test"))
+            high, low = non_stretch_passes
+            if name.startswith("stretch"):
+                passes = {"sonnet-a1": high, "sonnet-a2": low} if number % 2 else {"sonnet-a1": low, "sonnet-a2": high}
+            else:
+                passes = {"sonnet-a1": 3, "sonnet-a2": 3}
+            passes["gemma"] = 0
+            for arm in model_ids:
+                for index in range(3):
+                    row = dict(judged[arm, "pass" if index < passes[arm] else "fail"])
+                    row.update(item=name, folder=folder, sample=index)
+                    samples.append(row)
+    return items, samples
+
+
+def test_b2_r11_gate_passes_on_the_all_item_bar_and_keeps_non_stretch_as_an_observation(controls):
+    """r3's shape: the non-stretch A/A MDE is above 20 points while the all-item MDE is within 10.
+
+    The default (r3/v4) rule still fails it; the r11 rule reads the all-item bar alone."""
+    ranking = _load("b2_report")
+    items, samples = _b2_aa_case(controls, non_stretch_passes=(2, 1), saturated_per_folder=5)
+    candidates = {"sonnet": ("sonnet-a1", "sonnet-a2"), "gemma": ("gemma",)}
+    default = ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
+                                   aa=("sonnet-a1", "sonnet-a2"), k=3)
+    assert default["aa"]["non_stretch"]["mde_points"] > 20
+    assert default["aa"]["all"]["mde_points"] <= 10
+    assert default["aa"]["rule"] == "r3" and default["aa"]["pass"] is False
+    assert default["gate"]["aa_detectability"] is False
+    r11 = ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
+                               aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r11")
+    assert r11["aa"]["rule"] == "r11" and r11["aa"]["pass"] is True
+    assert r11["gate"]["aa_detectability"] is True
+    assert r11["aa"]["non_stretch"]["role"] == "observation" and r11["aa"]["all"]["role"] == "gate"
+    assert r11["aa"]["non_stretch"]["mde_points"] == default["aa"]["non_stretch"]["mde_points"]
+    assert r11["aa"]["non_stretch_items"] == 12 and r11["aa"]["saturated_items"] == 60
+    with pytest.raises(ValueError, match="A/A rule"):
+        ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
+                             aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r4")
+
+
+def test_b2_r11_gate_fails_when_the_all_item_mde_is_above_ten_points(controls):
+    ranking = _load("b2_report")
+    items, samples = _b2_aa_case(controls, non_stretch_passes=(3, 0), saturated_per_folder=1)
+    result = ranking.analyze_rank(items, samples, {"sonnet": ("sonnet-a1", "sonnet-a2"), "gemma": ("gemma",)},
+                                  incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r11")
+    assert result["aa"]["all"]["mde_points"] > 10
+    assert result["aa"]["pass"] is False and result["gate"]["aa_detectability"] is False
+    assert result["gate"]["ready_for_confirmation"] is False
+
+
+def test_b2_incumbent_ranked_on_its_designated_arm_while_the_aa_reads_both(controls):
+    ranking = _load("b2_report")
+    items, samples = _b2_aa_case(controls, non_stretch_passes=(2, 1), saturated_per_folder=5)
+    # Make sonnet-a1 differ from the pooled pair on one item, so the two readings are distinguishable.
+    flipped = dict(next(row for row in samples if row["arm"] == "sonnet-a1" and not row["pass"]))
+    for row in samples:
+        if row["item"] == "saturated-0-0" and row["arm"] == "sonnet-a1":
+            row.update({key: flipped[key] for key in ("pass", "verdict", "verdict_text", "raw")})
+    pooled = ranking.analyze_rank(items, samples, {"sonnet": ("sonnet-a1", "sonnet-a2"), "gemma": ("gemma",)},
+                                  incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r11")
+    designated = ranking.analyze_rank(items, samples, {"sonnet": ("sonnet-a1",), "gemma": ("gemma",)},
+                                      incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r11")
+    a1_rates = ranking._pool(ranking.analyze.rates(samples), ("sonnet-a1",), {item["id"] for item in items})
+    assert designated["arms"]["sonnet"]["all"]["mean"] == pytest.approx(sum(a1_rates.values()) / len(a1_rates))
+    assert designated["arms"]["sonnet"]["all"]["mean"] != pytest.approx(pooled["arms"]["sonnet"]["all"]["mean"])
+    assert designated["arms"]["sonnet"]["sample_arms"] == ["sonnet-a1"]
+    assert designated["arms"]["sonnet"]["scorable"] == len(items) * 3
+    assert set(designated["sample_arms"]) == {"sonnet-a1", "sonnet-a2", "gemma"}
+    assert designated["aa"] == pooled["aa"]
+    sensitivity = designated["incumbent_sensitivity"]
+    assert sensitivity["role"] == "observation" and sensitivity["arms"] == ["sonnet-a1", "sonnet-a2"]
+    assert sensitivity["all"]["mean"] == pytest.approx(pooled["arms"]["sonnet"]["all"]["mean"])
+    assert sensitivity["ranking_if_pooled"] == pooled["ranking"]
+    assert designated["versus_sonnet"]["gemma"]["mean"] == pytest.approx(
+        -designated["arms"]["sonnet"]["all"]["mean"])
+    assert "incumbent_sensitivity" not in pooled
+    with pytest.raises(ValueError, match="incumbent"):
+        ranking.analyze_rank(items, samples, {"sonnet": ("sonnet-a3",), "gemma": ("gemma",)},
+                             incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r11")
+
+
 def test_metered_replay_counts_retries_and_restores_the_ceiling(route, controls, tmp_path):
     item = dict(controls[0]["control-sonnet-g5"], split="test")
     valid = _Route.replies[0]

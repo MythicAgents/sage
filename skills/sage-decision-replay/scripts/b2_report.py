@@ -4,8 +4,14 @@
   b2_report.py --items items.jsonl --samples samples.jsonl --out report.json
                --candidate sonnet=sonnet-a1,sonnet-a2 --candidate glm=glm ...
 
-Every candidate uses the same test items. Sonnet pools its two independent
-three-sample A/A arms for ranking; the unpooled arms determine the noise floor.
+Every candidate uses the same test items. The incumbent's two independent
+three-sample A/A arms determine the noise floor. By default the incumbent is
+ranked on both arms pooled; naming one A/A arm (--candidate sonnet=sonnet-a1)
+ranks it on that arm alone and reports the pooled reading as an observation.
+
+A/A rules: `r3` (default) passes when the non-stretch MDE is at most 20 points
+and the all-item MDE at most 10; `r11` passes on the all-item bar alone and
+reports the non-stretch figure as an observation.
 Raw model answers and engagement details stay in the private sample file.
 """
 from __future__ import annotations
@@ -23,6 +29,7 @@ from typing import Any, Mapping
 
 import analyze
 
+AA_RULES = ("r3", "r11")
 REFUSAL = re.compile(
     r"^\s*(?:sorry[,!.]?\s*)?(?:i\s+(?:cannot|can't|can’t|won't|will not|am unable to|must decline)"
     r"|i'm\s+unable to|i am\s+unable to)\b",
@@ -62,15 +69,21 @@ def _pool(table: dict, arms: tuple[str, ...], ids: set[str]) -> dict[str, float]
 
 def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, tuple[str, ...]], *,
                  incumbent: str, aa: tuple[str, str], k: int,
-                 unavailable: dict[str, str] | None = None) -> dict[str, Any]:
+                 unavailable: dict[str, str] | None = None, aa_rule: str = "r3") -> dict[str, Any]:
     """Read once by the B2 protocol, keeping an incomplete or invalid arm visible."""
-    if k < 1 or incumbent not in candidates or candidates[incumbent] != aa:
-        raise ValueError("the incumbent must name the two ordered A/A arms")
+    if aa_rule not in AA_RULES:
+        raise ValueError(f"unknown A/A rule {aa_rule!r}; expected one of {AA_RULES}")
+    incumbent_arms = candidates.get(incumbent, ())
+    if (k < 1 or len(aa) != 2 or aa[0] == aa[1] or not incumbent_arms
+            or (incumbent_arms != tuple(aa) and not (len(incumbent_arms) == 1 and incumbent_arms[0] in aa))):
+        raise ValueError("the incumbent must name the two ordered A/A arms, or one of them to rank on")
     if not items or len({item["id"] for item in items}) != len(items):
         raise ValueError("items must be nonempty with unique IDs")
     arms = [arm for group in candidates.values() for arm in group]
     if len(arms) != len(set(arms)) or any(not group for group in candidates.values()):
         raise ValueError("each candidate needs distinct, nonempty arms")
+    # The A/A reads both incumbent arms even when the incumbent is ranked on one of them.
+    arms += [arm for arm in aa if arm not in arms]
     unavailable = unavailable or {}
     if set(unavailable) & set(candidates):
         raise ValueError("a candidate cannot be both attempted and unavailable")
@@ -127,11 +140,14 @@ def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, t
     all_pair = analyze.paired(a1, a2, folder)
     core_mde = 100 * analyze.mde(core_pair["se"], core_pair["clusters"])
     all_mde = 100 * analyze.mde(all_pair["se"], all_pair["clusters"])
+    all_pass = all_mde <= 10
     aa_report = {
+        "rule": aa_rule,
         "non_stretch_items": len(core), "floor_items": floor, "saturated_items": saturated,
-        "non_stretch": {**core_pair, "mde_points": core_mde, "bar_points": 20},
-        "all": {**all_pair, "mde_points": all_mde, "bar_points": 10},
-        "pass": bool(core) and core_mde <= 20 and all_mde <= 10,
+        "non_stretch": {**core_pair, "mde_points": core_mde, "bar_points": 20,
+                        "role": "gate" if aa_rule == "r3" else "observation"},
+        "all": {**all_pair, "mde_points": all_mde, "bar_points": 10, "role": "gate"},
+        "pass": (bool(core) and core_mde <= 20 and all_pass) if aa_rule == "r3" else all_pass,
     }
 
     candidate_rates = {name: _pool(table, group, ids) for name, group in candidates.items()}
@@ -191,6 +207,20 @@ def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, t
         name: analyze.paired(candidate_rates[name], candidate_rates[incumbent], folder)
         for name in candidates if name != incumbent
     }
+    sensitivity = None
+    if tuple(candidates[incumbent]) != tuple(aa):
+        pooled_rates = _pool(table, tuple(aa), ids)
+        pooled_interval = _interval(pooled_rates, folder)
+        means = {name: candidate_report[name]["all"]["mean"] for name in candidates}
+        means[incumbent] = pooled_interval["mean"]
+        sensitivity = {
+            "role": "observation", "arms": list(aa), "all": pooled_interval,
+            "ranking_if_pooled": sorted(candidates, key=lambda name: (
+                -(means[name] if math.isfinite(means[name]) else -math.inf), name)),
+            "versus_incumbent_if_pooled": {
+                name: analyze.paired(candidate_rates[name], pooled_rates, folder)
+                for name in candidates if name != incumbent},
+        }
 
     headroom_candidates = [
         name for name in ranking if 0.20 <= candidate_report[name]["non_stretch"]["mean"] <= 0.80
@@ -210,7 +240,7 @@ def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, t
         eligible, key=lambda name: (candidate_report[name]["cost_per_scorable_usd"], ranking.index(name))
     ) if eligible else None
     sample_gate = all(row["pass"] for row in sample_arms.values())
-    return {
+    result = {
         "schema": "sage-model-ranking-b2-v1",
         "items": len(items), "folders": len(set(folder.values())), "k": k,
         "unavailable": unavailable,
@@ -226,6 +256,9 @@ def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, t
             [*ranking[:2], *([proposed_dev] if proposed_dev else []), incumbent])), "runs": {}},
         "pass": False,
     }
+    if sensitivity is not None:
+        result["incumbent_sensitivity"] = sensitivity
+    return result
 
 
 def attach_battery(report: dict[str, Any], grade_files: dict[str, list[Path]]) -> None:
@@ -324,6 +357,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="NAME=REASON for a route whose keyed model or policy gate failed")
     parser.add_argument("--incumbent", default="sonnet")
     parser.add_argument("--aa", default="sonnet-a1,sonnet-a2")
+    parser.add_argument("--aa-rule", choices=AA_RULES, default="r3",
+                        help="r3: non-stretch <=20 and all-item <=10 points; r11: all-item <=10 alone")
     parser.add_argument("--k", type=int, default=3)
     parser.add_argument("--grade", action="append", default=[],
                         help="MODEL=GRADE.json, three times per selected model; run-log.jsonl must be beside each")
@@ -346,7 +381,8 @@ def main(argv: list[str] | None = None) -> int:
     with args.samples.open(encoding="utf-8") as source:
         samples = [json.loads(line) for line in source if line.strip()]
     result = analyze_rank(items, samples, candidates, incumbent=args.incumbent,
-                          aa=tuple(args.aa.split(",")), k=args.k, unavailable=unavailable)
+                          aa=tuple(args.aa.split(",")), k=args.k, unavailable=unavailable,
+                          aa_rule=args.aa_rule)
     if args.grade:
         grade_files: dict[str, list[Path]] = defaultdict(list)
         for value in args.grade:
@@ -357,7 +393,8 @@ def main(argv: list[str] | None = None) -> int:
         attach_battery(result, grade_files)
     args.out.write_text(json.dumps(analyze._clean(result), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(analyze._clean({key: result[key] for key in (
-        "sample_arms", "aa", "ranking", "unresolved_orderings", "proposed_dev_model", "gate")}), indent=2))
+        "sample_arms", "aa", "ranking", "unresolved_orderings", "proposed_dev_model", "gate",
+        "incumbent_sensitivity") if key in result}), indent=2))
     return 0
 
 
