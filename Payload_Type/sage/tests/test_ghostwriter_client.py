@@ -46,7 +46,9 @@ def test_library_candidates_by_class_terms_sorted_by_id_and_bounded():
     assert [(candidate.id, candidate.title) for candidate in candidates] == [
         (11, "Overly Permissive GPO ACL"), (14, "Weak Group Policy Delegation")]
     assert candidates[0].severity == "High" and candidates[0].finding_type == "Network"
-    assert fake.requests[-1]["variables"] == {"terms": ["%GPO%", "%Group Policy%"], "limit": 40}
+    # One `_ilike` pattern per `_or` branch: a live Ghostwriter refused a list in `_ilike` (2026-12-09).
+    assert fake.requests[-1]["variables"] == {"where": {"_or": [{"title": {"_ilike": "%GPO%"}},
+                                                                {"title": {"_ilike": "%Group Policy%"}}]}, "limit": 40}
 
 
 def test_tag_lookup_keeps_only_findings_in_the_configured_report():

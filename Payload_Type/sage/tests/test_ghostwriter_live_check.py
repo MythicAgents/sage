@@ -30,6 +30,7 @@ import pytest
 from ai.langgraph import secret_redaction
 from ai.langgraph import weakness_projection as wp
 from sage_chat import ghostwriter_drafts as gd
+from tests.ghostwriter_fake import SCHEMA_PATH, schema_errors
 from tests.test_ghostwriter_drafting import KNOWN, OUTPUT, PICK_GPO_WRITE_LAPS, REPORT, WRITTEN, Model, World
 from tests.test_weakness_projection import DEC05, _seeded
 
@@ -467,3 +468,74 @@ def test_impact_terms_default_to_the_plans_and_an_override_must_name_every_class
 def test_p4_reads_the_terms_it_is_given(run):
     # The plan's GOAD names are not in the fixture's anonymised findings.
     assert not run.evaluate(impact_terms=check.IMPACT_TERMS)["P4"]["pass"]
+
+
+# --- the checker's own Ghostwriter requests and its token ------------------------------------------------------------
+
+def test_every_checker_request_is_one_the_recorded_ghostwriter_schema_accepts():
+    """The checker's reads and its consultant edit, with the variables it builds, pass the schema a live Ghostwriter
+    showed a user-role token (the server refused the first record-probe's candidates query on 2026-12-09)."""
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body["query"].split("(")[0].split("{")[0].split()[-1])
+        refused = schema_errors(body["query"], body.get("variables"))
+        if refused:
+            return httpx.Response(200, json={"errors": [{"message": refused[0]}]})
+        data = {"report_by_pk": {"id": 7}, "reportedFinding": [{"id": 5}]} if "CheckReport" in body["query"] else {}
+        return httpx.Response(200, json={"data": data})
+
+    gw = check.Ghostwriter("https://ghostwriter.example.test", "gwat_x", transport=httpx.MockTransport(handler))
+
+    async def every_request():
+        await gw.gate(7)
+        await gw.candidates(gd.CLASS_TERMS["gpo-acl"], gd.MAX_CANDIDATES)
+        await gw.query(check.EDIT_MUTATION, {"id": 5, "description": "<p>edit</p>"})
+
+    asyncio.run(every_request())
+    assert sent == ["CheckWhoami", "CheckReport", "CheckTags", "CheckLibrary", "CheckSchema", "CheckCandidates",
+                    "CheckConsultantEdit"]
+
+
+def test_record_schema_reproduces_the_recorded_fixture_and_needs_a_user_role():
+    from graphql import build_schema, graphql_sync
+
+    recorded = SCHEMA_PATH.read_text(encoding="utf-8")
+    served = build_schema(recorded)
+
+    def ghostwriter(role):
+        def handler(request: httpx.Request) -> httpx.Response:
+            query = json.loads(request.content)["query"]
+            if "CheckWhoami" in query:
+                return httpx.Response(200, json={"data": {"whoami": {"role": role}}})
+            return httpx.Response(200, json={"data": graphql_sync(served, query).data})
+        return check.Ghostwriter("https://ghostwriter.example.test", "gwat_x",
+                                 transport=httpx.MockTransport(handler))
+
+    result = asyncio.run(check._record_schema(ghostwriter("user")))
+    assert result["sdl"] == recorded and result["missing_operations"] == [] and result["role"] == "user"
+    with pytest.raises(SystemExit):
+        asyncio.run(check._record_schema(ghostwriter("admin")))
+
+
+def test_the_token_comes_from_the_environment_then_an_operator_only_file_then_a_prompt(tmp_path, monkeypatch):
+    path = tmp_path / "ghostwriter.env"
+    args = type("Args", (), {"token_env": "GW_LIVE_CHECK_TEST_TOKEN", "token_file": str(path)})()
+    monkeypatch.delenv("GW_LIVE_CHECK_TEST_TOKEN", raising=False)
+    monkeypatch.setattr(check.getpass, "getpass", lambda prompt: "from-prompt")
+    assert check._token(args) == "from-prompt"
+    path.write_text("# Ghostwriter, for the live check\nGHOSTWRITER_API_KEY='from-file'\n", encoding="utf-8")
+    path.chmod(0o600)
+    assert check._token(args) == "from-file"
+    monkeypatch.setenv("GW_LIVE_CHECK_TEST_TOKEN", "from-env")
+    assert check._token(args) == "from-env"
+    monkeypatch.delenv("GW_LIVE_CHECK_TEST_TOKEN")
+    path.chmod(0o640)
+    with pytest.raises(SystemExit, match="chmod 600") as refused:
+        check._token(args)
+    assert "from-file" not in str(refused.value)
+    path.chmod(0o600)
+    path.write_text("OTHER=x\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="no GHOSTWRITER_API_KEY"):
+        check._token(args)

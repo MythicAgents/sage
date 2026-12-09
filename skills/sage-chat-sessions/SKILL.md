@@ -162,18 +162,24 @@ library, and creates no Mythic task. Each step runs only with the operator's liv
 
 ```bash
 .venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_drafts.py readiness --ghostwriter-url <url> --report-id <id> --record <run dir>/readiness.json
+.venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_drafts.py record-schema --ghostwriter-url <url> --report-id <id> --record Payload_Type/sage/tests/fixtures/ghostwriter_schema_user.graphql
 .venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_drafts.py record-probe --ghostwriter-url <url> --report-id <id> --record <run dir>/probe.json
 .venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_drafts.py dry-run --ghostwriter-url <url> --report-id <id> --commit <branch commit> --expectations <file> --expectations-sha256 <digest> --record <run dir>/dry-run.json
 .venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_drafts.py attempt --ghostwriter-url <url> --report-id <id> --commit <branch commit> --expectations <file> --expectations-sha256 <digest> --record <run dir>/attempt.json
 ```
 
-- The Ghostwriter token comes from `SAGE_CHECK_GHOSTWRITER_TOKEN` in the operator's own shell, or a no-echo prompt.
-  It is never printed or written. The Mythic user the checker logs in as must hold the same token as the user secret
+- The Ghostwriter token comes from `SAGE_CHECK_GHOSTWRITER_TOKEN` in the operator's own shell, then from the
+  operator-only file `~/.config/sage/ghostwriter.env` (a `GHOSTWRITER_API_KEY=` line; refused unless `chmod 600`;
+  `--token-file` names another), then a no-echo prompt. The checker reads the file itself; agents run the checker
+  and never open the file. The token is never printed or written. The Mythic user the checker logs in as must hold the same token as the user secret
   `GHOSTWRITER_API_KEY`, because the chat side reads it from there.
 - `ghostwriter_container_probe.py` runs inside the container (`docker exec -i`) to read the operation lifetime's
   ledger read-only and run the deployed projection and model step. `record-probe` and the attempt's negative-control
   arm each make one model call on the container's own route. The probe saves its model input and raw response for
   recorded fixture rows; the attempt records booleans, counts and ids, never a credential value.
+- `record-schema` saves the schema a user- or manager-role token sees, pruned to the root fields Sage and the check
+  use. The offline Ghostwriter fake validates every request against it, so a query the server would refuse fails
+  the suite. Rerecord it when the Ghostwriter version changes.
 - G1 compares the container's copy of every runtime file the branch changed (`dev...<commit>`) with that commit. A
   local deploy does not stamp `SAGE_GIT_COMMIT`; a stamp, when present, must agree. P4's impact names default to the
   GOAD range's; another range passes `--impact-terms <json>`, and the record names the source.

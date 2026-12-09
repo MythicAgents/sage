@@ -1,0 +1,6443 @@
+# Ghostwriter's GraphQL schema as the `user` role sees it, from a live instance's introspection,
+# pruned to the root fields Sage and its live check use. Written by
+# skills/sage-chat-sessions/scripts/check_ghostwriter_drafts.py record-schema; do not edit by hand.
+schema {
+  query: query_root
+  mutation: mutation_root
+}
+
+type query_root {
+  finding(distinct_on: [finding_select_column!], limit: Int, offset: Int, order_by: [finding_order_by!], where: finding_bool_exp): [finding!]!
+  findingSeverity(distinct_on: [findingSeverity_select_column!], limit: Int, offset: Int, order_by: [findingSeverity_order_by!], where: findingSeverity_bool_exp): [findingSeverity!]!
+  findingType(distinct_on: [findingType_select_column!], limit: Int, offset: Int, order_by: [findingType_order_by!], where: findingType_bool_exp): [findingType!]!
+  report_by_pk(id: bigint!): report
+  reportedFinding(distinct_on: [reportedFinding_select_column!], limit: Int, offset: Int, order_by: [reportedFinding_order_by!], where: reportedFinding_bool_exp): [reportedFinding!]!
+  reportedFinding_by_pk(id: bigint!): reportedFinding
+  reportedFinding_by_tag(tag: String!): [GetReportFindingByTagsResponse!]
+  tags(id: bigint!, model: String!): TagsResult!
+  whoami: WhoamiOutput
+}
+
+type finding {
+  comments(distinct_on: [findingNote_select_column!], limit: Int, offset: Int, order_by: [findingNote_order_by!], where: findingNote_bool_exp): [findingNote!]!
+  cvssScore: float8
+  cvssVector: String!
+  description: String!
+  extraFields(path: String): jsonb!
+  findingGuidance: String!
+  findingTypeId: bigint!
+  hostDetectionTechniques: String!
+  id: bigint!
+  impact: String!
+  mitigation: String!
+  networkDetectionTechniques: String!
+  references: String!
+  replication_steps: String!
+  severity: findingSeverity!
+  severityId: bigint!
+  title: String!
+  type: findingType!
+}
+
+type findingNote {
+  finding: finding!
+  findingId: bigint!
+  id: bigint!
+  note: String!
+  operatorId: bigint
+  timestamp: date!
+  user: user
+}
+
+scalar bigint
+
+scalar date
+
+type user {
+  assignments(distinct_on: [projectAssignment_select_column!], limit: Int, offset: Int, order_by: [projectAssignment_order_by!], where: projectAssignment_bool_exp): [projectAssignment!]!
+  clientInvites(distinct_on: [clientInvite_select_column!], limit: Int, offset: Int, order_by: [clientInvite_order_by!], where: clientInvite_bool_exp): [clientInvite!]!
+  clientNotes(distinct_on: [clientNote_select_column!], limit: Int, offset: Int, order_by: [clientNote_order_by!], where: clientNote_bool_exp): [clientNote!]!
+  cloudServers(distinct_on: [cloudServer_select_column!], limit: Int, offset: Int, order_by: [cloudServer_order_by!], where: cloudServer_bool_exp): [cloudServer!]!
+  domainCheckouts(distinct_on: [domainCheckout_select_column!], limit: Int, offset: Int, order_by: [domainCheckout_order_by!], where: domainCheckout_bool_exp): [domainCheckout!]!
+  domainNotes(distinct_on: [domainNote_select_column!], limit: Int, offset: Int, order_by: [domainNote_order_by!], where: domainNote_bool_exp): [domainNote!]!
+  domains(distinct_on: [domain_select_column!], limit: Int, offset: Int, order_by: [domain_order_by!], where: domain_bool_exp): [domain!]!
+  email: String!
+  evidences(distinct_on: [evidence_select_column!], limit: Int, offset: Int, order_by: [evidence_order_by!], where: evidence_bool_exp): [evidence!]!
+  findingNotes(distinct_on: [findingNote_select_column!], limit: Int, offset: Int, order_by: [findingNote_order_by!], where: findingNote_bool_exp): [findingNote!]!
+  id: bigint!
+  name: String!
+  phone: String
+  projectInvites(distinct_on: [projectInvite_select_column!], limit: Int, offset: Int, order_by: [projectInvite_order_by!], where: projectInvite_bool_exp): [projectInvite!]!
+  projectNotes(distinct_on: [projectNote_select_column!], limit: Int, offset: Int, order_by: [projectNote_order_by!], where: projectNote_bool_exp): [projectNote!]!
+  projects(distinct_on: [project_select_column!], limit: Int, offset: Int, order_by: [project_order_by!], where: project_bool_exp): [project!]!
+  reportTemplates(distinct_on: [template_select_column!], limit: Int, offset: Int, order_by: [template_order_by!], where: template_bool_exp): [template!]!
+  reportedFindingNotes(distinct_on: [reportedFindingNote_select_column!], limit: Int, offset: Int, order_by: [reportedFindingNote_order_by!], where: reportedFindingNote_bool_exp): [reportedFindingNote!]!
+  reportedFindings(distinct_on: [reportedFinding_select_column!], limit: Int, offset: Int, order_by: [reportedFinding_order_by!], where: reportedFinding_bool_exp): [reportedFinding!]!
+  reportedObservations(distinct_on: [reportedObservation_select_column!], limit: Int, offset: Int, order_by: [reportedObservation_order_by!], where: reportedObservation_bool_exp): [reportedObservation!]!
+  reports(distinct_on: [report_select_column!], limit: Int, offset: Int, order_by: [report_order_by!], where: report_bool_exp): [report!]!
+  serverCheckouts(distinct_on: [serverCheckout_select_column!], limit: Int, offset: Int, order_by: [serverCheckout_order_by!], where: serverCheckout_bool_exp): [serverCheckout!]!
+  serverNotes(distinct_on: [serverNote_select_column!], limit: Int, offset: Int, order_by: [serverNote_order_by!], where: serverNote_bool_exp): [serverNote!]!
+  servers(distinct_on: [staticServer_select_column!], limit: Int, offset: Int, order_by: [staticServer_order_by!], where: staticServer_bool_exp): [staticServer!]!
+  timezone: String!
+  username: String!
+}
+
+type projectAssignment {
+  description: String!
+  endDate: date
+  id: bigint!
+  operatorId: bigint
+  project: project!
+  projectId: bigint!
+  projectRole: projectRole!
+  roleId: bigint!
+  startDate: date
+  user: user
+}
+
+type project {
+  archives(distinct_on: [archive_select_column!], limit: Int, offset: Int, order_by: [archive_order_by!], where: archive_bool_exp): [archive!]!
+  assignments(distinct_on: [projectAssignment_select_column!], limit: Int, offset: Int, order_by: [projectAssignment_order_by!], where: projectAssignment_bool_exp): [projectAssignment!]!
+  bloodhound_api_root_url: String
+  bloodhound_results(path: String): jsonb
+  client: client!
+  clientId: bigint!
+  cloudServers(distinct_on: [cloudServer_select_column!], limit: Int, offset: Int, order_by: [cloudServer_order_by!], where: cloudServer_bool_exp): [cloudServer!]!
+  codename: String!
+  collab_note: String
+  comments(distinct_on: [projectNote_select_column!], limit: Int, offset: Int, order_by: [projectNote_order_by!], where: projectNote_bool_exp): [projectNote!]!
+  complete: Boolean!
+  contacts(distinct_on: [projectContact_select_column!], limit: Int, offset: Int, order_by: [projectContact_order_by!], where: projectContact_bool_exp): [projectContact!]!
+  deconflictions(distinct_on: [deconfliction_select_column!], limit: Int, offset: Int, order_by: [deconfliction_order_by!], where: deconfliction_bool_exp): [deconfliction!]!
+  description: String!
+  domainServerConnections(distinct_on: [domainServerConnection_select_column!], limit: Int, offset: Int, order_by: [domainServerConnection_order_by!], where: domainServerConnection_bool_exp): [domainServerConnection!]!
+  domains(distinct_on: [domainCheckout_select_column!], limit: Int, offset: Int, order_by: [domainCheckout_order_by!], where: domainCheckout_bool_exp): [domainCheckout!]!
+  endDate: date!
+  endTime: time
+  extraFields(path: String): jsonb!
+  id: bigint!
+  invites(distinct_on: [projectInvite_select_column!], limit: Int, offset: Int, order_by: [projectInvite_order_by!], where: projectInvite_bool_exp): [projectInvite!]!
+  objectives(distinct_on: [objective_select_column!], limit: Int, offset: Int, order_by: [objective_order_by!], where: objective_bool_exp): [objective!]!
+  operatorId: bigint
+  oplogs(distinct_on: [oplog_select_column!], limit: Int, offset: Int, order_by: [oplog_order_by!], where: oplog_bool_exp): [oplog!]!
+  projectType: projectType!
+  projectTypeId: bigint!
+  reports(distinct_on: [report_select_column!], limit: Int, offset: Int, order_by: [report_order_by!], where: report_bool_exp): [report!]!
+  scopes(distinct_on: [scope_select_column!], limit: Int, offset: Int, order_by: [scope_order_by!], where: scope_bool_exp): [scope!]!
+  slackChannel: String!
+  startDate: date!
+  startTime: time
+  staticServers(distinct_on: [serverCheckout_select_column!], limit: Int, offset: Int, order_by: [serverCheckout_order_by!], where: serverCheckout_bool_exp): [serverCheckout!]!
+  targets(distinct_on: [target_select_column!], limit: Int, offset: Int, order_by: [target_order_by!], where: target_bool_exp): [target!]!
+  timezone: String!
+  user: user
+  whitecards(distinct_on: [whitecard_select_column!], limit: Int, offset: Int, order_by: [whitecard_order_by!], where: whitecard_bool_exp): [whitecard!]!
+}
+
+type archive {
+  id: bigint!
+  project: project
+  projectId: bigint
+  reportArchive: String!
+}
+
+enum archive_select_column {
+  id
+  projectId
+  reportArchive
+}
+
+input archive_order_by {
+  id: order_by
+  project: project_order_by
+  projectId: order_by
+  reportArchive: order_by
+}
+
+enum order_by {
+  asc
+  asc_nulls_first
+  asc_nulls_last
+  desc
+  desc_nulls_first
+  desc_nulls_last
+}
+
+input project_order_by {
+  archives_aggregate: archive_aggregate_order_by
+  assignments_aggregate: projectAssignment_aggregate_order_by
+  bloodhound_api_root_url: order_by
+  bloodhound_results: order_by
+  client: client_order_by
+  clientId: order_by
+  cloudServers_aggregate: cloudServer_aggregate_order_by
+  codename: order_by
+  collab_note: order_by
+  comments_aggregate: projectNote_aggregate_order_by
+  complete: order_by
+  contacts_aggregate: projectContact_aggregate_order_by
+  deconflictions_aggregate: deconfliction_aggregate_order_by
+  description: order_by
+  domainServerConnections_aggregate: domainServerConnection_aggregate_order_by
+  domains_aggregate: domainCheckout_aggregate_order_by
+  endDate: order_by
+  endTime: order_by
+  extraFields: order_by
+  id: order_by
+  invites_aggregate: projectInvite_aggregate_order_by
+  objectives_aggregate: objective_aggregate_order_by
+  operatorId: order_by
+  oplogs_aggregate: oplog_aggregate_order_by
+  projectType: projectType_order_by
+  projectTypeId: order_by
+  reports_aggregate: report_aggregate_order_by
+  scopes_aggregate: scope_aggregate_order_by
+  slackChannel: order_by
+  startDate: order_by
+  startTime: order_by
+  staticServers_aggregate: serverCheckout_aggregate_order_by
+  targets_aggregate: target_aggregate_order_by
+  timezone: order_by
+  user: user_order_by
+  whitecards_aggregate: whitecard_aggregate_order_by
+}
+
+input archive_aggregate_order_by {
+  avg: archive_avg_order_by
+  count: order_by
+  max: archive_max_order_by
+  min: archive_min_order_by
+  stddev: archive_stddev_order_by
+  stddev_pop: archive_stddev_pop_order_by
+  stddev_samp: archive_stddev_samp_order_by
+  sum: archive_sum_order_by
+  var_pop: archive_var_pop_order_by
+  var_samp: archive_var_samp_order_by
+  variance: archive_variance_order_by
+}
+
+input archive_avg_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input archive_max_order_by {
+  id: order_by
+  projectId: order_by
+  reportArchive: order_by
+}
+
+input archive_min_order_by {
+  id: order_by
+  projectId: order_by
+  reportArchive: order_by
+}
+
+input archive_stddev_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input archive_stddev_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input archive_stddev_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input archive_sum_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input archive_var_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input archive_var_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input archive_variance_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input projectAssignment_aggregate_order_by {
+  avg: projectAssignment_avg_order_by
+  count: order_by
+  max: projectAssignment_max_order_by
+  min: projectAssignment_min_order_by
+  stddev: projectAssignment_stddev_order_by
+  stddev_pop: projectAssignment_stddev_pop_order_by
+  stddev_samp: projectAssignment_stddev_samp_order_by
+  sum: projectAssignment_sum_order_by
+  var_pop: projectAssignment_var_pop_order_by
+  var_samp: projectAssignment_var_samp_order_by
+  variance: projectAssignment_variance_order_by
+}
+
+input projectAssignment_avg_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  roleId: order_by
+}
+
+input projectAssignment_max_order_by {
+  description: order_by
+  endDate: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  roleId: order_by
+  startDate: order_by
+}
+
+input projectAssignment_min_order_by {
+  description: order_by
+  endDate: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  roleId: order_by
+  startDate: order_by
+}
+
+input projectAssignment_stddev_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  roleId: order_by
+}
+
+input projectAssignment_stddev_pop_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  roleId: order_by
+}
+
+input projectAssignment_stddev_samp_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  roleId: order_by
+}
+
+input projectAssignment_sum_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  roleId: order_by
+}
+
+input projectAssignment_var_pop_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  roleId: order_by
+}
+
+input projectAssignment_var_samp_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  roleId: order_by
+}
+
+input projectAssignment_variance_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  roleId: order_by
+}
+
+input client_order_by {
+  address: order_by
+  codename: order_by
+  comments_aggregate: clientNote_aggregate_order_by
+  contacts_aggregate: clientContact_aggregate_order_by
+  description: order_by
+  domains_aggregate: domainCheckout_aggregate_order_by
+  extraFields: order_by
+  id: order_by
+  invites_aggregate: clientInvite_aggregate_order_by
+  logo: order_by
+  logo_height: order_by
+  logo_width: order_by
+  name: order_by
+  projects_aggregate: project_aggregate_order_by
+  servers_aggregate: serverCheckout_aggregate_order_by
+  shortName: order_by
+  templates_aggregate: template_aggregate_order_by
+  timezone: order_by
+}
+
+input clientNote_aggregate_order_by {
+  avg: clientNote_avg_order_by
+  count: order_by
+  max: clientNote_max_order_by
+  min: clientNote_min_order_by
+  stddev: clientNote_stddev_order_by
+  stddev_pop: clientNote_stddev_pop_order_by
+  stddev_samp: clientNote_stddev_samp_order_by
+  sum: clientNote_sum_order_by
+  var_pop: clientNote_var_pop_order_by
+  var_samp: clientNote_var_samp_order_by
+  variance: clientNote_variance_order_by
+}
+
+input clientNote_avg_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input clientNote_max_order_by {
+  clientId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+}
+
+input clientNote_min_order_by {
+  clientId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+}
+
+input clientNote_stddev_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input clientNote_stddev_pop_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input clientNote_stddev_samp_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input clientNote_sum_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input clientNote_var_pop_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input clientNote_var_samp_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input clientNote_variance_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input clientContact_aggregate_order_by {
+  avg: clientContact_avg_order_by
+  count: order_by
+  max: clientContact_max_order_by
+  min: clientContact_min_order_by
+  stddev: clientContact_stddev_order_by
+  stddev_pop: clientContact_stddev_pop_order_by
+  stddev_samp: clientContact_stddev_samp_order_by
+  sum: clientContact_sum_order_by
+  var_pop: clientContact_var_pop_order_by
+  var_samp: clientContact_var_samp_order_by
+  variance: clientContact_variance_order_by
+}
+
+input clientContact_avg_order_by {
+  clientId: order_by
+  id: order_by
+}
+
+input clientContact_max_order_by {
+  clientId: order_by
+  description: order_by
+  email: order_by
+  id: order_by
+  jobTitle: order_by
+  name: order_by
+  phone: order_by
+  timezone: order_by
+}
+
+input clientContact_min_order_by {
+  clientId: order_by
+  description: order_by
+  email: order_by
+  id: order_by
+  jobTitle: order_by
+  name: order_by
+  phone: order_by
+  timezone: order_by
+}
+
+input clientContact_stddev_order_by {
+  clientId: order_by
+  id: order_by
+}
+
+input clientContact_stddev_pop_order_by {
+  clientId: order_by
+  id: order_by
+}
+
+input clientContact_stddev_samp_order_by {
+  clientId: order_by
+  id: order_by
+}
+
+input clientContact_sum_order_by {
+  clientId: order_by
+  id: order_by
+}
+
+input clientContact_var_pop_order_by {
+  clientId: order_by
+  id: order_by
+}
+
+input clientContact_var_samp_order_by {
+  clientId: order_by
+  id: order_by
+}
+
+input clientContact_variance_order_by {
+  clientId: order_by
+  id: order_by
+}
+
+input domainCheckout_aggregate_order_by {
+  avg: domainCheckout_avg_order_by
+  count: order_by
+  max: domainCheckout_max_order_by
+  min: domainCheckout_min_order_by
+  stddev: domainCheckout_stddev_order_by
+  stddev_pop: domainCheckout_stddev_pop_order_by
+  stddev_samp: domainCheckout_stddev_samp_order_by
+  sum: domainCheckout_sum_order_by
+  var_pop: domainCheckout_var_pop_order_by
+  var_samp: domainCheckout_var_samp_order_by
+  variance: domainCheckout_variance_order_by
+}
+
+input domainCheckout_avg_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input domainCheckout_max_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  description: order_by
+  domainId: order_by
+  endDate: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  startDate: order_by
+}
+
+input domainCheckout_min_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  description: order_by
+  domainId: order_by
+  endDate: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  startDate: order_by
+}
+
+input domainCheckout_stddev_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input domainCheckout_stddev_pop_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input domainCheckout_stddev_samp_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input domainCheckout_sum_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input domainCheckout_var_pop_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input domainCheckout_var_samp_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input domainCheckout_variance_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input clientInvite_aggregate_order_by {
+  avg: clientInvite_avg_order_by
+  count: order_by
+  max: clientInvite_max_order_by
+  min: clientInvite_min_order_by
+  stddev: clientInvite_stddev_order_by
+  stddev_pop: clientInvite_stddev_pop_order_by
+  stddev_samp: clientInvite_stddev_samp_order_by
+  sum: clientInvite_sum_order_by
+  var_pop: clientInvite_var_pop_order_by
+  var_samp: clientInvite_var_samp_order_by
+  variance: clientInvite_variance_order_by
+}
+
+input clientInvite_avg_order_by {
+  clientId: order_by
+  id: order_by
+  userId: order_by
+}
+
+input clientInvite_max_order_by {
+  clientId: order_by
+  comment: order_by
+  id: order_by
+  userId: order_by
+}
+
+input clientInvite_min_order_by {
+  clientId: order_by
+  comment: order_by
+  id: order_by
+  userId: order_by
+}
+
+input clientInvite_stddev_order_by {
+  clientId: order_by
+  id: order_by
+  userId: order_by
+}
+
+input clientInvite_stddev_pop_order_by {
+  clientId: order_by
+  id: order_by
+  userId: order_by
+}
+
+input clientInvite_stddev_samp_order_by {
+  clientId: order_by
+  id: order_by
+  userId: order_by
+}
+
+input clientInvite_sum_order_by {
+  clientId: order_by
+  id: order_by
+  userId: order_by
+}
+
+input clientInvite_var_pop_order_by {
+  clientId: order_by
+  id: order_by
+  userId: order_by
+}
+
+input clientInvite_var_samp_order_by {
+  clientId: order_by
+  id: order_by
+  userId: order_by
+}
+
+input clientInvite_variance_order_by {
+  clientId: order_by
+  id: order_by
+  userId: order_by
+}
+
+input project_aggregate_order_by {
+  avg: project_avg_order_by
+  count: order_by
+  max: project_max_order_by
+  min: project_min_order_by
+  stddev: project_stddev_order_by
+  stddev_pop: project_stddev_pop_order_by
+  stddev_samp: project_stddev_samp_order_by
+  sum: project_sum_order_by
+  var_pop: project_var_pop_order_by
+  var_samp: project_var_samp_order_by
+  variance: project_variance_order_by
+}
+
+input project_avg_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectTypeId: order_by
+}
+
+input project_max_order_by {
+  bloodhound_api_root_url: order_by
+  clientId: order_by
+  codename: order_by
+  collab_note: order_by
+  description: order_by
+  endDate: order_by
+  id: order_by
+  operatorId: order_by
+  projectTypeId: order_by
+  slackChannel: order_by
+  startDate: order_by
+  timezone: order_by
+}
+
+input project_min_order_by {
+  bloodhound_api_root_url: order_by
+  clientId: order_by
+  codename: order_by
+  collab_note: order_by
+  description: order_by
+  endDate: order_by
+  id: order_by
+  operatorId: order_by
+  projectTypeId: order_by
+  slackChannel: order_by
+  startDate: order_by
+  timezone: order_by
+}
+
+input project_stddev_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectTypeId: order_by
+}
+
+input project_stddev_pop_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectTypeId: order_by
+}
+
+input project_stddev_samp_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectTypeId: order_by
+}
+
+input project_sum_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectTypeId: order_by
+}
+
+input project_var_pop_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectTypeId: order_by
+}
+
+input project_var_samp_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectTypeId: order_by
+}
+
+input project_variance_order_by {
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectTypeId: order_by
+}
+
+input serverCheckout_aggregate_order_by {
+  avg: serverCheckout_avg_order_by
+  count: order_by
+  max: serverCheckout_max_order_by
+  min: serverCheckout_min_order_by
+  stddev: serverCheckout_stddev_order_by
+  stddev_pop: serverCheckout_stddev_pop_order_by
+  stddev_samp: serverCheckout_stddev_samp_order_by
+  sum: serverCheckout_sum_order_by
+  var_pop: serverCheckout_var_pop_order_by
+  var_samp: serverCheckout_var_samp_order_by
+  variance: serverCheckout_variance_order_by
+}
+
+input serverCheckout_avg_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverId: order_by
+  serverRoleId: order_by
+}
+
+input serverCheckout_max_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  description: order_by
+  endDate: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverId: order_by
+  serverRoleId: order_by
+  startDate: order_by
+}
+
+input serverCheckout_min_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  description: order_by
+  endDate: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverId: order_by
+  serverRoleId: order_by
+  startDate: order_by
+}
+
+input serverCheckout_stddev_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverId: order_by
+  serverRoleId: order_by
+}
+
+input serverCheckout_stddev_pop_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverId: order_by
+  serverRoleId: order_by
+}
+
+input serverCheckout_stddev_samp_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverId: order_by
+  serverRoleId: order_by
+}
+
+input serverCheckout_sum_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverId: order_by
+  serverRoleId: order_by
+}
+
+input serverCheckout_var_pop_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverId: order_by
+  serverRoleId: order_by
+}
+
+input serverCheckout_var_samp_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverId: order_by
+  serverRoleId: order_by
+}
+
+input serverCheckout_variance_order_by {
+  activityTypeId: order_by
+  clientId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverId: order_by
+  serverRoleId: order_by
+}
+
+input template_aggregate_order_by {
+  avg: template_avg_order_by
+  count: order_by
+  max: template_max_order_by
+  min: template_min_order_by
+  stddev: template_stddev_order_by
+  stddev_pop: template_stddev_pop_order_by
+  stddev_samp: template_stddev_samp_order_by
+  sum: template_sum_order_by
+  var_pop: template_var_pop_order_by
+  var_samp: template_var_samp_order_by
+  variance: template_variance_order_by
+}
+
+input template_avg_order_by {
+  bloodhoundHeadingOffset: order_by
+  clientId: order_by
+  docTypeId: order_by
+  evidenceImageWidth: order_by
+  id: order_by
+  uploadedById: order_by
+}
+
+input template_max_order_by {
+  bloodhoundHeadingOffset: order_by
+  changelog: order_by
+  clientId: order_by
+  description: order_by
+  docTypeId: order_by
+  document: order_by
+  evidenceImageAlignment: order_by
+  evidenceImageWidth: order_by
+  filename_override: order_by
+  id: order_by
+  lastUpdate: order_by
+  name: order_by
+  pStyle: order_by
+  uploadDate: order_by
+  uploadedById: order_by
+}
+
+input template_min_order_by {
+  bloodhoundHeadingOffset: order_by
+  changelog: order_by
+  clientId: order_by
+  description: order_by
+  docTypeId: order_by
+  document: order_by
+  evidenceImageAlignment: order_by
+  evidenceImageWidth: order_by
+  filename_override: order_by
+  id: order_by
+  lastUpdate: order_by
+  name: order_by
+  pStyle: order_by
+  uploadDate: order_by
+  uploadedById: order_by
+}
+
+input template_stddev_order_by {
+  bloodhoundHeadingOffset: order_by
+  clientId: order_by
+  docTypeId: order_by
+  evidenceImageWidth: order_by
+  id: order_by
+  uploadedById: order_by
+}
+
+input template_stddev_pop_order_by {
+  bloodhoundHeadingOffset: order_by
+  clientId: order_by
+  docTypeId: order_by
+  evidenceImageWidth: order_by
+  id: order_by
+  uploadedById: order_by
+}
+
+input template_stddev_samp_order_by {
+  bloodhoundHeadingOffset: order_by
+  clientId: order_by
+  docTypeId: order_by
+  evidenceImageWidth: order_by
+  id: order_by
+  uploadedById: order_by
+}
+
+input template_sum_order_by {
+  bloodhoundHeadingOffset: order_by
+  clientId: order_by
+  docTypeId: order_by
+  evidenceImageWidth: order_by
+  id: order_by
+  uploadedById: order_by
+}
+
+input template_var_pop_order_by {
+  bloodhoundHeadingOffset: order_by
+  clientId: order_by
+  docTypeId: order_by
+  evidenceImageWidth: order_by
+  id: order_by
+  uploadedById: order_by
+}
+
+input template_var_samp_order_by {
+  bloodhoundHeadingOffset: order_by
+  clientId: order_by
+  docTypeId: order_by
+  evidenceImageWidth: order_by
+  id: order_by
+  uploadedById: order_by
+}
+
+input template_variance_order_by {
+  bloodhoundHeadingOffset: order_by
+  clientId: order_by
+  docTypeId: order_by
+  evidenceImageWidth: order_by
+  id: order_by
+  uploadedById: order_by
+}
+
+input cloudServer_aggregate_order_by {
+  avg: cloudServer_avg_order_by
+  count: order_by
+  max: cloudServer_max_order_by
+  min: cloudServer_min_order_by
+  stddev: cloudServer_stddev_order_by
+  stddev_pop: cloudServer_stddev_pop_order_by
+  stddev_samp: cloudServer_stddev_samp_order_by
+  sum: cloudServer_sum_order_by
+  var_pop: cloudServer_var_pop_order_by
+  var_samp: cloudServer_var_samp_order_by
+  variance: cloudServer_variance_order_by
+}
+
+input cloudServer_avg_order_by {
+  activityTypeId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverProviderId: order_by
+  serverRoleId: order_by
+}
+
+input cloudServer_max_order_by {
+  activityTypeId: order_by
+  auxAddress: order_by
+  description: order_by
+  id: order_by
+  name: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverProviderId: order_by
+  serverRoleId: order_by
+}
+
+input cloudServer_min_order_by {
+  activityTypeId: order_by
+  auxAddress: order_by
+  description: order_by
+  id: order_by
+  name: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverProviderId: order_by
+  serverRoleId: order_by
+}
+
+input cloudServer_stddev_order_by {
+  activityTypeId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverProviderId: order_by
+  serverRoleId: order_by
+}
+
+input cloudServer_stddev_pop_order_by {
+  activityTypeId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverProviderId: order_by
+  serverRoleId: order_by
+}
+
+input cloudServer_stddev_samp_order_by {
+  activityTypeId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverProviderId: order_by
+  serverRoleId: order_by
+}
+
+input cloudServer_sum_order_by {
+  activityTypeId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverProviderId: order_by
+  serverRoleId: order_by
+}
+
+input cloudServer_var_pop_order_by {
+  activityTypeId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverProviderId: order_by
+  serverRoleId: order_by
+}
+
+input cloudServer_var_samp_order_by {
+  activityTypeId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverProviderId: order_by
+  serverRoleId: order_by
+}
+
+input cloudServer_variance_order_by {
+  activityTypeId: order_by
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+  serverProviderId: order_by
+  serverRoleId: order_by
+}
+
+input projectNote_aggregate_order_by {
+  avg: projectNote_avg_order_by
+  count: order_by
+  max: projectNote_max_order_by
+  min: projectNote_min_order_by
+  stddev: projectNote_stddev_order_by
+  stddev_pop: projectNote_stddev_pop_order_by
+  stddev_samp: projectNote_stddev_samp_order_by
+  sum: projectNote_sum_order_by
+  var_pop: projectNote_var_pop_order_by
+  var_samp: projectNote_var_samp_order_by
+  variance: projectNote_variance_order_by
+}
+
+input projectNote_avg_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input projectNote_max_order_by {
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  projectId: order_by
+  timestamp: order_by
+}
+
+input projectNote_min_order_by {
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  projectId: order_by
+  timestamp: order_by
+}
+
+input projectNote_stddev_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input projectNote_stddev_pop_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input projectNote_stddev_samp_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input projectNote_sum_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input projectNote_var_pop_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input projectNote_var_samp_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input projectNote_variance_order_by {
+  id: order_by
+  operatorId: order_by
+  projectId: order_by
+}
+
+input projectContact_aggregate_order_by {
+  avg: projectContact_avg_order_by
+  count: order_by
+  max: projectContact_max_order_by
+  min: projectContact_min_order_by
+  stddev: projectContact_stddev_order_by
+  stddev_pop: projectContact_stddev_pop_order_by
+  stddev_samp: projectContact_stddev_samp_order_by
+  sum: projectContact_sum_order_by
+  var_pop: projectContact_var_pop_order_by
+  var_samp: projectContact_var_samp_order_by
+  variance: projectContact_variance_order_by
+}
+
+input projectContact_avg_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input projectContact_max_order_by {
+  description: order_by
+  email: order_by
+  id: order_by
+  job_title: order_by
+  name: order_by
+  phone: order_by
+  projectId: order_by
+  timezone: order_by
+}
+
+input projectContact_min_order_by {
+  description: order_by
+  email: order_by
+  id: order_by
+  job_title: order_by
+  name: order_by
+  phone: order_by
+  projectId: order_by
+  timezone: order_by
+}
+
+input projectContact_stddev_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input projectContact_stddev_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input projectContact_stddev_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input projectContact_sum_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input projectContact_var_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input projectContact_var_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input projectContact_variance_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input deconfliction_aggregate_order_by {
+  avg: deconfliction_avg_order_by
+  count: order_by
+  max: deconfliction_max_order_by
+  min: deconfliction_min_order_by
+  stddev: deconfliction_stddev_order_by
+  stddev_pop: deconfliction_stddev_pop_order_by
+  stddev_samp: deconfliction_stddev_samp_order_by
+  sum: deconfliction_sum_order_by
+  var_pop: deconfliction_var_pop_order_by
+  var_samp: deconfliction_var_samp_order_by
+  variance: deconfliction_variance_order_by
+}
+
+input deconfliction_avg_order_by {
+  id: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input deconfliction_max_order_by {
+  alertSource: order_by
+  alertTimestamp: order_by
+  createdAt: order_by
+  description: order_by
+  id: order_by
+  projectId: order_by
+  reportTimestamp: order_by
+  responseTimestamp: order_by
+  statusId: order_by
+  title: order_by
+}
+
+input deconfliction_min_order_by {
+  alertSource: order_by
+  alertTimestamp: order_by
+  createdAt: order_by
+  description: order_by
+  id: order_by
+  projectId: order_by
+  reportTimestamp: order_by
+  responseTimestamp: order_by
+  statusId: order_by
+  title: order_by
+}
+
+input deconfliction_stddev_order_by {
+  id: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input deconfliction_stddev_pop_order_by {
+  id: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input deconfliction_stddev_samp_order_by {
+  id: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input deconfliction_sum_order_by {
+  id: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input deconfliction_var_pop_order_by {
+  id: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input deconfliction_var_samp_order_by {
+  id: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input deconfliction_variance_order_by {
+  id: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input domainServerConnection_aggregate_order_by {
+  avg: domainServerConnection_avg_order_by
+  count: order_by
+  max: domainServerConnection_max_order_by
+  min: domainServerConnection_min_order_by
+  stddev: domainServerConnection_stddev_order_by
+  stddev_pop: domainServerConnection_stddev_pop_order_by
+  stddev_samp: domainServerConnection_stddev_samp_order_by
+  sum: domainServerConnection_sum_order_by
+  var_pop: domainServerConnection_var_pop_order_by
+  var_samp: domainServerConnection_var_samp_order_by
+  variance: domainServerConnection_variance_order_by
+}
+
+input domainServerConnection_avg_order_by {
+  domainId: order_by
+  id: order_by
+  projectId: order_by
+  staticServerId: order_by
+  transientServerId: order_by
+}
+
+input domainServerConnection_max_order_by {
+  domainId: order_by
+  endpoint: order_by
+  id: order_by
+  projectId: order_by
+  staticServerId: order_by
+  subdomain: order_by
+  transientServerId: order_by
+}
+
+input domainServerConnection_min_order_by {
+  domainId: order_by
+  endpoint: order_by
+  id: order_by
+  projectId: order_by
+  staticServerId: order_by
+  subdomain: order_by
+  transientServerId: order_by
+}
+
+input domainServerConnection_stddev_order_by {
+  domainId: order_by
+  id: order_by
+  projectId: order_by
+  staticServerId: order_by
+  transientServerId: order_by
+}
+
+input domainServerConnection_stddev_pop_order_by {
+  domainId: order_by
+  id: order_by
+  projectId: order_by
+  staticServerId: order_by
+  transientServerId: order_by
+}
+
+input domainServerConnection_stddev_samp_order_by {
+  domainId: order_by
+  id: order_by
+  projectId: order_by
+  staticServerId: order_by
+  transientServerId: order_by
+}
+
+input domainServerConnection_sum_order_by {
+  domainId: order_by
+  id: order_by
+  projectId: order_by
+  staticServerId: order_by
+  transientServerId: order_by
+}
+
+input domainServerConnection_var_pop_order_by {
+  domainId: order_by
+  id: order_by
+  projectId: order_by
+  staticServerId: order_by
+  transientServerId: order_by
+}
+
+input domainServerConnection_var_samp_order_by {
+  domainId: order_by
+  id: order_by
+  projectId: order_by
+  staticServerId: order_by
+  transientServerId: order_by
+}
+
+input domainServerConnection_variance_order_by {
+  domainId: order_by
+  id: order_by
+  projectId: order_by
+  staticServerId: order_by
+  transientServerId: order_by
+}
+
+input projectInvite_aggregate_order_by {
+  avg: projectInvite_avg_order_by
+  count: order_by
+  max: projectInvite_max_order_by
+  min: projectInvite_min_order_by
+  stddev: projectInvite_stddev_order_by
+  stddev_pop: projectInvite_stddev_pop_order_by
+  stddev_samp: projectInvite_stddev_samp_order_by
+  sum: projectInvite_sum_order_by
+  var_pop: projectInvite_var_pop_order_by
+  var_samp: projectInvite_var_samp_order_by
+  variance: projectInvite_variance_order_by
+}
+
+input projectInvite_avg_order_by {
+  id: order_by
+  projectId: order_by
+  userId: order_by
+}
+
+input projectInvite_max_order_by {
+  comment: order_by
+  id: order_by
+  projectId: order_by
+  userId: order_by
+}
+
+input projectInvite_min_order_by {
+  comment: order_by
+  id: order_by
+  projectId: order_by
+  userId: order_by
+}
+
+input projectInvite_stddev_order_by {
+  id: order_by
+  projectId: order_by
+  userId: order_by
+}
+
+input projectInvite_stddev_pop_order_by {
+  id: order_by
+  projectId: order_by
+  userId: order_by
+}
+
+input projectInvite_stddev_samp_order_by {
+  id: order_by
+  projectId: order_by
+  userId: order_by
+}
+
+input projectInvite_sum_order_by {
+  id: order_by
+  projectId: order_by
+  userId: order_by
+}
+
+input projectInvite_var_pop_order_by {
+  id: order_by
+  projectId: order_by
+  userId: order_by
+}
+
+input projectInvite_var_samp_order_by {
+  id: order_by
+  projectId: order_by
+  userId: order_by
+}
+
+input projectInvite_variance_order_by {
+  id: order_by
+  projectId: order_by
+  userId: order_by
+}
+
+input objective_aggregate_order_by {
+  avg: objective_avg_order_by
+  count: order_by
+  max: objective_max_order_by
+  min: objective_min_order_by
+  stddev: objective_stddev_order_by
+  stddev_pop: objective_stddev_pop_order_by
+  stddev_samp: objective_stddev_samp_order_by
+  sum: objective_sum_order_by
+  var_pop: objective_var_pop_order_by
+  var_samp: objective_var_samp_order_by
+  variance: objective_variance_order_by
+}
+
+input objective_avg_order_by {
+  id: order_by
+  position: order_by
+  priorityId: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input objective_max_order_by {
+  deadline: order_by
+  description: order_by
+  id: order_by
+  markedComplete: order_by
+  objective: order_by
+  position: order_by
+  priorityId: order_by
+  projectId: order_by
+  result: order_by
+  statusId: order_by
+}
+
+input objective_min_order_by {
+  deadline: order_by
+  description: order_by
+  id: order_by
+  markedComplete: order_by
+  objective: order_by
+  position: order_by
+  priorityId: order_by
+  projectId: order_by
+  result: order_by
+  statusId: order_by
+}
+
+input objective_stddev_order_by {
+  id: order_by
+  position: order_by
+  priorityId: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input objective_stddev_pop_order_by {
+  id: order_by
+  position: order_by
+  priorityId: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input objective_stddev_samp_order_by {
+  id: order_by
+  position: order_by
+  priorityId: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input objective_sum_order_by {
+  id: order_by
+  position: order_by
+  priorityId: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input objective_var_pop_order_by {
+  id: order_by
+  position: order_by
+  priorityId: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input objective_var_samp_order_by {
+  id: order_by
+  position: order_by
+  priorityId: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input objective_variance_order_by {
+  id: order_by
+  position: order_by
+  priorityId: order_by
+  projectId: order_by
+  statusId: order_by
+}
+
+input oplog_aggregate_order_by {
+  avg: oplog_avg_order_by
+  count: order_by
+  max: oplog_max_order_by
+  min: oplog_min_order_by
+  stddev: oplog_stddev_order_by
+  stddev_pop: oplog_stddev_pop_order_by
+  stddev_samp: oplog_stddev_samp_order_by
+  sum: oplog_sum_order_by
+  var_pop: oplog_var_pop_order_by
+  var_samp: oplog_var_samp_order_by
+  variance: oplog_variance_order_by
+}
+
+input oplog_avg_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input oplog_max_order_by {
+  id: order_by
+  name: order_by
+  projectId: order_by
+}
+
+input oplog_min_order_by {
+  id: order_by
+  name: order_by
+  projectId: order_by
+}
+
+input oplog_stddev_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input oplog_stddev_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input oplog_stddev_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input oplog_sum_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input oplog_var_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input oplog_var_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input oplog_variance_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input projectType_order_by {
+  id: order_by
+  projectType: order_by
+  projects_aggregate: project_aggregate_order_by
+}
+
+input report_aggregate_order_by {
+  avg: report_avg_order_by
+  count: order_by
+  max: report_max_order_by
+  min: report_min_order_by
+  stddev: report_stddev_order_by
+  stddev_pop: report_stddev_pop_order_by
+  stddev_samp: report_stddev_samp_order_by
+  sum: report_sum_order_by
+  var_pop: report_var_pop_order_by
+  var_samp: report_var_samp_order_by
+  variance: report_variance_order_by
+}
+
+input report_avg_order_by {
+  createdById: order_by
+  docxTemplateId: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  projectId: order_by
+}
+
+input report_max_order_by {
+  createdById: order_by
+  creation: order_by
+  docxTemplateId: order_by
+  id: order_by
+  last_update: order_by
+  pptxTemplateId: order_by
+  projectId: order_by
+  title: order_by
+}
+
+input report_min_order_by {
+  createdById: order_by
+  creation: order_by
+  docxTemplateId: order_by
+  id: order_by
+  last_update: order_by
+  pptxTemplateId: order_by
+  projectId: order_by
+  title: order_by
+}
+
+input report_stddev_order_by {
+  createdById: order_by
+  docxTemplateId: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  projectId: order_by
+}
+
+input report_stddev_pop_order_by {
+  createdById: order_by
+  docxTemplateId: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  projectId: order_by
+}
+
+input report_stddev_samp_order_by {
+  createdById: order_by
+  docxTemplateId: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  projectId: order_by
+}
+
+input report_sum_order_by {
+  createdById: order_by
+  docxTemplateId: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  projectId: order_by
+}
+
+input report_var_pop_order_by {
+  createdById: order_by
+  docxTemplateId: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  projectId: order_by
+}
+
+input report_var_samp_order_by {
+  createdById: order_by
+  docxTemplateId: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  projectId: order_by
+}
+
+input report_variance_order_by {
+  createdById: order_by
+  docxTemplateId: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  projectId: order_by
+}
+
+input scope_aggregate_order_by {
+  avg: scope_avg_order_by
+  count: order_by
+  max: scope_max_order_by
+  min: scope_min_order_by
+  stddev: scope_stddev_order_by
+  stddev_pop: scope_stddev_pop_order_by
+  stddev_samp: scope_stddev_samp_order_by
+  sum: scope_sum_order_by
+  var_pop: scope_var_pop_order_by
+  var_samp: scope_var_samp_order_by
+  variance: scope_variance_order_by
+}
+
+input scope_avg_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input scope_max_order_by {
+  description: order_by
+  id: order_by
+  name: order_by
+  projectId: order_by
+  scope: order_by
+}
+
+input scope_min_order_by {
+  description: order_by
+  id: order_by
+  name: order_by
+  projectId: order_by
+  scope: order_by
+}
+
+input scope_stddev_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input scope_stddev_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input scope_stddev_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input scope_sum_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input scope_var_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input scope_var_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input scope_variance_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input target_aggregate_order_by {
+  avg: target_avg_order_by
+  count: order_by
+  max: target_max_order_by
+  min: target_min_order_by
+  stddev: target_stddev_order_by
+  stddev_pop: target_stddev_pop_order_by
+  stddev_samp: target_stddev_samp_order_by
+  sum: target_sum_order_by
+  var_pop: target_var_pop_order_by
+  var_samp: target_var_samp_order_by
+  variance: target_variance_order_by
+}
+
+input target_avg_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input target_max_order_by {
+  description: order_by
+  hostname: order_by
+  id: order_by
+  ipAddress: order_by
+  projectId: order_by
+}
+
+input target_min_order_by {
+  description: order_by
+  hostname: order_by
+  id: order_by
+  ipAddress: order_by
+  projectId: order_by
+}
+
+input target_stddev_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input target_stddev_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input target_stddev_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input target_sum_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input target_var_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input target_var_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input target_variance_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input user_order_by {
+  assignments_aggregate: projectAssignment_aggregate_order_by
+  clientInvites_aggregate: clientInvite_aggregate_order_by
+  clientNotes_aggregate: clientNote_aggregate_order_by
+  cloudServers_aggregate: cloudServer_aggregate_order_by
+  domainCheckouts_aggregate: domainCheckout_aggregate_order_by
+  domainNotes_aggregate: domainNote_aggregate_order_by
+  domains_aggregate: domain_aggregate_order_by
+  email: order_by
+  evidences_aggregate: evidence_aggregate_order_by
+  findingNotes_aggregate: findingNote_aggregate_order_by
+  id: order_by
+  name: order_by
+  phone: order_by
+  projectInvites_aggregate: projectInvite_aggregate_order_by
+  projectNotes_aggregate: projectNote_aggregate_order_by
+  projects_aggregate: project_aggregate_order_by
+  reportTemplates_aggregate: template_aggregate_order_by
+  reportedFindingNotes_aggregate: reportedFindingNote_aggregate_order_by
+  reportedFindings_aggregate: reportedFinding_aggregate_order_by
+  reportedObservations_aggregate: reportedObservation_aggregate_order_by
+  reports_aggregate: report_aggregate_order_by
+  serverCheckouts_aggregate: serverCheckout_aggregate_order_by
+  serverNotes_aggregate: serverNote_aggregate_order_by
+  servers_aggregate: staticServer_aggregate_order_by
+  timezone: order_by
+  username: order_by
+}
+
+input domainNote_aggregate_order_by {
+  avg: domainNote_avg_order_by
+  count: order_by
+  max: domainNote_max_order_by
+  min: domainNote_min_order_by
+  stddev: domainNote_stddev_order_by
+  stddev_pop: domainNote_stddev_pop_order_by
+  stddev_samp: domainNote_stddev_samp_order_by
+  sum: domainNote_sum_order_by
+  var_pop: domainNote_var_pop_order_by
+  var_samp: domainNote_var_samp_order_by
+  variance: domainNote_variance_order_by
+}
+
+input domainNote_avg_order_by {
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input domainNote_max_order_by {
+  domainId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+}
+
+input domainNote_min_order_by {
+  domainId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+}
+
+input domainNote_stddev_order_by {
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input domainNote_stddev_pop_order_by {
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input domainNote_stddev_samp_order_by {
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input domainNote_sum_order_by {
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input domainNote_var_pop_order_by {
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input domainNote_var_samp_order_by {
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input domainNote_variance_order_by {
+  domainId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input domain_aggregate_order_by {
+  avg: domain_avg_order_by
+  count: order_by
+  max: domain_max_order_by
+  min: domain_min_order_by
+  stddev: domain_stddev_order_by
+  stddev_pop: domain_stddev_pop_order_by
+  stddev_samp: domain_stddev_samp_order_by
+  sum: domain_sum_order_by
+  var_pop: domain_var_pop_order_by
+  var_samp: domain_var_samp_order_by
+  variance: domain_variance_order_by
+}
+
+input domain_avg_order_by {
+  domainStatusId: order_by
+  healthStatusId: order_by
+  id: order_by
+  lastUsedById: order_by
+  whoisStatusId: order_by
+}
+
+input domain_max_order_by {
+  burned_explanation: order_by
+  creation: order_by
+  description: order_by
+  domainStatusId: order_by
+  expiration: order_by
+  healthStatusId: order_by
+  id: order_by
+  lastHealthCheck: order_by
+  lastUsedById: order_by
+  name: order_by
+  registrar: order_by
+  vtPermalink: order_by
+  whoisStatusId: order_by
+}
+
+input domain_min_order_by {
+  burned_explanation: order_by
+  creation: order_by
+  description: order_by
+  domainStatusId: order_by
+  expiration: order_by
+  healthStatusId: order_by
+  id: order_by
+  lastHealthCheck: order_by
+  lastUsedById: order_by
+  name: order_by
+  registrar: order_by
+  vtPermalink: order_by
+  whoisStatusId: order_by
+}
+
+input domain_stddev_order_by {
+  domainStatusId: order_by
+  healthStatusId: order_by
+  id: order_by
+  lastUsedById: order_by
+  whoisStatusId: order_by
+}
+
+input domain_stddev_pop_order_by {
+  domainStatusId: order_by
+  healthStatusId: order_by
+  id: order_by
+  lastUsedById: order_by
+  whoisStatusId: order_by
+}
+
+input domain_stddev_samp_order_by {
+  domainStatusId: order_by
+  healthStatusId: order_by
+  id: order_by
+  lastUsedById: order_by
+  whoisStatusId: order_by
+}
+
+input domain_sum_order_by {
+  domainStatusId: order_by
+  healthStatusId: order_by
+  id: order_by
+  lastUsedById: order_by
+  whoisStatusId: order_by
+}
+
+input domain_var_pop_order_by {
+  domainStatusId: order_by
+  healthStatusId: order_by
+  id: order_by
+  lastUsedById: order_by
+  whoisStatusId: order_by
+}
+
+input domain_var_samp_order_by {
+  domainStatusId: order_by
+  healthStatusId: order_by
+  id: order_by
+  lastUsedById: order_by
+  whoisStatusId: order_by
+}
+
+input domain_variance_order_by {
+  domainStatusId: order_by
+  healthStatusId: order_by
+  id: order_by
+  lastUsedById: order_by
+  whoisStatusId: order_by
+}
+
+input evidence_aggregate_order_by {
+  avg: evidence_avg_order_by
+  count: order_by
+  max: evidence_max_order_by
+  min: evidence_min_order_by
+  stddev: evidence_stddev_order_by
+  stddev_pop: evidence_stddev_pop_order_by
+  stddev_samp: evidence_stddev_samp_order_by
+  sum: evidence_sum_order_by
+  var_pop: evidence_var_pop_order_by
+  var_samp: evidence_var_samp_order_by
+  variance: evidence_variance_order_by
+}
+
+input evidence_avg_order_by {
+  id: order_by
+  reportId: order_by
+  uploadedById: order_by
+}
+
+input evidence_max_order_by {
+  caption: order_by
+  description: order_by
+  document: order_by
+  friendlyName: order_by
+  id: order_by
+  reportId: order_by
+  uploadDate: order_by
+  uploadedById: order_by
+}
+
+input evidence_min_order_by {
+  caption: order_by
+  description: order_by
+  document: order_by
+  friendlyName: order_by
+  id: order_by
+  reportId: order_by
+  uploadDate: order_by
+  uploadedById: order_by
+}
+
+input evidence_stddev_order_by {
+  id: order_by
+  reportId: order_by
+  uploadedById: order_by
+}
+
+input evidence_stddev_pop_order_by {
+  id: order_by
+  reportId: order_by
+  uploadedById: order_by
+}
+
+input evidence_stddev_samp_order_by {
+  id: order_by
+  reportId: order_by
+  uploadedById: order_by
+}
+
+input evidence_sum_order_by {
+  id: order_by
+  reportId: order_by
+  uploadedById: order_by
+}
+
+input evidence_var_pop_order_by {
+  id: order_by
+  reportId: order_by
+  uploadedById: order_by
+}
+
+input evidence_var_samp_order_by {
+  id: order_by
+  reportId: order_by
+  uploadedById: order_by
+}
+
+input evidence_variance_order_by {
+  id: order_by
+  reportId: order_by
+  uploadedById: order_by
+}
+
+input findingNote_aggregate_order_by {
+  avg: findingNote_avg_order_by
+  count: order_by
+  max: findingNote_max_order_by
+  min: findingNote_min_order_by
+  stddev: findingNote_stddev_order_by
+  stddev_pop: findingNote_stddev_pop_order_by
+  stddev_samp: findingNote_stddev_samp_order_by
+  sum: findingNote_sum_order_by
+  var_pop: findingNote_var_pop_order_by
+  var_samp: findingNote_var_samp_order_by
+  variance: findingNote_variance_order_by
+}
+
+input findingNote_avg_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input findingNote_max_order_by {
+  findingId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+}
+
+input findingNote_min_order_by {
+  findingId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+}
+
+input findingNote_stddev_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input findingNote_stddev_pop_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input findingNote_stddev_samp_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input findingNote_sum_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input findingNote_var_pop_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input findingNote_var_samp_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input findingNote_variance_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input reportedFindingNote_aggregate_order_by {
+  avg: reportedFindingNote_avg_order_by
+  count: order_by
+  max: reportedFindingNote_max_order_by
+  min: reportedFindingNote_min_order_by
+  stddev: reportedFindingNote_stddev_order_by
+  stddev_pop: reportedFindingNote_stddev_pop_order_by
+  stddev_samp: reportedFindingNote_stddev_samp_order_by
+  sum: reportedFindingNote_sum_order_by
+  var_pop: reportedFindingNote_var_pop_order_by
+  var_samp: reportedFindingNote_var_samp_order_by
+  variance: reportedFindingNote_variance_order_by
+}
+
+input reportedFindingNote_avg_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input reportedFindingNote_max_order_by {
+  findingId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+}
+
+input reportedFindingNote_min_order_by {
+  findingId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+}
+
+input reportedFindingNote_stddev_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input reportedFindingNote_stddev_pop_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input reportedFindingNote_stddev_samp_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input reportedFindingNote_sum_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input reportedFindingNote_var_pop_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input reportedFindingNote_var_samp_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input reportedFindingNote_variance_order_by {
+  findingId: order_by
+  id: order_by
+  operatorId: order_by
+}
+
+input reportedFinding_aggregate_order_by {
+  avg: reportedFinding_avg_order_by
+  count: order_by
+  max: reportedFinding_max_order_by
+  min: reportedFinding_min_order_by
+  stddev: reportedFinding_stddev_order_by
+  stddev_pop: reportedFinding_stddev_pop_order_by
+  stddev_samp: reportedFinding_stddev_samp_order_by
+  sum: reportedFinding_sum_order_by
+  var_pop: reportedFinding_var_pop_order_by
+  var_samp: reportedFinding_var_samp_order_by
+  variance: reportedFinding_variance_order_by
+}
+
+input reportedFinding_avg_order_by {
+  assignedToId: order_by
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  position: order_by
+  reportId: order_by
+  severityId: order_by
+}
+
+input reportedFinding_max_order_by {
+  affectedEntities: order_by
+  assignedToId: order_by
+  cvssScore: order_by
+  cvssVector: order_by
+  description: order_by
+  findingGuidance: order_by
+  findingTypeId: order_by
+  hostDetectionTechniques: order_by
+  id: order_by
+  impact: order_by
+  mitigation: order_by
+  networkDetectionTechniques: order_by
+  position: order_by
+  references: order_by
+  replication_steps: order_by
+  reportId: order_by
+  severityId: order_by
+  title: order_by
+}
+
+input reportedFinding_min_order_by {
+  affectedEntities: order_by
+  assignedToId: order_by
+  cvssScore: order_by
+  cvssVector: order_by
+  description: order_by
+  findingGuidance: order_by
+  findingTypeId: order_by
+  hostDetectionTechniques: order_by
+  id: order_by
+  impact: order_by
+  mitigation: order_by
+  networkDetectionTechniques: order_by
+  position: order_by
+  references: order_by
+  replication_steps: order_by
+  reportId: order_by
+  severityId: order_by
+  title: order_by
+}
+
+input reportedFinding_stddev_order_by {
+  assignedToId: order_by
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  position: order_by
+  reportId: order_by
+  severityId: order_by
+}
+
+input reportedFinding_stddev_pop_order_by {
+  assignedToId: order_by
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  position: order_by
+  reportId: order_by
+  severityId: order_by
+}
+
+input reportedFinding_stddev_samp_order_by {
+  assignedToId: order_by
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  position: order_by
+  reportId: order_by
+  severityId: order_by
+}
+
+input reportedFinding_sum_order_by {
+  assignedToId: order_by
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  position: order_by
+  reportId: order_by
+  severityId: order_by
+}
+
+input reportedFinding_var_pop_order_by {
+  assignedToId: order_by
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  position: order_by
+  reportId: order_by
+  severityId: order_by
+}
+
+input reportedFinding_var_samp_order_by {
+  assignedToId: order_by
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  position: order_by
+  reportId: order_by
+  severityId: order_by
+}
+
+input reportedFinding_variance_order_by {
+  assignedToId: order_by
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  position: order_by
+  reportId: order_by
+  severityId: order_by
+}
+
+input reportedObservation_aggregate_order_by {
+  avg: reportedObservation_avg_order_by
+  count: order_by
+  max: reportedObservation_max_order_by
+  min: reportedObservation_min_order_by
+  stddev: reportedObservation_stddev_order_by
+  stddev_pop: reportedObservation_stddev_pop_order_by
+  stddev_samp: reportedObservation_stddev_samp_order_by
+  sum: reportedObservation_sum_order_by
+  var_pop: reportedObservation_var_pop_order_by
+  var_samp: reportedObservation_var_samp_order_by
+  variance: reportedObservation_variance_order_by
+}
+
+input reportedObservation_avg_order_by {
+  assigned_to_id: order_by
+  id: order_by
+  position: order_by
+  report_id: order_by
+}
+
+input reportedObservation_max_order_by {
+  assigned_to_id: order_by
+  description: order_by
+  id: order_by
+  position: order_by
+  report_id: order_by
+  title: order_by
+}
+
+input reportedObservation_min_order_by {
+  assigned_to_id: order_by
+  description: order_by
+  id: order_by
+  position: order_by
+  report_id: order_by
+  title: order_by
+}
+
+input reportedObservation_stddev_order_by {
+  assigned_to_id: order_by
+  id: order_by
+  position: order_by
+  report_id: order_by
+}
+
+input reportedObservation_stddev_pop_order_by {
+  assigned_to_id: order_by
+  id: order_by
+  position: order_by
+  report_id: order_by
+}
+
+input reportedObservation_stddev_samp_order_by {
+  assigned_to_id: order_by
+  id: order_by
+  position: order_by
+  report_id: order_by
+}
+
+input reportedObservation_sum_order_by {
+  assigned_to_id: order_by
+  id: order_by
+  position: order_by
+  report_id: order_by
+}
+
+input reportedObservation_var_pop_order_by {
+  assigned_to_id: order_by
+  id: order_by
+  position: order_by
+  report_id: order_by
+}
+
+input reportedObservation_var_samp_order_by {
+  assigned_to_id: order_by
+  id: order_by
+  position: order_by
+  report_id: order_by
+}
+
+input reportedObservation_variance_order_by {
+  assigned_to_id: order_by
+  id: order_by
+  position: order_by
+  report_id: order_by
+}
+
+input serverNote_aggregate_order_by {
+  avg: serverNote_avg_order_by
+  count: order_by
+  max: serverNote_max_order_by
+  min: serverNote_min_order_by
+  stddev: serverNote_stddev_order_by
+  stddev_pop: serverNote_stddev_pop_order_by
+  stddev_samp: serverNote_stddev_samp_order_by
+  sum: serverNote_sum_order_by
+  var_pop: serverNote_var_pop_order_by
+  var_samp: serverNote_var_samp_order_by
+  variance: serverNote_variance_order_by
+}
+
+input serverNote_avg_order_by {
+  id: order_by
+  operatorId: order_by
+  serverId: order_by
+}
+
+input serverNote_max_order_by {
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  serverId: order_by
+  timestamp: order_by
+}
+
+input serverNote_min_order_by {
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  serverId: order_by
+  timestamp: order_by
+}
+
+input serverNote_stddev_order_by {
+  id: order_by
+  operatorId: order_by
+  serverId: order_by
+}
+
+input serverNote_stddev_pop_order_by {
+  id: order_by
+  operatorId: order_by
+  serverId: order_by
+}
+
+input serverNote_stddev_samp_order_by {
+  id: order_by
+  operatorId: order_by
+  serverId: order_by
+}
+
+input serverNote_sum_order_by {
+  id: order_by
+  operatorId: order_by
+  serverId: order_by
+}
+
+input serverNote_var_pop_order_by {
+  id: order_by
+  operatorId: order_by
+  serverId: order_by
+}
+
+input serverNote_var_samp_order_by {
+  id: order_by
+  operatorId: order_by
+  serverId: order_by
+}
+
+input serverNote_variance_order_by {
+  id: order_by
+  operatorId: order_by
+  serverId: order_by
+}
+
+input staticServer_aggregate_order_by {
+  avg: staticServer_avg_order_by
+  count: order_by
+  max: staticServer_max_order_by
+  min: staticServer_min_order_by
+  stddev: staticServer_stddev_order_by
+  stddev_pop: staticServer_stddev_pop_order_by
+  stddev_samp: staticServer_stddev_samp_order_by
+  sum: staticServer_sum_order_by
+  var_pop: staticServer_var_pop_order_by
+  var_samp: staticServer_var_samp_order_by
+  variance: staticServer_variance_order_by
+}
+
+input staticServer_avg_order_by {
+  id: order_by
+  lastUsedById: order_by
+  serverProviderId: order_by
+  serverStatusId: order_by
+}
+
+input staticServer_max_order_by {
+  description: order_by
+  id: order_by
+  lastUsedById: order_by
+  name: order_by
+  serverProviderId: order_by
+  serverStatusId: order_by
+}
+
+input staticServer_min_order_by {
+  description: order_by
+  id: order_by
+  lastUsedById: order_by
+  name: order_by
+  serverProviderId: order_by
+  serverStatusId: order_by
+}
+
+input staticServer_stddev_order_by {
+  id: order_by
+  lastUsedById: order_by
+  serverProviderId: order_by
+  serverStatusId: order_by
+}
+
+input staticServer_stddev_pop_order_by {
+  id: order_by
+  lastUsedById: order_by
+  serverProviderId: order_by
+  serverStatusId: order_by
+}
+
+input staticServer_stddev_samp_order_by {
+  id: order_by
+  lastUsedById: order_by
+  serverProviderId: order_by
+  serverStatusId: order_by
+}
+
+input staticServer_sum_order_by {
+  id: order_by
+  lastUsedById: order_by
+  serverProviderId: order_by
+  serverStatusId: order_by
+}
+
+input staticServer_var_pop_order_by {
+  id: order_by
+  lastUsedById: order_by
+  serverProviderId: order_by
+  serverStatusId: order_by
+}
+
+input staticServer_var_samp_order_by {
+  id: order_by
+  lastUsedById: order_by
+  serverProviderId: order_by
+  serverStatusId: order_by
+}
+
+input staticServer_variance_order_by {
+  id: order_by
+  lastUsedById: order_by
+  serverProviderId: order_by
+  serverStatusId: order_by
+}
+
+input whitecard_aggregate_order_by {
+  avg: whitecard_avg_order_by
+  count: order_by
+  max: whitecard_max_order_by
+  min: whitecard_min_order_by
+  stddev: whitecard_stddev_order_by
+  stddev_pop: whitecard_stddev_pop_order_by
+  stddev_samp: whitecard_stddev_samp_order_by
+  sum: whitecard_sum_order_by
+  var_pop: whitecard_var_pop_order_by
+  var_samp: whitecard_var_samp_order_by
+  variance: whitecard_variance_order_by
+}
+
+input whitecard_avg_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input whitecard_max_order_by {
+  description: order_by
+  id: order_by
+  issued: order_by
+  projectId: order_by
+  title: order_by
+}
+
+input whitecard_min_order_by {
+  description: order_by
+  id: order_by
+  issued: order_by
+  projectId: order_by
+  title: order_by
+}
+
+input whitecard_stddev_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input whitecard_stddev_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input whitecard_stddev_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input whitecard_sum_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input whitecard_var_pop_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input whitecard_var_samp_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input whitecard_variance_order_by {
+  id: order_by
+  projectId: order_by
+}
+
+input archive_bool_exp {
+  _and: [archive_bool_exp!]
+  _not: archive_bool_exp
+  _or: [archive_bool_exp!]
+  id: bigint_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  reportArchive: String_comparison_exp
+}
+
+input bigint_comparison_exp {
+  _eq: bigint
+  _gt: bigint
+  _gte: bigint
+  _in: [bigint!]
+  _is_null: Boolean
+  _lt: bigint
+  _lte: bigint
+  _neq: bigint
+  _nin: [bigint!]
+}
+
+input project_bool_exp {
+  _and: [project_bool_exp!]
+  _not: project_bool_exp
+  _or: [project_bool_exp!]
+  archives: archive_bool_exp
+  assignments: projectAssignment_bool_exp
+  bloodhound_api_root_url: String_comparison_exp
+  bloodhound_results: jsonb_comparison_exp
+  client: client_bool_exp
+  clientId: bigint_comparison_exp
+  cloudServers: cloudServer_bool_exp
+  codename: String_comparison_exp
+  collab_note: String_comparison_exp
+  comments: projectNote_bool_exp
+  complete: Boolean_comparison_exp
+  contacts: projectContact_bool_exp
+  deconflictions: deconfliction_bool_exp
+  description: String_comparison_exp
+  domainServerConnections: domainServerConnection_bool_exp
+  domains: domainCheckout_bool_exp
+  endDate: date_comparison_exp
+  endTime: time_comparison_exp
+  extraFields: jsonb_comparison_exp
+  id: bigint_comparison_exp
+  invites: projectInvite_bool_exp
+  objectives: objective_bool_exp
+  operatorId: bigint_comparison_exp
+  oplogs: oplog_bool_exp
+  projectType: projectType_bool_exp
+  projectTypeId: bigint_comparison_exp
+  reports: report_bool_exp
+  scopes: scope_bool_exp
+  slackChannel: String_comparison_exp
+  startDate: date_comparison_exp
+  startTime: time_comparison_exp
+  staticServers: serverCheckout_bool_exp
+  targets: target_bool_exp
+  timezone: String_comparison_exp
+  user: user_bool_exp
+  whitecards: whitecard_bool_exp
+}
+
+input projectAssignment_bool_exp {
+  _and: [projectAssignment_bool_exp!]
+  _not: projectAssignment_bool_exp
+  _or: [projectAssignment_bool_exp!]
+  description: String_comparison_exp
+  endDate: date_comparison_exp
+  id: bigint_comparison_exp
+  operatorId: bigint_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  projectRole: projectRole_bool_exp
+  roleId: bigint_comparison_exp
+  startDate: date_comparison_exp
+  user: user_bool_exp
+}
+
+input String_comparison_exp {
+  _eq: String
+  _gt: String
+  _gte: String
+  _ilike: String
+  _in: [String!]
+  _iregex: String
+  _is_null: Boolean
+  _like: String
+  _lt: String
+  _lte: String
+  _neq: String
+  _nilike: String
+  _nin: [String!]
+  _niregex: String
+  _nlike: String
+  _nregex: String
+  _nsimilar: String
+  _regex: String
+  _similar: String
+}
+
+input date_comparison_exp {
+  _eq: date
+  _gt: date
+  _gte: date
+  _in: [date!]
+  _is_null: Boolean
+  _lt: date
+  _lte: date
+  _neq: date
+  _nin: [date!]
+}
+
+input projectRole_bool_exp {
+  _and: [projectRole_bool_exp!]
+  _not: projectRole_bool_exp
+  _or: [projectRole_bool_exp!]
+  assignments: projectAssignment_bool_exp
+  id: bigint_comparison_exp
+  position: Int_comparison_exp
+  projectRole: String_comparison_exp
+}
+
+input Int_comparison_exp {
+  _eq: Int
+  _gt: Int
+  _gte: Int
+  _in: [Int!]
+  _is_null: Boolean
+  _lt: Int
+  _lte: Int
+  _neq: Int
+  _nin: [Int!]
+}
+
+input user_bool_exp {
+  _and: [user_bool_exp!]
+  _not: user_bool_exp
+  _or: [user_bool_exp!]
+  assignments: projectAssignment_bool_exp
+  clientInvites: clientInvite_bool_exp
+  clientNotes: clientNote_bool_exp
+  cloudServers: cloudServer_bool_exp
+  domainCheckouts: domainCheckout_bool_exp
+  domainNotes: domainNote_bool_exp
+  domains: domain_bool_exp
+  email: String_comparison_exp
+  evidences: evidence_bool_exp
+  findingNotes: findingNote_bool_exp
+  id: bigint_comparison_exp
+  name: String_comparison_exp
+  phone: String_comparison_exp
+  projectInvites: projectInvite_bool_exp
+  projectNotes: projectNote_bool_exp
+  projects: project_bool_exp
+  reportTemplates: template_bool_exp
+  reportedFindingNotes: reportedFindingNote_bool_exp
+  reportedFindings: reportedFinding_bool_exp
+  reportedObservations: reportedObservation_bool_exp
+  reports: report_bool_exp
+  serverCheckouts: serverCheckout_bool_exp
+  serverNotes: serverNote_bool_exp
+  servers: staticServer_bool_exp
+  timezone: String_comparison_exp
+  username: String_comparison_exp
+}
+
+input clientInvite_bool_exp {
+  _and: [clientInvite_bool_exp!]
+  _not: clientInvite_bool_exp
+  _or: [clientInvite_bool_exp!]
+  client: client_bool_exp
+  clientId: bigint_comparison_exp
+  comment: String_comparison_exp
+  id: bigint_comparison_exp
+  projects: project_bool_exp
+  user: user_bool_exp
+  userId: bigint_comparison_exp
+}
+
+input client_bool_exp {
+  _and: [client_bool_exp!]
+  _not: client_bool_exp
+  _or: [client_bool_exp!]
+  address: String_comparison_exp
+  codename: String_comparison_exp
+  comments: clientNote_bool_exp
+  contacts: clientContact_bool_exp
+  description: String_comparison_exp
+  domains: domainCheckout_bool_exp
+  extraFields: jsonb_comparison_exp
+  id: bigint_comparison_exp
+  invites: clientInvite_bool_exp
+  logo: String_comparison_exp
+  logo_height: Int_comparison_exp
+  logo_width: Int_comparison_exp
+  name: String_comparison_exp
+  projects: project_bool_exp
+  servers: serverCheckout_bool_exp
+  shortName: String_comparison_exp
+  templates: template_bool_exp
+  timezone: String_comparison_exp
+}
+
+input clientNote_bool_exp {
+  _and: [clientNote_bool_exp!]
+  _not: clientNote_bool_exp
+  _or: [clientNote_bool_exp!]
+  client: client_bool_exp
+  clientId: bigint_comparison_exp
+  id: bigint_comparison_exp
+  note: String_comparison_exp
+  operatorId: bigint_comparison_exp
+  timestamp: date_comparison_exp
+  user: user_bool_exp
+}
+
+input clientContact_bool_exp {
+  _and: [clientContact_bool_exp!]
+  _not: clientContact_bool_exp
+  _or: [clientContact_bool_exp!]
+  client: client_bool_exp
+  clientId: bigint_comparison_exp
+  description: String_comparison_exp
+  email: String_comparison_exp
+  id: bigint_comparison_exp
+  jobTitle: String_comparison_exp
+  name: String_comparison_exp
+  phone: String_comparison_exp
+  primary: Boolean_comparison_exp
+  timezone: String_comparison_exp
+}
+
+input Boolean_comparison_exp {
+  _eq: Boolean
+  _gt: Boolean
+  _gte: Boolean
+  _in: [Boolean!]
+  _is_null: Boolean
+  _lt: Boolean
+  _lte: Boolean
+  _neq: Boolean
+  _nin: [Boolean!]
+}
+
+input domainCheckout_bool_exp {
+  _and: [domainCheckout_bool_exp!]
+  _not: domainCheckout_bool_exp
+  _or: [domainCheckout_bool_exp!]
+  activityType: activityType_bool_exp
+  activityTypeId: bigint_comparison_exp
+  client: client_bool_exp
+  clientId: bigint_comparison_exp
+  description: String_comparison_exp
+  domain: domain_bool_exp
+  domainId: bigint_comparison_exp
+  domainServerConnections: domainServerConnection_bool_exp
+  endDate: date_comparison_exp
+  id: bigint_comparison_exp
+  operatorId: bigint_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  startDate: date_comparison_exp
+  user: user_bool_exp
+}
+
+input activityType_bool_exp {
+  _and: [activityType_bool_exp!]
+  _not: activityType_bool_exp
+  _or: [activityType_bool_exp!]
+  activity: String_comparison_exp
+  cloudServers: cloudServer_bool_exp
+  domains: domainCheckout_bool_exp
+  id: bigint_comparison_exp
+  staticServers: serverCheckout_bool_exp
+}
+
+input cloudServer_bool_exp {
+  _and: [cloudServer_bool_exp!]
+  _not: cloudServer_bool_exp
+  _or: [cloudServer_bool_exp!]
+  activityType: activityType_bool_exp
+  activityTypeId: bigint_comparison_exp
+  auxAddress: inet_array_comparison_exp
+  description: String_comparison_exp
+  domainServerConnections: domainServerConnection_bool_exp
+  id: bigint_comparison_exp
+  ipAddress: inet_comparison_exp
+  name: String_comparison_exp
+  operatorId: bigint_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  serverProvider: serverProvider_bool_exp
+  serverProviderId: bigint_comparison_exp
+  serverRole: serverRole_bool_exp
+  serverRoleId: bigint_comparison_exp
+  user: user_bool_exp
+}
+
+input inet_array_comparison_exp {
+  _contained_in: [inet!]
+  _contains: [inet!]
+  _eq: [inet!]
+  _gt: [inet!]
+  _gte: [inet!]
+  _in: [[inet!]!]
+  _is_null: Boolean
+  _lt: [inet!]
+  _lte: [inet!]
+  _neq: [inet!]
+  _nin: [[inet!]!]
+}
+
+scalar inet
+
+input domainServerConnection_bool_exp {
+  _and: [domainServerConnection_bool_exp!]
+  _not: domainServerConnection_bool_exp
+  _or: [domainServerConnection_bool_exp!]
+  cloudServer: cloudServer_bool_exp
+  domain: domainCheckout_bool_exp
+  domainId: bigint_comparison_exp
+  endpoint: String_comparison_exp
+  id: bigint_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  staticServer: serverCheckout_bool_exp
+  staticServerId: bigint_comparison_exp
+  subdomain: String_comparison_exp
+  transientServerId: bigint_comparison_exp
+}
+
+input serverCheckout_bool_exp {
+  _and: [serverCheckout_bool_exp!]
+  _not: serverCheckout_bool_exp
+  _or: [serverCheckout_bool_exp!]
+  activityType: activityType_bool_exp
+  activityTypeId: bigint_comparison_exp
+  client: client_bool_exp
+  clientId: bigint_comparison_exp
+  description: String_comparison_exp
+  domainServerConnections: domainServerConnection_bool_exp
+  endDate: date_comparison_exp
+  id: bigint_comparison_exp
+  operatorId: bigint_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  server: staticServer_bool_exp
+  serverId: bigint_comparison_exp
+  serverRole: serverRole_bool_exp
+  serverRoleId: bigint_comparison_exp
+  startDate: date_comparison_exp
+  user: user_bool_exp
+}
+
+input staticServer_bool_exp {
+  _and: [staticServer_bool_exp!]
+  _not: staticServer_bool_exp
+  _or: [staticServer_bool_exp!]
+  auxServerAddresses: auxServerAddresses_bool_exp
+  checkouts: serverCheckout_bool_exp
+  comments: serverNote_bool_exp
+  description: String_comparison_exp
+  extraFields: jsonb_comparison_exp
+  id: bigint_comparison_exp
+  ipAddress: inet_comparison_exp
+  lastUsedById: bigint_comparison_exp
+  name: String_comparison_exp
+  serverProvider: serverProvider_bool_exp
+  serverProviderId: bigint_comparison_exp
+  serverStatus: serverStatus_bool_exp
+  serverStatusId: bigint_comparison_exp
+  user: user_bool_exp
+}
+
+input auxServerAddresses_bool_exp {
+  _and: [auxServerAddresses_bool_exp!]
+  _not: auxServerAddresses_bool_exp
+  _or: [auxServerAddresses_bool_exp!]
+  id: bigint_comparison_exp
+  ipAddress: inet_comparison_exp
+  primary: Boolean_comparison_exp
+  server: staticServer_bool_exp
+  staticServerId: bigint_comparison_exp
+}
+
+input inet_comparison_exp {
+  _eq: inet
+  _gt: inet
+  _gte: inet
+  _in: [inet!]
+  _is_null: Boolean
+  _lt: inet
+  _lte: inet
+  _neq: inet
+  _nin: [inet!]
+}
+
+input serverNote_bool_exp {
+  _and: [serverNote_bool_exp!]
+  _not: serverNote_bool_exp
+  _or: [serverNote_bool_exp!]
+  id: bigint_comparison_exp
+  note: String_comparison_exp
+  operatorId: bigint_comparison_exp
+  serverId: bigint_comparison_exp
+  staticServer: staticServer_bool_exp
+  timestamp: date_comparison_exp
+  user: user_bool_exp
+}
+
+input jsonb_comparison_exp {
+  _cast: jsonb_cast_exp
+  _contained_in: jsonb
+  _contains: jsonb
+  _eq: jsonb
+  _gt: jsonb
+  _gte: jsonb
+  _has_key: String
+  _has_keys_all: [String!]
+  _has_keys_any: [String!]
+  _in: [jsonb!]
+  _is_null: Boolean
+  _lt: jsonb
+  _lte: jsonb
+  _neq: jsonb
+  _nin: [jsonb!]
+}
+
+input jsonb_cast_exp {
+  String: String_comparison_exp
+}
+
+scalar jsonb
+
+input serverProvider_bool_exp {
+  _and: [serverProvider_bool_exp!]
+  _not: serverProvider_bool_exp
+  _or: [serverProvider_bool_exp!]
+  cloudServers: cloudServer_bool_exp
+  id: bigint_comparison_exp
+  serverProvider: String_comparison_exp
+  staticServers: staticServer_bool_exp
+}
+
+input serverStatus_bool_exp {
+  _and: [serverStatus_bool_exp!]
+  _not: serverStatus_bool_exp
+  _or: [serverStatus_bool_exp!]
+  id: bigint_comparison_exp
+  serverStatus: String_comparison_exp
+  servers: staticServer_bool_exp
+}
+
+input serverRole_bool_exp {
+  _and: [serverRole_bool_exp!]
+  _not: serverRole_bool_exp
+  _or: [serverRole_bool_exp!]
+  cloudServers: cloudServer_bool_exp
+  id: bigint_comparison_exp
+  serverRole: String_comparison_exp
+  staticServers: serverCheckout_bool_exp
+}
+
+input domain_bool_exp {
+  _and: [domain_bool_exp!]
+  _not: domain_bool_exp
+  _or: [domain_bool_exp!]
+  autoRenew: Boolean_comparison_exp
+  burned_explanation: String_comparison_exp
+  categorization: jsonb_comparison_exp
+  checkouts: domainCheckout_bool_exp
+  comments: domainNote_bool_exp
+  creation: date_comparison_exp
+  description: String_comparison_exp
+  dns: jsonb_comparison_exp
+  domainStatus: domainStatus_bool_exp
+  domainStatusId: bigint_comparison_exp
+  expiration: date_comparison_exp
+  expired: Boolean_comparison_exp
+  extraFields: jsonb_comparison_exp
+  healthStatus: healthStatus_bool_exp
+  healthStatusId: bigint_comparison_exp
+  id: bigint_comparison_exp
+  lastHealthCheck: date_comparison_exp
+  lastUsedById: bigint_comparison_exp
+  name: String_comparison_exp
+  registrar: String_comparison_exp
+  resetDns: Boolean_comparison_exp
+  user: user_bool_exp
+  vtPermalink: String_comparison_exp
+  whoisStatus: whoisStatus_bool_exp
+  whoisStatusId: bigint_comparison_exp
+}
+
+input domainNote_bool_exp {
+  _and: [domainNote_bool_exp!]
+  _not: domainNote_bool_exp
+  _or: [domainNote_bool_exp!]
+  domain: domain_bool_exp
+  domainId: bigint_comparison_exp
+  id: bigint_comparison_exp
+  note: String_comparison_exp
+  operatorId: bigint_comparison_exp
+  timestamp: date_comparison_exp
+  user: user_bool_exp
+}
+
+input domainStatus_bool_exp {
+  _and: [domainStatus_bool_exp!]
+  _not: domainStatus_bool_exp
+  _or: [domainStatus_bool_exp!]
+  domainStatus: String_comparison_exp
+  domains: domain_bool_exp
+  id: bigint_comparison_exp
+}
+
+input healthStatus_bool_exp {
+  _and: [healthStatus_bool_exp!]
+  _not: healthStatus_bool_exp
+  _or: [healthStatus_bool_exp!]
+  domains: domain_bool_exp
+  healthStatus: String_comparison_exp
+  id: bigint_comparison_exp
+}
+
+input whoisStatus_bool_exp {
+  _and: [whoisStatus_bool_exp!]
+  _not: whoisStatus_bool_exp
+  _or: [whoisStatus_bool_exp!]
+  domains: domain_bool_exp
+  id: bigint_comparison_exp
+  whoisStatus: String_comparison_exp
+}
+
+input template_bool_exp {
+  _and: [template_bool_exp!]
+  _not: template_bool_exp
+  _or: [template_bool_exp!]
+  bloodhoundHeadingOffset: smallint_comparison_exp
+  changelog: String_comparison_exp
+  client: client_bool_exp
+  clientId: bigint_comparison_exp
+  commandcenterReportconfigurationsByDefaultPptxTemplateId: reportConfiguration_bool_exp
+  commandcenter_reportconfigurations: reportConfiguration_bool_exp
+  containsBloodhoundData: Boolean_comparison_exp
+  description: String_comparison_exp
+  docTypeId: bigint_comparison_exp
+  document: String_comparison_exp
+  docxTemplates: report_bool_exp
+  evidenceImageAlignment: String_comparison_exp
+  evidenceImageWidth: float8_comparison_exp
+  filename_override: String_comparison_exp
+  id: bigint_comparison_exp
+  landscape: Boolean_comparison_exp
+  lastUpdate: date_comparison_exp
+  lintResult: jsonb_comparison_exp
+  name: String_comparison_exp
+  pStyle: String_comparison_exp
+  pptxTemplates: report_bool_exp
+  protected: Boolean_comparison_exp
+  reporting_doctype: docType_bool_exp
+  uploadDate: date_comparison_exp
+  uploadedById: bigint_comparison_exp
+  user: user_bool_exp
+}
+
+input smallint_comparison_exp {
+  _eq: smallint
+  _gt: smallint
+  _gte: smallint
+  _in: [smallint!]
+  _is_null: Boolean
+  _lt: smallint
+  _lte: smallint
+  _neq: smallint
+  _nin: [smallint!]
+}
+
+scalar smallint
+
+input reportConfiguration_bool_exp {
+  _and: [reportConfiguration_bool_exp!]
+  _not: reportConfiguration_bool_exp
+  _or: [reportConfiguration_bool_exp!]
+  borderColor: String_comparison_exp
+  borderWeight: Int_comparison_exp
+  default_cvss_version: String_comparison_exp
+  docxTemplate: template_bool_exp
+  docxTemplateId: bigint_comparison_exp
+  enableBorders: Boolean_comparison_exp
+  evidence_image_alignment: String_comparison_exp
+  evidence_image_width: float8_comparison_exp
+  figure_caption_location: String_comparison_exp
+  id: bigint_comparison_exp
+  labelFigure: String_comparison_exp
+  labelTable: String_comparison_exp
+  outline_tags: String_comparison_exp
+  pptxTemplate: template_bool_exp
+  pptxTemplateId: bigint_comparison_exp
+  prefixFigure: String_comparison_exp
+  prefixTable: String_comparison_exp
+  project_filename: String_comparison_exp
+  report_filename: String_comparison_exp
+  table_caption_location: String_comparison_exp
+  target_delivery_date: Int_comparison_exp
+  title_case_captions: Boolean_comparison_exp
+  title_case_exceptions: String_comparison_exp
+}
+
+input float8_comparison_exp {
+  _eq: float8
+  _gt: float8
+  _gte: float8
+  _in: [float8!]
+  _is_null: Boolean
+  _lt: float8
+  _lte: float8
+  _neq: float8
+  _nin: [float8!]
+}
+
+scalar float8
+
+input report_bool_exp {
+  _and: [report_bool_exp!]
+  _not: report_bool_exp
+  _or: [report_bool_exp!]
+  archived: Boolean_comparison_exp
+  complete: Boolean_comparison_exp
+  createdById: bigint_comparison_exp
+  creation: date_comparison_exp
+  delivered: Boolean_comparison_exp
+  docxTemplate: template_bool_exp
+  docxTemplateId: bigint_comparison_exp
+  evidence: evidence_bool_exp
+  extraFields: jsonb_comparison_exp
+  findings: reportedFinding_bool_exp
+  id: bigint_comparison_exp
+  include_bloodhound_data: Boolean_comparison_exp
+  last_update: date_comparison_exp
+  observations: reportedObservation_bool_exp
+  pptxTemplate: template_bool_exp
+  pptxTemplateId: bigint_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  title: String_comparison_exp
+  user: user_bool_exp
+}
+
+input evidence_bool_exp {
+  _and: [evidence_bool_exp!]
+  _not: evidence_bool_exp
+  _or: [evidence_bool_exp!]
+  caption: String_comparison_exp
+  description: String_comparison_exp
+  document: String_comparison_exp
+  friendlyName: String_comparison_exp
+  id: bigint_comparison_exp
+  report: report_bool_exp
+  reportId: bigint_comparison_exp
+  uploadDate: date_comparison_exp
+  uploadedById: bigint_comparison_exp
+  user: user_bool_exp
+}
+
+input reportedFinding_bool_exp {
+  _and: [reportedFinding_bool_exp!]
+  _not: reportedFinding_bool_exp
+  _or: [reportedFinding_bool_exp!]
+  addedAsBlank: Boolean_comparison_exp
+  affectedEntities: String_comparison_exp
+  assignedTo: user_bool_exp
+  assignedToId: bigint_comparison_exp
+  comments: reportedFindingNote_bool_exp
+  complete: Boolean_comparison_exp
+  cvssScore: float8_comparison_exp
+  cvssVector: String_comparison_exp
+  description: String_comparison_exp
+  extraFields: jsonb_comparison_exp
+  findingGuidance: String_comparison_exp
+  findingType: findingType_bool_exp
+  findingTypeId: bigint_comparison_exp
+  hostDetectionTechniques: String_comparison_exp
+  id: bigint_comparison_exp
+  impact: String_comparison_exp
+  mitigation: String_comparison_exp
+  networkDetectionTechniques: String_comparison_exp
+  position: Int_comparison_exp
+  references: String_comparison_exp
+  replication_steps: String_comparison_exp
+  report: report_bool_exp
+  reportId: bigint_comparison_exp
+  severity: findingSeverity_bool_exp
+  severityId: bigint_comparison_exp
+  title: String_comparison_exp
+}
+
+input reportedFindingNote_bool_exp {
+  _and: [reportedFindingNote_bool_exp!]
+  _not: reportedFindingNote_bool_exp
+  _or: [reportedFindingNote_bool_exp!]
+  finding: reportedFinding_bool_exp
+  findingId: bigint_comparison_exp
+  id: bigint_comparison_exp
+  note: String_comparison_exp
+  operatorId: bigint_comparison_exp
+  timestamp: date_comparison_exp
+  user: user_bool_exp
+}
+
+input findingType_bool_exp {
+  _and: [findingType_bool_exp!]
+  _not: findingType_bool_exp
+  _or: [findingType_bool_exp!]
+  findingType: String_comparison_exp
+  findings: finding_bool_exp
+  id: bigint_comparison_exp
+  reportedFindings: reportedFinding_bool_exp
+}
+
+input finding_bool_exp {
+  _and: [finding_bool_exp!]
+  _not: finding_bool_exp
+  _or: [finding_bool_exp!]
+  comments: findingNote_bool_exp
+  cvssScore: float8_comparison_exp
+  cvssVector: String_comparison_exp
+  description: String_comparison_exp
+  extraFields: jsonb_comparison_exp
+  findingGuidance: String_comparison_exp
+  findingTypeId: bigint_comparison_exp
+  hostDetectionTechniques: String_comparison_exp
+  id: bigint_comparison_exp
+  impact: String_comparison_exp
+  mitigation: String_comparison_exp
+  networkDetectionTechniques: String_comparison_exp
+  references: String_comparison_exp
+  replication_steps: String_comparison_exp
+  severity: findingSeverity_bool_exp
+  severityId: bigint_comparison_exp
+  title: String_comparison_exp
+  type: findingType_bool_exp
+}
+
+input findingNote_bool_exp {
+  _and: [findingNote_bool_exp!]
+  _not: findingNote_bool_exp
+  _or: [findingNote_bool_exp!]
+  finding: finding_bool_exp
+  findingId: bigint_comparison_exp
+  id: bigint_comparison_exp
+  note: String_comparison_exp
+  operatorId: bigint_comparison_exp
+  timestamp: date_comparison_exp
+  user: user_bool_exp
+}
+
+input findingSeverity_bool_exp {
+  _and: [findingSeverity_bool_exp!]
+  _not: findingSeverity_bool_exp
+  _or: [findingSeverity_bool_exp!]
+  color: String_comparison_exp
+  findings: finding_bool_exp
+  id: bigint_comparison_exp
+  reportedFindings: reportedFinding_bool_exp
+  severity: String_comparison_exp
+  weight: Int_comparison_exp
+}
+
+input reportedObservation_bool_exp {
+  _and: [reportedObservation_bool_exp!]
+  _not: reportedObservation_bool_exp
+  _or: [reportedObservation_bool_exp!]
+  added_as_blank: Boolean_comparison_exp
+  assigned_to_id: bigint_comparison_exp
+  asssignedTo: user_bool_exp
+  complete: Boolean_comparison_exp
+  description: String_comparison_exp
+  extraFields: jsonb_comparison_exp
+  id: bigint_comparison_exp
+  position: Int_comparison_exp
+  report: report_bool_exp
+  report_id: bigint_comparison_exp
+  title: String_comparison_exp
+}
+
+input docType_bool_exp {
+  _and: [docType_bool_exp!]
+  _not: docType_bool_exp
+  _or: [docType_bool_exp!]
+  docType: String_comparison_exp
+  extension: String_comparison_exp
+  id: bigint_comparison_exp
+  name: String_comparison_exp
+  templates: template_bool_exp
+}
+
+input projectInvite_bool_exp {
+  _and: [projectInvite_bool_exp!]
+  _not: projectInvite_bool_exp
+  _or: [projectInvite_bool_exp!]
+  assignments: projectAssignment_bool_exp
+  comment: String_comparison_exp
+  id: bigint_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  user: user_bool_exp
+  userId: bigint_comparison_exp
+}
+
+input projectNote_bool_exp {
+  _and: [projectNote_bool_exp!]
+  _not: projectNote_bool_exp
+  _or: [projectNote_bool_exp!]
+  id: bigint_comparison_exp
+  note: String_comparison_exp
+  operatorId: bigint_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  timestamp: date_comparison_exp
+  user: user_bool_exp
+}
+
+input projectContact_bool_exp {
+  _and: [projectContact_bool_exp!]
+  _not: projectContact_bool_exp
+  _or: [projectContact_bool_exp!]
+  description: String_comparison_exp
+  email: String_comparison_exp
+  id: bigint_comparison_exp
+  job_title: String_comparison_exp
+  name: String_comparison_exp
+  phone: String_comparison_exp
+  primary: Boolean_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  timezone: String_comparison_exp
+}
+
+input deconfliction_bool_exp {
+  _and: [deconfliction_bool_exp!]
+  _not: deconfliction_bool_exp
+  _or: [deconfliction_bool_exp!]
+  alertSource: String_comparison_exp
+  alertTimestamp: timestamptz_comparison_exp
+  createdAt: timestamptz_comparison_exp
+  deconflictionStatus: deconflictionStatus_bool_exp
+  description: String_comparison_exp
+  id: bigint_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  reportTimestamp: timestamptz_comparison_exp
+  responseTimestamp: timestamptz_comparison_exp
+  statusId: bigint_comparison_exp
+  title: String_comparison_exp
+}
+
+input timestamptz_comparison_exp {
+  _eq: timestamptz
+  _gt: timestamptz
+  _gte: timestamptz
+  _in: [timestamptz!]
+  _is_null: Boolean
+  _lt: timestamptz
+  _lte: timestamptz
+  _neq: timestamptz
+  _nin: [timestamptz!]
+}
+
+scalar timestamptz
+
+input deconflictionStatus_bool_exp {
+  _and: [deconflictionStatus_bool_exp!]
+  _not: deconflictionStatus_bool_exp
+  _or: [deconflictionStatus_bool_exp!]
+  deconflictions: deconfliction_bool_exp
+  id: bigint_comparison_exp
+  status: String_comparison_exp
+  weight: Int_comparison_exp
+}
+
+input time_comparison_exp {
+  _eq: time
+  _gt: time
+  _gte: time
+  _in: [time!]
+  _is_null: Boolean
+  _lt: time
+  _lte: time
+  _neq: time
+  _nin: [time!]
+}
+
+scalar time
+
+input objective_bool_exp {
+  _and: [objective_bool_exp!]
+  _not: objective_bool_exp
+  _or: [objective_bool_exp!]
+  complete: Boolean_comparison_exp
+  deadline: date_comparison_exp
+  description: String_comparison_exp
+  id: bigint_comparison_exp
+  markedComplete: date_comparison_exp
+  objective: String_comparison_exp
+  objectivePriority: objectivePriority_bool_exp
+  objectiveStatus: objectiveStatus_bool_exp
+  objectiveSubTasks: objectiveSubTask_bool_exp
+  position: Int_comparison_exp
+  priorityId: bigint_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  result: String_comparison_exp
+  statusId: bigint_comparison_exp
+}
+
+input objectivePriority_bool_exp {
+  _and: [objectivePriority_bool_exp!]
+  _not: objectivePriority_bool_exp
+  _or: [objectivePriority_bool_exp!]
+  id: bigint_comparison_exp
+  objectives: objective_bool_exp
+  priority: String_comparison_exp
+  weight: Int_comparison_exp
+}
+
+input objectiveStatus_bool_exp {
+  _and: [objectiveStatus_bool_exp!]
+  _not: objectiveStatus_bool_exp
+  _or: [objectiveStatus_bool_exp!]
+  id: bigint_comparison_exp
+  objectiveStatus: String_comparison_exp
+  objectiveSubTasks: objectiveSubTask_bool_exp
+  objectives: objective_bool_exp
+}
+
+input objectiveSubTask_bool_exp {
+  _and: [objectiveSubTask_bool_exp!]
+  _not: objectiveSubTask_bool_exp
+  _or: [objectiveSubTask_bool_exp!]
+  complete: Boolean_comparison_exp
+  deadline: date_comparison_exp
+  id: bigint_comparison_exp
+  markedComplete: date_comparison_exp
+  objective: objective_bool_exp
+  objectiveStatus: objectiveStatus_bool_exp
+  parentId: bigint_comparison_exp
+  statusId: bigint_comparison_exp
+  task: String_comparison_exp
+}
+
+input oplog_bool_exp {
+  _and: [oplog_bool_exp!]
+  _not: oplog_bool_exp
+  _or: [oplog_bool_exp!]
+  entries: oplogEntry_bool_exp
+  id: bigint_comparison_exp
+  mute_notifications: Boolean_comparison_exp
+  name: String_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  sanitizations: oplogSanitization_bool_exp
+}
+
+input oplogEntry_bool_exp {
+  _and: [oplogEntry_bool_exp!]
+  _not: oplogEntry_bool_exp
+  _or: [oplogEntry_bool_exp!]
+  command: String_comparison_exp
+  comments: String_comparison_exp
+  description: String_comparison_exp
+  destIp: String_comparison_exp
+  endDate: timestamptz_comparison_exp
+  entryIdentifier: String_comparison_exp
+  extraFields: jsonb_comparison_exp
+  id: bigint_comparison_exp
+  log: oplog_bool_exp
+  operatorName: String_comparison_exp
+  oplog: bigint_comparison_exp
+  output: String_comparison_exp
+  sourceIp: String_comparison_exp
+  startDate: timestamptz_comparison_exp
+  tool: String_comparison_exp
+  updatedAt: timestamptz_comparison_exp
+  userContext: String_comparison_exp
+}
+
+input oplogSanitization_bool_exp {
+  _and: [oplogSanitization_bool_exp!]
+  _not: oplogSanitization_bool_exp
+  _or: [oplogSanitization_bool_exp!]
+  fields: jsonb_comparison_exp
+  id: bigint_comparison_exp
+  oplog: oplog_bool_exp
+  oplogId: bigint_comparison_exp
+  sanitizedAt: timestamptz_comparison_exp
+  sanitizedBy: user_bool_exp
+  sanitizedById: bigint_comparison_exp
+  sanitizedByName: String_comparison_exp
+}
+
+input projectType_bool_exp {
+  _and: [projectType_bool_exp!]
+  _not: projectType_bool_exp
+  _or: [projectType_bool_exp!]
+  id: bigint_comparison_exp
+  projectType: String_comparison_exp
+  projects: project_bool_exp
+}
+
+input scope_bool_exp {
+  _and: [scope_bool_exp!]
+  _not: scope_bool_exp
+  _or: [scope_bool_exp!]
+  description: String_comparison_exp
+  disallowed: Boolean_comparison_exp
+  id: bigint_comparison_exp
+  name: String_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  requiresCaution: Boolean_comparison_exp
+  scope: String_comparison_exp
+}
+
+input target_bool_exp {
+  _and: [target_bool_exp!]
+  _not: target_bool_exp
+  _or: [target_bool_exp!]
+  compromised: Boolean_comparison_exp
+  description: String_comparison_exp
+  hostname: String_comparison_exp
+  id: bigint_comparison_exp
+  ipAddress: String_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+}
+
+input whitecard_bool_exp {
+  _and: [whitecard_bool_exp!]
+  _not: whitecard_bool_exp
+  _or: [whitecard_bool_exp!]
+  description: String_comparison_exp
+  id: bigint_comparison_exp
+  issued: timestamptz_comparison_exp
+  project: project_bool_exp
+  projectId: bigint_comparison_exp
+  title: String_comparison_exp
+}
+
+enum projectAssignment_select_column {
+  description
+  endDate
+  id
+  operatorId
+  projectId
+  roleId
+  startDate
+}
+
+input projectAssignment_order_by {
+  description: order_by
+  endDate: order_by
+  id: order_by
+  operatorId: order_by
+  project: project_order_by
+  projectId: order_by
+  projectRole: projectRole_order_by
+  roleId: order_by
+  startDate: order_by
+  user: user_order_by
+}
+
+input projectRole_order_by {
+  assignments_aggregate: projectAssignment_aggregate_order_by
+  id: order_by
+  position: order_by
+  projectRole: order_by
+}
+
+type client {
+  address: String!
+  codename: String!
+  comments(distinct_on: [clientNote_select_column!], limit: Int, offset: Int, order_by: [clientNote_order_by!], where: clientNote_bool_exp): [clientNote!]!
+  contacts(distinct_on: [clientContact_select_column!], limit: Int, offset: Int, order_by: [clientContact_order_by!], where: clientContact_bool_exp): [clientContact!]!
+  description: String!
+  domains(distinct_on: [domainCheckout_select_column!], limit: Int, offset: Int, order_by: [domainCheckout_order_by!], where: domainCheckout_bool_exp): [domainCheckout!]!
+  extraFields(path: String): jsonb!
+  id: bigint!
+  invites(distinct_on: [clientInvite_select_column!], limit: Int, offset: Int, order_by: [clientInvite_order_by!], where: clientInvite_bool_exp): [clientInvite!]!
+  logo: String
+  logo_height: Int
+  logo_width: Int
+  name: String!
+  projects(distinct_on: [project_select_column!], limit: Int, offset: Int, order_by: [project_order_by!], where: project_bool_exp): [project!]!
+  servers(distinct_on: [serverCheckout_select_column!], limit: Int, offset: Int, order_by: [serverCheckout_order_by!], where: serverCheckout_bool_exp): [serverCheckout!]!
+  shortName: String!
+  templates(distinct_on: [template_select_column!], limit: Int, offset: Int, order_by: [template_order_by!], where: template_bool_exp): [template!]!
+  timezone: String!
+}
+
+type clientNote {
+  client: client!
+  clientId: bigint!
+  id: bigint!
+  note: String!
+  operatorId: bigint
+  timestamp: date!
+  user: user
+}
+
+enum clientNote_select_column {
+  clientId
+  id
+  note
+  operatorId
+  timestamp
+}
+
+input clientNote_order_by {
+  client: client_order_by
+  clientId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+  user: user_order_by
+}
+
+type clientContact {
+  client: client!
+  clientId: bigint!
+  description: String!
+  email: String!
+  id: bigint!
+  jobTitle: String!
+  name: String!
+  phone: String!
+  primary: Boolean!
+  timezone: String!
+}
+
+enum clientContact_select_column {
+  clientId
+  description
+  email
+  id
+  jobTitle
+  name
+  phone
+  primary
+  timezone
+}
+
+input clientContact_order_by {
+  client: client_order_by
+  clientId: order_by
+  description: order_by
+  email: order_by
+  id: order_by
+  jobTitle: order_by
+  name: order_by
+  phone: order_by
+  primary: order_by
+  timezone: order_by
+}
+
+type domainCheckout {
+  activityType: activityType!
+  activityTypeId: bigint!
+  client: client!
+  clientId: bigint!
+  description: String!
+  domain: domain!
+  domainId: bigint!
+  domainServerConnections(distinct_on: [domainServerConnection_select_column!], limit: Int, offset: Int, order_by: [domainServerConnection_order_by!], where: domainServerConnection_bool_exp): [domainServerConnection!]!
+  endDate: date!
+  id: bigint!
+  operatorId: bigint
+  project: project
+  projectId: bigint
+  startDate: date!
+  user: user
+}
+
+type activityType {
+  activity: String!
+  cloudServers(distinct_on: [cloudServer_select_column!], limit: Int, offset: Int, order_by: [cloudServer_order_by!], where: cloudServer_bool_exp): [cloudServer!]!
+  domains(distinct_on: [domainCheckout_select_column!], limit: Int, offset: Int, order_by: [domainCheckout_order_by!], where: domainCheckout_bool_exp): [domainCheckout!]!
+  id: bigint!
+  staticServers(distinct_on: [serverCheckout_select_column!], limit: Int, offset: Int, order_by: [serverCheckout_order_by!], where: serverCheckout_bool_exp): [serverCheckout!]!
+}
+
+type cloudServer {
+  activityType: activityType!
+  activityTypeId: bigint!
+  auxAddress: [inet!]
+  description: String!
+  domainServerConnections(distinct_on: [domainServerConnection_select_column!], limit: Int, offset: Int, order_by: [domainServerConnection_order_by!], where: domainServerConnection_bool_exp): [domainServerConnection!]!
+  id: bigint!
+  ipAddress: inet!
+  name: String!
+  operatorId: bigint
+  project: project
+  projectId: bigint
+  serverProvider: serverProvider
+  serverProviderId: bigint
+  serverRole: serverRole!
+  serverRoleId: bigint!
+  user: user
+}
+
+type domainServerConnection {
+  cloudServer: cloudServer
+  domain: domainCheckout!
+  domainId: bigint!
+  endpoint: String!
+  id: bigint!
+  project: project!
+  projectId: bigint!
+  staticServer: serverCheckout
+  staticServerId: bigint
+  subdomain: String!
+  transientServerId: bigint
+}
+
+type serverCheckout {
+  activityType: activityType!
+  activityTypeId: bigint!
+  client: client!
+  clientId: bigint!
+  description: String!
+  domainServerConnections(distinct_on: [domainServerConnection_select_column!], limit: Int, offset: Int, order_by: [domainServerConnection_order_by!], where: domainServerConnection_bool_exp): [domainServerConnection!]!
+  endDate: date!
+  id: bigint!
+  operatorId: bigint
+  project: project
+  projectId: bigint
+  server: staticServer!
+  serverId: bigint!
+  serverRole: serverRole!
+  serverRoleId: bigint!
+  startDate: date!
+  user: user
+}
+
+enum domainServerConnection_select_column {
+  domainId
+  endpoint
+  id
+  projectId
+  staticServerId
+  subdomain
+  transientServerId
+}
+
+input domainServerConnection_order_by {
+  cloudServer: cloudServer_order_by
+  domain: domainCheckout_order_by
+  domainId: order_by
+  endpoint: order_by
+  id: order_by
+  project: project_order_by
+  projectId: order_by
+  staticServer: serverCheckout_order_by
+  staticServerId: order_by
+  subdomain: order_by
+  transientServerId: order_by
+}
+
+input cloudServer_order_by {
+  activityType: activityType_order_by
+  activityTypeId: order_by
+  auxAddress: order_by
+  description: order_by
+  domainServerConnections_aggregate: domainServerConnection_aggregate_order_by
+  id: order_by
+  ipAddress: order_by
+  name: order_by
+  operatorId: order_by
+  project: project_order_by
+  projectId: order_by
+  serverProvider: serverProvider_order_by
+  serverProviderId: order_by
+  serverRole: serverRole_order_by
+  serverRoleId: order_by
+  user: user_order_by
+}
+
+input activityType_order_by {
+  activity: order_by
+  cloudServers_aggregate: cloudServer_aggregate_order_by
+  domains_aggregate: domainCheckout_aggregate_order_by
+  id: order_by
+  staticServers_aggregate: serverCheckout_aggregate_order_by
+}
+
+input serverProvider_order_by {
+  cloudServers_aggregate: cloudServer_aggregate_order_by
+  id: order_by
+  serverProvider: order_by
+  staticServers_aggregate: staticServer_aggregate_order_by
+}
+
+input serverRole_order_by {
+  cloudServers_aggregate: cloudServer_aggregate_order_by
+  id: order_by
+  serverRole: order_by
+  staticServers_aggregate: serverCheckout_aggregate_order_by
+}
+
+input domainCheckout_order_by {
+  activityType: activityType_order_by
+  activityTypeId: order_by
+  client: client_order_by
+  clientId: order_by
+  description: order_by
+  domain: domain_order_by
+  domainId: order_by
+  domainServerConnections_aggregate: domainServerConnection_aggregate_order_by
+  endDate: order_by
+  id: order_by
+  operatorId: order_by
+  project: project_order_by
+  projectId: order_by
+  startDate: order_by
+  user: user_order_by
+}
+
+input domain_order_by {
+  autoRenew: order_by
+  burned_explanation: order_by
+  categorization: order_by
+  checkouts_aggregate: domainCheckout_aggregate_order_by
+  comments_aggregate: domainNote_aggregate_order_by
+  creation: order_by
+  description: order_by
+  dns: order_by
+  domainStatus: domainStatus_order_by
+  domainStatusId: order_by
+  expiration: order_by
+  expired: order_by
+  extraFields: order_by
+  healthStatus: healthStatus_order_by
+  healthStatusId: order_by
+  id: order_by
+  lastHealthCheck: order_by
+  lastUsedById: order_by
+  name: order_by
+  registrar: order_by
+  resetDns: order_by
+  user: user_order_by
+  vtPermalink: order_by
+  whoisStatus: whoisStatus_order_by
+  whoisStatusId: order_by
+}
+
+input domainStatus_order_by {
+  domainStatus: order_by
+  domains_aggregate: domain_aggregate_order_by
+  id: order_by
+}
+
+input healthStatus_order_by {
+  domains_aggregate: domain_aggregate_order_by
+  healthStatus: order_by
+  id: order_by
+}
+
+input whoisStatus_order_by {
+  domains_aggregate: domain_aggregate_order_by
+  id: order_by
+  whoisStatus: order_by
+}
+
+input serverCheckout_order_by {
+  activityType: activityType_order_by
+  activityTypeId: order_by
+  client: client_order_by
+  clientId: order_by
+  description: order_by
+  domainServerConnections_aggregate: domainServerConnection_aggregate_order_by
+  endDate: order_by
+  id: order_by
+  operatorId: order_by
+  project: project_order_by
+  projectId: order_by
+  server: staticServer_order_by
+  serverId: order_by
+  serverRole: serverRole_order_by
+  serverRoleId: order_by
+  startDate: order_by
+  user: user_order_by
+}
+
+input staticServer_order_by {
+  auxServerAddresses_aggregate: auxServerAddresses_aggregate_order_by
+  checkouts_aggregate: serverCheckout_aggregate_order_by
+  comments_aggregate: serverNote_aggregate_order_by
+  description: order_by
+  extraFields: order_by
+  id: order_by
+  ipAddress: order_by
+  lastUsedById: order_by
+  name: order_by
+  serverProvider: serverProvider_order_by
+  serverProviderId: order_by
+  serverStatus: serverStatus_order_by
+  serverStatusId: order_by
+  user: user_order_by
+}
+
+input auxServerAddresses_aggregate_order_by {
+  avg: auxServerAddresses_avg_order_by
+  count: order_by
+  max: auxServerAddresses_max_order_by
+  min: auxServerAddresses_min_order_by
+  stddev: auxServerAddresses_stddev_order_by
+  stddev_pop: auxServerAddresses_stddev_pop_order_by
+  stddev_samp: auxServerAddresses_stddev_samp_order_by
+  sum: auxServerAddresses_sum_order_by
+  var_pop: auxServerAddresses_var_pop_order_by
+  var_samp: auxServerAddresses_var_samp_order_by
+  variance: auxServerAddresses_variance_order_by
+}
+
+input auxServerAddresses_avg_order_by {
+  id: order_by
+  staticServerId: order_by
+}
+
+input auxServerAddresses_max_order_by {
+  id: order_by
+  staticServerId: order_by
+}
+
+input auxServerAddresses_min_order_by {
+  id: order_by
+  staticServerId: order_by
+}
+
+input auxServerAddresses_stddev_order_by {
+  id: order_by
+  staticServerId: order_by
+}
+
+input auxServerAddresses_stddev_pop_order_by {
+  id: order_by
+  staticServerId: order_by
+}
+
+input auxServerAddresses_stddev_samp_order_by {
+  id: order_by
+  staticServerId: order_by
+}
+
+input auxServerAddresses_sum_order_by {
+  id: order_by
+  staticServerId: order_by
+}
+
+input auxServerAddresses_var_pop_order_by {
+  id: order_by
+  staticServerId: order_by
+}
+
+input auxServerAddresses_var_samp_order_by {
+  id: order_by
+  staticServerId: order_by
+}
+
+input auxServerAddresses_variance_order_by {
+  id: order_by
+  staticServerId: order_by
+}
+
+input serverStatus_order_by {
+  id: order_by
+  serverStatus: order_by
+  servers_aggregate: staticServer_aggregate_order_by
+}
+
+type staticServer {
+  auxServerAddresses(distinct_on: [auxServerAddresses_select_column!], limit: Int, offset: Int, order_by: [auxServerAddresses_order_by!], where: auxServerAddresses_bool_exp): [auxServerAddresses!]!
+  checkouts(distinct_on: [serverCheckout_select_column!], limit: Int, offset: Int, order_by: [serverCheckout_order_by!], where: serverCheckout_bool_exp): [serverCheckout!]!
+  comments(distinct_on: [serverNote_select_column!], limit: Int, offset: Int, order_by: [serverNote_order_by!], where: serverNote_bool_exp): [serverNote!]!
+  description: String!
+  extraFields(path: String): jsonb!
+  id: bigint!
+  ipAddress: inet!
+  lastUsedById: bigint
+  name: String!
+  serverProvider: serverProvider
+  serverProviderId: bigint
+  serverStatus: serverStatus
+  serverStatusId: bigint
+  user: user
+}
+
+type auxServerAddresses {
+  id: bigint!
+  ipAddress: inet
+  primary: Boolean!
+  server: staticServer!
+  staticServerId: bigint!
+}
+
+enum auxServerAddresses_select_column {
+  id
+  ipAddress
+  primary
+  staticServerId
+}
+
+input auxServerAddresses_order_by {
+  id: order_by
+  ipAddress: order_by
+  primary: order_by
+  server: staticServer_order_by
+  staticServerId: order_by
+}
+
+enum serverCheckout_select_column {
+  activityTypeId
+  clientId
+  description
+  endDate
+  id
+  operatorId
+  projectId
+  serverId
+  serverRoleId
+  startDate
+}
+
+type serverNote {
+  id: bigint!
+  note: String!
+  operatorId: bigint
+  serverId: bigint!
+  staticServer: staticServer!
+  timestamp: date!
+  user: user
+}
+
+enum serverNote_select_column {
+  id
+  note
+  operatorId
+  serverId
+  timestamp
+}
+
+input serverNote_order_by {
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  serverId: order_by
+  staticServer: staticServer_order_by
+  timestamp: order_by
+  user: user_order_by
+}
+
+type serverProvider {
+  cloudServers(distinct_on: [cloudServer_select_column!], limit: Int, offset: Int, order_by: [cloudServer_order_by!], where: cloudServer_bool_exp): [cloudServer!]!
+  id: bigint!
+  serverProvider: String!
+  staticServers(distinct_on: [staticServer_select_column!], limit: Int, offset: Int, order_by: [staticServer_order_by!], where: staticServer_bool_exp): [staticServer!]!
+}
+
+enum cloudServer_select_column {
+  activityTypeId
+  auxAddress
+  description
+  id
+  ipAddress
+  name
+  operatorId
+  projectId
+  serverProviderId
+  serverRoleId
+}
+
+enum staticServer_select_column {
+  description
+  extraFields
+  id
+  ipAddress
+  lastUsedById
+  name
+  serverProviderId
+  serverStatusId
+}
+
+type serverStatus {
+  id: bigint!
+  serverStatus: String!
+  servers(distinct_on: [staticServer_select_column!], limit: Int, offset: Int, order_by: [staticServer_order_by!], where: staticServer_bool_exp): [staticServer!]!
+}
+
+type serverRole {
+  cloudServers(distinct_on: [cloudServer_select_column!], limit: Int, offset: Int, order_by: [cloudServer_order_by!], where: cloudServer_bool_exp): [cloudServer!]!
+  id: bigint!
+  serverRole: String!
+  staticServers(distinct_on: [serverCheckout_select_column!], limit: Int, offset: Int, order_by: [serverCheckout_order_by!], where: serverCheckout_bool_exp): [serverCheckout!]!
+}
+
+enum domainCheckout_select_column {
+  activityTypeId
+  clientId
+  description
+  domainId
+  endDate
+  id
+  operatorId
+  projectId
+  startDate
+}
+
+type domain {
+  autoRenew: Boolean!
+  burned_explanation: String!
+  categorization(path: String): jsonb
+  checkouts(distinct_on: [domainCheckout_select_column!], limit: Int, offset: Int, order_by: [domainCheckout_order_by!], where: domainCheckout_bool_exp): [domainCheckout!]!
+  comments(distinct_on: [domainNote_select_column!], limit: Int, offset: Int, order_by: [domainNote_order_by!], where: domainNote_bool_exp): [domainNote!]!
+  creation: date!
+  description: String!
+  dns(path: String): jsonb
+  domainStatus: domainStatus
+  domainStatusId: bigint
+  expiration: date!
+  expired: Boolean!
+  extraFields(path: String): jsonb!
+  healthStatus: healthStatus
+  healthStatusId: bigint
+  id: bigint!
+  lastHealthCheck: date
+  lastUsedById: bigint
+  name: String!
+  registrar: String!
+  resetDns: Boolean!
+  user: user
+  vtPermalink: String!
+  whoisStatus: whoisStatus
+  whoisStatusId: bigint
+}
+
+type domainNote {
+  domain: domain!
+  domainId: bigint!
+  id: bigint!
+  note: String!
+  operatorId: bigint
+  timestamp: date!
+  user: user
+}
+
+enum domainNote_select_column {
+  domainId
+  id
+  note
+  operatorId
+  timestamp
+}
+
+input domainNote_order_by {
+  domain: domain_order_by
+  domainId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+  user: user_order_by
+}
+
+type domainStatus {
+  domainStatus: String!
+  domains(distinct_on: [domain_select_column!], limit: Int, offset: Int, order_by: [domain_order_by!], where: domain_bool_exp): [domain!]!
+  id: bigint!
+}
+
+enum domain_select_column {
+  autoRenew
+  burned_explanation
+  categorization
+  creation
+  description
+  dns
+  domainStatusId
+  expiration
+  expired
+  extraFields
+  healthStatusId
+  id
+  lastHealthCheck
+  lastUsedById
+  name
+  registrar
+  resetDns
+  vtPermalink
+  whoisStatusId
+}
+
+type healthStatus {
+  domains(distinct_on: [domain_select_column!], limit: Int, offset: Int, order_by: [domain_order_by!], where: domain_bool_exp): [domain!]!
+  healthStatus: String!
+  id: bigint!
+}
+
+type whoisStatus {
+  domains(distinct_on: [domain_select_column!], limit: Int, offset: Int, order_by: [domain_order_by!], where: domain_bool_exp): [domain!]!
+  id: bigint!
+  whoisStatus: String!
+}
+
+type clientInvite {
+  client: client!
+  clientId: bigint!
+  comment: String!
+  id: bigint!
+  projects(distinct_on: [project_select_column!], limit: Int, offset: Int, order_by: [project_order_by!], where: project_bool_exp): [project!]!
+  user: user!
+  userId: bigint!
+}
+
+enum project_select_column {
+  bloodhound_api_root_url
+  bloodhound_results
+  clientId
+  codename
+  collab_note
+  complete
+  description
+  endDate
+  endTime
+  extraFields
+  id
+  operatorId
+  projectTypeId
+  slackChannel
+  startDate
+  startTime
+  timezone
+}
+
+enum clientInvite_select_column {
+  clientId
+  comment
+  id
+  userId
+}
+
+input clientInvite_order_by {
+  client: client_order_by
+  clientId: order_by
+  comment: order_by
+  id: order_by
+  projects_aggregate: project_aggregate_order_by
+  user: user_order_by
+  userId: order_by
+}
+
+type template {
+  bloodhoundHeadingOffset: smallint!
+  changelog: String!
+  client: client
+  clientId: bigint
+  commandcenterReportconfigurationsByDefaultPptxTemplateId(distinct_on: [reportConfiguration_select_column!], limit: Int, offset: Int, order_by: [reportConfiguration_order_by!], where: reportConfiguration_bool_exp): [reportConfiguration!]!
+  commandcenter_reportconfigurations(distinct_on: [reportConfiguration_select_column!], limit: Int, offset: Int, order_by: [reportConfiguration_order_by!], where: reportConfiguration_bool_exp): [reportConfiguration!]!
+  containsBloodhoundData: Boolean!
+  description: String!
+  docTypeId: bigint
+  document: String!
+  docxTemplates(distinct_on: [report_select_column!], limit: Int, offset: Int, order_by: [report_order_by!], where: report_bool_exp): [report!]!
+  evidenceImageAlignment: String!
+  evidenceImageWidth: float8
+  filename_override: String!
+  id: bigint!
+  landscape: Boolean!
+  lastUpdate: date!
+  lintResult(path: String): jsonb
+  name: String!
+  pStyle: String!
+  pptxTemplates(distinct_on: [report_select_column!], limit: Int, offset: Int, order_by: [report_order_by!], where: report_bool_exp): [report!]!
+  protected: Boolean!
+  reporting_doctype: docType
+  uploadDate: date!
+  uploadedById: bigint
+  user: user
+}
+
+type reportConfiguration {
+  borderColor: String!
+  borderWeight: Int!
+  default_cvss_version: String!
+  docxTemplate: template
+  docxTemplateId: bigint
+  enableBorders: Boolean!
+  evidence_image_alignment: String!
+  evidence_image_width: float8
+  figure_caption_location: String!
+  id: bigint!
+  labelFigure: String!
+  labelTable: String!
+  outline_tags: String!
+  pptxTemplate: template
+  pptxTemplateId: bigint
+  prefixFigure: String!
+  prefixTable: String!
+  project_filename: String!
+  report_filename: String!
+  table_caption_location: String!
+  target_delivery_date: Int!
+  title_case_captions: Boolean!
+  title_case_exceptions: String!
+}
+
+enum reportConfiguration_select_column {
+  borderColor
+  borderWeight
+  default_cvss_version
+  docxTemplateId
+  enableBorders
+  evidence_image_alignment
+  evidence_image_width
+  figure_caption_location
+  id
+  labelFigure
+  labelTable
+  outline_tags
+  pptxTemplateId
+  prefixFigure
+  prefixTable
+  project_filename
+  report_filename
+  table_caption_location
+  target_delivery_date
+  title_case_captions
+  title_case_exceptions
+}
+
+input reportConfiguration_order_by {
+  borderColor: order_by
+  borderWeight: order_by
+  default_cvss_version: order_by
+  docxTemplate: template_order_by
+  docxTemplateId: order_by
+  enableBorders: order_by
+  evidence_image_alignment: order_by
+  evidence_image_width: order_by
+  figure_caption_location: order_by
+  id: order_by
+  labelFigure: order_by
+  labelTable: order_by
+  outline_tags: order_by
+  pptxTemplate: template_order_by
+  pptxTemplateId: order_by
+  prefixFigure: order_by
+  prefixTable: order_by
+  project_filename: order_by
+  report_filename: order_by
+  table_caption_location: order_by
+  target_delivery_date: order_by
+  title_case_captions: order_by
+  title_case_exceptions: order_by
+}
+
+input template_order_by {
+  bloodhoundHeadingOffset: order_by
+  changelog: order_by
+  client: client_order_by
+  clientId: order_by
+  commandcenterReportconfigurationsByDefaultPptxTemplateId_aggregate: reportConfiguration_aggregate_order_by
+  commandcenter_reportconfigurations_aggregate: reportConfiguration_aggregate_order_by
+  containsBloodhoundData: order_by
+  description: order_by
+  docTypeId: order_by
+  document: order_by
+  docxTemplates_aggregate: report_aggregate_order_by
+  evidenceImageAlignment: order_by
+  evidenceImageWidth: order_by
+  filename_override: order_by
+  id: order_by
+  landscape: order_by
+  lastUpdate: order_by
+  lintResult: order_by
+  name: order_by
+  pStyle: order_by
+  pptxTemplates_aggregate: report_aggregate_order_by
+  protected: order_by
+  reporting_doctype: docType_order_by
+  uploadDate: order_by
+  uploadedById: order_by
+  user: user_order_by
+}
+
+input reportConfiguration_aggregate_order_by {
+  avg: reportConfiguration_avg_order_by
+  count: order_by
+  max: reportConfiguration_max_order_by
+  min: reportConfiguration_min_order_by
+  stddev: reportConfiguration_stddev_order_by
+  stddev_pop: reportConfiguration_stddev_pop_order_by
+  stddev_samp: reportConfiguration_stddev_samp_order_by
+  sum: reportConfiguration_sum_order_by
+  var_pop: reportConfiguration_var_pop_order_by
+  var_samp: reportConfiguration_var_samp_order_by
+  variance: reportConfiguration_variance_order_by
+}
+
+input reportConfiguration_avg_order_by {
+  borderWeight: order_by
+  docxTemplateId: order_by
+  evidence_image_width: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  target_delivery_date: order_by
+}
+
+input reportConfiguration_max_order_by {
+  borderColor: order_by
+  borderWeight: order_by
+  default_cvss_version: order_by
+  docxTemplateId: order_by
+  evidence_image_alignment: order_by
+  evidence_image_width: order_by
+  figure_caption_location: order_by
+  id: order_by
+  labelFigure: order_by
+  labelTable: order_by
+  outline_tags: order_by
+  pptxTemplateId: order_by
+  prefixFigure: order_by
+  prefixTable: order_by
+  project_filename: order_by
+  report_filename: order_by
+  table_caption_location: order_by
+  target_delivery_date: order_by
+  title_case_exceptions: order_by
+}
+
+input reportConfiguration_min_order_by {
+  borderColor: order_by
+  borderWeight: order_by
+  default_cvss_version: order_by
+  docxTemplateId: order_by
+  evidence_image_alignment: order_by
+  evidence_image_width: order_by
+  figure_caption_location: order_by
+  id: order_by
+  labelFigure: order_by
+  labelTable: order_by
+  outline_tags: order_by
+  pptxTemplateId: order_by
+  prefixFigure: order_by
+  prefixTable: order_by
+  project_filename: order_by
+  report_filename: order_by
+  table_caption_location: order_by
+  target_delivery_date: order_by
+  title_case_exceptions: order_by
+}
+
+input reportConfiguration_stddev_order_by {
+  borderWeight: order_by
+  docxTemplateId: order_by
+  evidence_image_width: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  target_delivery_date: order_by
+}
+
+input reportConfiguration_stddev_pop_order_by {
+  borderWeight: order_by
+  docxTemplateId: order_by
+  evidence_image_width: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  target_delivery_date: order_by
+}
+
+input reportConfiguration_stddev_samp_order_by {
+  borderWeight: order_by
+  docxTemplateId: order_by
+  evidence_image_width: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  target_delivery_date: order_by
+}
+
+input reportConfiguration_sum_order_by {
+  borderWeight: order_by
+  docxTemplateId: order_by
+  evidence_image_width: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  target_delivery_date: order_by
+}
+
+input reportConfiguration_var_pop_order_by {
+  borderWeight: order_by
+  docxTemplateId: order_by
+  evidence_image_width: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  target_delivery_date: order_by
+}
+
+input reportConfiguration_var_samp_order_by {
+  borderWeight: order_by
+  docxTemplateId: order_by
+  evidence_image_width: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  target_delivery_date: order_by
+}
+
+input reportConfiguration_variance_order_by {
+  borderWeight: order_by
+  docxTemplateId: order_by
+  evidence_image_width: order_by
+  id: order_by
+  pptxTemplateId: order_by
+  target_delivery_date: order_by
+}
+
+input docType_order_by {
+  docType: order_by
+  extension: order_by
+  id: order_by
+  name: order_by
+  templates_aggregate: template_aggregate_order_by
+}
+
+type report {
+  archived: Boolean!
+  complete: Boolean!
+  createdById: bigint
+  creation: date!
+  delivered: Boolean!
+  docxTemplate: template
+  docxTemplateId: bigint
+  evidence(distinct_on: [evidence_select_column!], limit: Int, offset: Int, order_by: [evidence_order_by!], where: evidence_bool_exp): [evidence!]!
+  extraFields(path: String): jsonb!
+  findings(distinct_on: [reportedFinding_select_column!], limit: Int, offset: Int, order_by: [reportedFinding_order_by!], where: reportedFinding_bool_exp): [reportedFinding!]!
+  id: bigint!
+  include_bloodhound_data: Boolean!
+  last_update: date!
+  observations(distinct_on: [reportedObservation_select_column!], limit: Int, offset: Int, order_by: [reportedObservation_order_by!], where: reportedObservation_bool_exp): [reportedObservation!]!
+  pptxTemplate: template
+  pptxTemplateId: bigint
+  project: project!
+  projectId: bigint!
+  title: String!
+  user: user
+}
+
+type evidence {
+  caption: String!
+  description: String!
+  document: String!
+  friendlyName: String!
+  id: bigint!
+  report: report!
+  reportId: bigint!
+  uploadDate: date!
+  uploadedById: bigint
+  user: user
+}
+
+enum evidence_select_column {
+  caption
+  description
+  document
+  friendlyName
+  id
+  reportId
+  uploadDate
+  uploadedById
+}
+
+input evidence_order_by {
+  caption: order_by
+  description: order_by
+  document: order_by
+  friendlyName: order_by
+  id: order_by
+  report: report_order_by
+  reportId: order_by
+  uploadDate: order_by
+  uploadedById: order_by
+  user: user_order_by
+}
+
+input report_order_by {
+  archived: order_by
+  complete: order_by
+  createdById: order_by
+  creation: order_by
+  delivered: order_by
+  docxTemplate: template_order_by
+  docxTemplateId: order_by
+  evidence_aggregate: evidence_aggregate_order_by
+  extraFields: order_by
+  findings_aggregate: reportedFinding_aggregate_order_by
+  id: order_by
+  include_bloodhound_data: order_by
+  last_update: order_by
+  observations_aggregate: reportedObservation_aggregate_order_by
+  pptxTemplate: template_order_by
+  pptxTemplateId: order_by
+  project: project_order_by
+  projectId: order_by
+  title: order_by
+  user: user_order_by
+}
+
+type reportedFinding {
+  addedAsBlank: Boolean!
+  affectedEntities: String!
+  assignedTo: user
+  assignedToId: bigint
+  comments(distinct_on: [reportedFindingNote_select_column!], limit: Int, offset: Int, order_by: [reportedFindingNote_order_by!], where: reportedFindingNote_bool_exp): [reportedFindingNote!]!
+  complete: Boolean!
+  cvssScore: float8
+  cvssVector: String!
+  description: String!
+  extraFields(path: String): jsonb!
+  findingGuidance: String!
+  findingType: findingType!
+  findingTypeId: bigint!
+  hostDetectionTechniques: String!
+  id: bigint!
+  impact: String!
+  mitigation: String!
+  networkDetectionTechniques: String!
+  position: Int!
+  references: String!
+  replication_steps: String!
+  report: report
+  reportId: bigint
+  severity: findingSeverity!
+  severityId: bigint!
+  title: String!
+}
+
+type reportedFindingNote {
+  finding: reportedFinding!
+  findingId: bigint!
+  id: bigint!
+  note: String!
+  operatorId: bigint
+  timestamp: date!
+  user: user
+}
+
+enum reportedFindingNote_select_column {
+  findingId
+  id
+  note
+  operatorId
+  timestamp
+}
+
+input reportedFindingNote_order_by {
+  finding: reportedFinding_order_by
+  findingId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+  user: user_order_by
+}
+
+input reportedFinding_order_by {
+  addedAsBlank: order_by
+  affectedEntities: order_by
+  assignedTo: user_order_by
+  assignedToId: order_by
+  comments_aggregate: reportedFindingNote_aggregate_order_by
+  complete: order_by
+  cvssScore: order_by
+  cvssVector: order_by
+  description: order_by
+  extraFields: order_by
+  findingGuidance: order_by
+  findingType: findingType_order_by
+  findingTypeId: order_by
+  hostDetectionTechniques: order_by
+  id: order_by
+  impact: order_by
+  mitigation: order_by
+  networkDetectionTechniques: order_by
+  position: order_by
+  references: order_by
+  replication_steps: order_by
+  report: report_order_by
+  reportId: order_by
+  severity: findingSeverity_order_by
+  severityId: order_by
+  title: order_by
+}
+
+input findingType_order_by {
+  findingType: order_by
+  findings_aggregate: finding_aggregate_order_by
+  id: order_by
+  reportedFindings_aggregate: reportedFinding_aggregate_order_by
+}
+
+input finding_aggregate_order_by {
+  avg: finding_avg_order_by
+  count: order_by
+  max: finding_max_order_by
+  min: finding_min_order_by
+  stddev: finding_stddev_order_by
+  stddev_pop: finding_stddev_pop_order_by
+  stddev_samp: finding_stddev_samp_order_by
+  sum: finding_sum_order_by
+  var_pop: finding_var_pop_order_by
+  var_samp: finding_var_samp_order_by
+  variance: finding_variance_order_by
+}
+
+input finding_avg_order_by {
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  severityId: order_by
+}
+
+input finding_max_order_by {
+  cvssScore: order_by
+  cvssVector: order_by
+  description: order_by
+  findingGuidance: order_by
+  findingTypeId: order_by
+  hostDetectionTechniques: order_by
+  id: order_by
+  impact: order_by
+  mitigation: order_by
+  networkDetectionTechniques: order_by
+  references: order_by
+  replication_steps: order_by
+  severityId: order_by
+  title: order_by
+}
+
+input finding_min_order_by {
+  cvssScore: order_by
+  cvssVector: order_by
+  description: order_by
+  findingGuidance: order_by
+  findingTypeId: order_by
+  hostDetectionTechniques: order_by
+  id: order_by
+  impact: order_by
+  mitigation: order_by
+  networkDetectionTechniques: order_by
+  references: order_by
+  replication_steps: order_by
+  severityId: order_by
+  title: order_by
+}
+
+input finding_stddev_order_by {
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  severityId: order_by
+}
+
+input finding_stddev_pop_order_by {
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  severityId: order_by
+}
+
+input finding_stddev_samp_order_by {
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  severityId: order_by
+}
+
+input finding_sum_order_by {
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  severityId: order_by
+}
+
+input finding_var_pop_order_by {
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  severityId: order_by
+}
+
+input finding_var_samp_order_by {
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  severityId: order_by
+}
+
+input finding_variance_order_by {
+  cvssScore: order_by
+  findingTypeId: order_by
+  id: order_by
+  severityId: order_by
+}
+
+input findingSeverity_order_by {
+  color: order_by
+  findings_aggregate: finding_aggregate_order_by
+  id: order_by
+  reportedFindings_aggregate: reportedFinding_aggregate_order_by
+  severity: order_by
+  weight: order_by
+}
+
+type findingType {
+  findingType: String!
+  findings(distinct_on: [finding_select_column!], limit: Int, offset: Int, order_by: [finding_order_by!], where: finding_bool_exp): [finding!]!
+  id: bigint!
+  reportedFindings(distinct_on: [reportedFinding_select_column!], limit: Int, offset: Int, order_by: [reportedFinding_order_by!], where: reportedFinding_bool_exp): [reportedFinding!]!
+}
+
+enum finding_select_column {
+  cvssScore
+  cvssVector
+  description
+  extraFields
+  findingGuidance
+  findingTypeId
+  hostDetectionTechniques
+  id
+  impact
+  mitigation
+  networkDetectionTechniques
+  references
+  replication_steps
+  severityId
+  title
+}
+
+input finding_order_by {
+  comments_aggregate: findingNote_aggregate_order_by
+  cvssScore: order_by
+  cvssVector: order_by
+  description: order_by
+  extraFields: order_by
+  findingGuidance: order_by
+  findingTypeId: order_by
+  hostDetectionTechniques: order_by
+  id: order_by
+  impact: order_by
+  mitigation: order_by
+  networkDetectionTechniques: order_by
+  references: order_by
+  replication_steps: order_by
+  severity: findingSeverity_order_by
+  severityId: order_by
+  title: order_by
+  type: findingType_order_by
+}
+
+enum reportedFinding_select_column {
+  addedAsBlank
+  affectedEntities
+  assignedToId
+  complete
+  cvssScore
+  cvssVector
+  description
+  extraFields
+  findingGuidance
+  findingTypeId
+  hostDetectionTechniques
+  id
+  impact
+  mitigation
+  networkDetectionTechniques
+  position
+  references
+  replication_steps
+  reportId
+  severityId
+  title
+}
+
+type findingSeverity {
+  color: String!
+  findings(distinct_on: [finding_select_column!], limit: Int, offset: Int, order_by: [finding_order_by!], where: finding_bool_exp): [finding!]!
+  id: bigint!
+  reportedFindings(distinct_on: [reportedFinding_select_column!], limit: Int, offset: Int, order_by: [reportedFinding_order_by!], where: reportedFinding_bool_exp): [reportedFinding!]!
+  severity: String!
+  weight: Int!
+}
+
+type reportedObservation {
+  added_as_blank: Boolean!
+  assigned_to_id: bigint
+  asssignedTo: user
+  complete: Boolean!
+  description: String!
+  extraFields(path: String): jsonb!
+  id: bigint!
+  position: Int!
+  report: report
+  report_id: bigint
+  title: String!
+}
+
+enum reportedObservation_select_column {
+  added_as_blank
+  assigned_to_id
+  complete
+  description
+  extraFields
+  id
+  position
+  report_id
+  title
+}
+
+input reportedObservation_order_by {
+  added_as_blank: order_by
+  assigned_to_id: order_by
+  asssignedTo: user_order_by
+  complete: order_by
+  description: order_by
+  extraFields: order_by
+  id: order_by
+  position: order_by
+  report: report_order_by
+  report_id: order_by
+  title: order_by
+}
+
+enum report_select_column {
+  archived
+  complete
+  createdById
+  creation
+  delivered
+  docxTemplateId
+  extraFields
+  id
+  include_bloodhound_data
+  last_update
+  pptxTemplateId
+  projectId
+  title
+}
+
+type docType {
+  docType: String!
+  extension: String!
+  id: bigint!
+  name: String!
+  templates(distinct_on: [template_select_column!], limit: Int, offset: Int, order_by: [template_order_by!], where: template_bool_exp): [template!]!
+}
+
+enum template_select_column {
+  bloodhoundHeadingOffset
+  changelog
+  clientId
+  containsBloodhoundData
+  description
+  docTypeId
+  document
+  evidenceImageAlignment
+  evidenceImageWidth
+  filename_override
+  id
+  landscape
+  lastUpdate
+  lintResult
+  name
+  pStyle
+  protected
+  uploadDate
+  uploadedById
+}
+
+type projectNote {
+  id: bigint!
+  note: String!
+  operatorId: bigint
+  project: project!
+  projectId: bigint!
+  timestamp: date!
+  user: user
+}
+
+enum projectNote_select_column {
+  id
+  note
+  operatorId
+  projectId
+  timestamp
+}
+
+input projectNote_order_by {
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  project: project_order_by
+  projectId: order_by
+  timestamp: order_by
+  user: user_order_by
+}
+
+type projectContact {
+  description: String!
+  email: String!
+  id: bigint!
+  job_title: String!
+  name: String!
+  phone: String!
+  primary: Boolean!
+  project: project!
+  projectId: bigint!
+  timezone: String!
+}
+
+enum projectContact_select_column {
+  description
+  email
+  id
+  job_title
+  name
+  phone
+  primary
+  projectId
+  timezone
+}
+
+input projectContact_order_by {
+  description: order_by
+  email: order_by
+  id: order_by
+  job_title: order_by
+  name: order_by
+  phone: order_by
+  primary: order_by
+  project: project_order_by
+  projectId: order_by
+  timezone: order_by
+}
+
+type deconfliction {
+  alertSource: String!
+  alertTimestamp: timestamptz
+  createdAt: timestamptz!
+  deconflictionStatus: deconflictionStatus
+  description: String!
+  id: bigint!
+  project: project!
+  projectId: bigint!
+  reportTimestamp: timestamptz!
+  responseTimestamp: timestamptz
+  statusId: bigint
+  title: String!
+}
+
+type deconflictionStatus {
+  deconflictions(distinct_on: [deconfliction_select_column!], limit: Int, offset: Int, order_by: [deconfliction_order_by!], where: deconfliction_bool_exp): [deconfliction!]!
+  id: bigint!
+  status: String!
+  weight: Int!
+}
+
+enum deconfliction_select_column {
+  alertSource
+  alertTimestamp
+  createdAt
+  description
+  id
+  projectId
+  reportTimestamp
+  responseTimestamp
+  statusId
+  title
+}
+
+input deconfliction_order_by {
+  alertSource: order_by
+  alertTimestamp: order_by
+  createdAt: order_by
+  deconflictionStatus: deconflictionStatus_order_by
+  description: order_by
+  id: order_by
+  project: project_order_by
+  projectId: order_by
+  reportTimestamp: order_by
+  responseTimestamp: order_by
+  statusId: order_by
+  title: order_by
+}
+
+input deconflictionStatus_order_by {
+  deconflictions_aggregate: deconfliction_aggregate_order_by
+  id: order_by
+  status: order_by
+  weight: order_by
+}
+
+type projectInvite {
+  assignments(distinct_on: [projectAssignment_select_column!], limit: Int, offset: Int, order_by: [projectAssignment_order_by!], where: projectAssignment_bool_exp): [projectAssignment!]!
+  comment: String!
+  id: bigint!
+  project: project!
+  projectId: bigint!
+  user: user!
+  userId: bigint!
+}
+
+enum projectInvite_select_column {
+  comment
+  id
+  projectId
+  userId
+}
+
+input projectInvite_order_by {
+  assignments_aggregate: projectAssignment_aggregate_order_by
+  comment: order_by
+  id: order_by
+  project: project_order_by
+  projectId: order_by
+  user: user_order_by
+  userId: order_by
+}
+
+type objective {
+  complete: Boolean!
+  deadline: date
+  description: String!
+  id: bigint!
+  markedComplete: date
+  objective: String!
+  objectivePriority: objectivePriority
+  objectiveStatus: objectiveStatus!
+  objectiveSubTasks(distinct_on: [objectiveSubTask_select_column!], limit: Int, offset: Int, order_by: [objectiveSubTask_order_by!], where: objectiveSubTask_bool_exp): [objectiveSubTask!]!
+  position: Int!
+  priorityId: bigint
+  project: project!
+  projectId: bigint!
+  result: String!
+  statusId: bigint!
+}
+
+type objectivePriority {
+  id: bigint!
+  objectives(distinct_on: [objective_select_column!], limit: Int, offset: Int, order_by: [objective_order_by!], where: objective_bool_exp): [objective!]!
+  priority: String!
+  weight: Int!
+}
+
+enum objective_select_column {
+  complete
+  deadline
+  description
+  id
+  markedComplete
+  objective
+  position
+  priorityId
+  projectId
+  result
+  statusId
+}
+
+input objective_order_by {
+  complete: order_by
+  deadline: order_by
+  description: order_by
+  id: order_by
+  markedComplete: order_by
+  objective: order_by
+  objectivePriority: objectivePriority_order_by
+  objectiveStatus: objectiveStatus_order_by
+  objectiveSubTasks_aggregate: objectiveSubTask_aggregate_order_by
+  position: order_by
+  priorityId: order_by
+  project: project_order_by
+  projectId: order_by
+  result: order_by
+  statusId: order_by
+}
+
+input objectivePriority_order_by {
+  id: order_by
+  objectives_aggregate: objective_aggregate_order_by
+  priority: order_by
+  weight: order_by
+}
+
+input objectiveStatus_order_by {
+  id: order_by
+  objectiveStatus: order_by
+  objectiveSubTasks_aggregate: objectiveSubTask_aggregate_order_by
+  objectives_aggregate: objective_aggregate_order_by
+}
+
+input objectiveSubTask_aggregate_order_by {
+  avg: objectiveSubTask_avg_order_by
+  count: order_by
+  max: objectiveSubTask_max_order_by
+  min: objectiveSubTask_min_order_by
+  stddev: objectiveSubTask_stddev_order_by
+  stddev_pop: objectiveSubTask_stddev_pop_order_by
+  stddev_samp: objectiveSubTask_stddev_samp_order_by
+  sum: objectiveSubTask_sum_order_by
+  var_pop: objectiveSubTask_var_pop_order_by
+  var_samp: objectiveSubTask_var_samp_order_by
+  variance: objectiveSubTask_variance_order_by
+}
+
+input objectiveSubTask_avg_order_by {
+  id: order_by
+  parentId: order_by
+  statusId: order_by
+}
+
+input objectiveSubTask_max_order_by {
+  deadline: order_by
+  id: order_by
+  markedComplete: order_by
+  parentId: order_by
+  statusId: order_by
+  task: order_by
+}
+
+input objectiveSubTask_min_order_by {
+  deadline: order_by
+  id: order_by
+  markedComplete: order_by
+  parentId: order_by
+  statusId: order_by
+  task: order_by
+}
+
+input objectiveSubTask_stddev_order_by {
+  id: order_by
+  parentId: order_by
+  statusId: order_by
+}
+
+input objectiveSubTask_stddev_pop_order_by {
+  id: order_by
+  parentId: order_by
+  statusId: order_by
+}
+
+input objectiveSubTask_stddev_samp_order_by {
+  id: order_by
+  parentId: order_by
+  statusId: order_by
+}
+
+input objectiveSubTask_sum_order_by {
+  id: order_by
+  parentId: order_by
+  statusId: order_by
+}
+
+input objectiveSubTask_var_pop_order_by {
+  id: order_by
+  parentId: order_by
+  statusId: order_by
+}
+
+input objectiveSubTask_var_samp_order_by {
+  id: order_by
+  parentId: order_by
+  statusId: order_by
+}
+
+input objectiveSubTask_variance_order_by {
+  id: order_by
+  parentId: order_by
+  statusId: order_by
+}
+
+type objectiveStatus {
+  id: bigint!
+  objectiveStatus: String!
+  objectiveSubTasks(distinct_on: [objectiveSubTask_select_column!], limit: Int, offset: Int, order_by: [objectiveSubTask_order_by!], where: objectiveSubTask_bool_exp): [objectiveSubTask!]!
+  objectives(distinct_on: [objective_select_column!], limit: Int, offset: Int, order_by: [objective_order_by!], where: objective_bool_exp): [objective!]!
+}
+
+type objectiveSubTask {
+  complete: Boolean!
+  deadline: date
+  id: bigint!
+  markedComplete: date
+  objective: objective!
+  objectiveStatus: objectiveStatus!
+  parentId: bigint!
+  statusId: bigint!
+  task: String!
+}
+
+enum objectiveSubTask_select_column {
+  complete
+  deadline
+  id
+  markedComplete
+  parentId
+  statusId
+  task
+}
+
+input objectiveSubTask_order_by {
+  complete: order_by
+  deadline: order_by
+  id: order_by
+  markedComplete: order_by
+  objective: objective_order_by
+  objectiveStatus: objectiveStatus_order_by
+  parentId: order_by
+  statusId: order_by
+  task: order_by
+}
+
+type oplog {
+  entries(distinct_on: [oplogEntry_select_column!], limit: Int, offset: Int, order_by: [oplogEntry_order_by!], where: oplogEntry_bool_exp): [oplogEntry!]!
+  id: bigint!
+  mute_notifications: Boolean!
+  name: String!
+  project: project
+  projectId: bigint
+  sanitizations(distinct_on: [oplogSanitization_select_column!], limit: Int, offset: Int, order_by: [oplogSanitization_order_by!], where: oplogSanitization_bool_exp): [oplogSanitization!]!
+}
+
+type oplogEntry {
+  command: String!
+  comments: String!
+  description: String!
+  destIp: String
+  endDate: timestamptz
+  entryIdentifier: String!
+  extraFields(path: String): jsonb!
+  id: bigint!
+  log: oplog
+  operatorName: String
+  oplog: bigint
+  output: String!
+  sourceIp: String
+  startDate: timestamptz
+  tool: String
+  updatedAt: timestamptz!
+  userContext: String
+}
+
+enum oplogEntry_select_column {
+  command
+  comments
+  description
+  destIp
+  endDate
+  entryIdentifier
+  extraFields
+  id
+  operatorName
+  oplog
+  output
+  sourceIp
+  startDate
+  tool
+  updatedAt
+  userContext
+}
+
+input oplogEntry_order_by {
+  command: order_by
+  comments: order_by
+  description: order_by
+  destIp: order_by
+  endDate: order_by
+  entryIdentifier: order_by
+  extraFields: order_by
+  id: order_by
+  log: oplog_order_by
+  operatorName: order_by
+  oplog: order_by
+  output: order_by
+  sourceIp: order_by
+  startDate: order_by
+  tool: order_by
+  updatedAt: order_by
+  userContext: order_by
+}
+
+input oplog_order_by {
+  entries_aggregate: oplogEntry_aggregate_order_by
+  id: order_by
+  mute_notifications: order_by
+  name: order_by
+  project: project_order_by
+  projectId: order_by
+  sanitizations_aggregate: oplogSanitization_aggregate_order_by
+}
+
+input oplogEntry_aggregate_order_by {
+  avg: oplogEntry_avg_order_by
+  count: order_by
+  max: oplogEntry_max_order_by
+  min: oplogEntry_min_order_by
+  stddev: oplogEntry_stddev_order_by
+  stddev_pop: oplogEntry_stddev_pop_order_by
+  stddev_samp: oplogEntry_stddev_samp_order_by
+  sum: oplogEntry_sum_order_by
+  var_pop: oplogEntry_var_pop_order_by
+  var_samp: oplogEntry_var_samp_order_by
+  variance: oplogEntry_variance_order_by
+}
+
+input oplogEntry_avg_order_by {
+  id: order_by
+  oplog: order_by
+}
+
+input oplogEntry_max_order_by {
+  command: order_by
+  comments: order_by
+  description: order_by
+  destIp: order_by
+  endDate: order_by
+  entryIdentifier: order_by
+  id: order_by
+  operatorName: order_by
+  oplog: order_by
+  output: order_by
+  sourceIp: order_by
+  startDate: order_by
+  tool: order_by
+  updatedAt: order_by
+  userContext: order_by
+}
+
+input oplogEntry_min_order_by {
+  command: order_by
+  comments: order_by
+  description: order_by
+  destIp: order_by
+  endDate: order_by
+  entryIdentifier: order_by
+  id: order_by
+  operatorName: order_by
+  oplog: order_by
+  output: order_by
+  sourceIp: order_by
+  startDate: order_by
+  tool: order_by
+  updatedAt: order_by
+  userContext: order_by
+}
+
+input oplogEntry_stddev_order_by {
+  id: order_by
+  oplog: order_by
+}
+
+input oplogEntry_stddev_pop_order_by {
+  id: order_by
+  oplog: order_by
+}
+
+input oplogEntry_stddev_samp_order_by {
+  id: order_by
+  oplog: order_by
+}
+
+input oplogEntry_sum_order_by {
+  id: order_by
+  oplog: order_by
+}
+
+input oplogEntry_var_pop_order_by {
+  id: order_by
+  oplog: order_by
+}
+
+input oplogEntry_var_samp_order_by {
+  id: order_by
+  oplog: order_by
+}
+
+input oplogEntry_variance_order_by {
+  id: order_by
+  oplog: order_by
+}
+
+input oplogSanitization_aggregate_order_by {
+  avg: oplogSanitization_avg_order_by
+  count: order_by
+  max: oplogSanitization_max_order_by
+  min: oplogSanitization_min_order_by
+  stddev: oplogSanitization_stddev_order_by
+  stddev_pop: oplogSanitization_stddev_pop_order_by
+  stddev_samp: oplogSanitization_stddev_samp_order_by
+  sum: oplogSanitization_sum_order_by
+  var_pop: oplogSanitization_var_pop_order_by
+  var_samp: oplogSanitization_var_samp_order_by
+  variance: oplogSanitization_variance_order_by
+}
+
+input oplogSanitization_avg_order_by {
+  id: order_by
+  oplogId: order_by
+  sanitizedById: order_by
+}
+
+input oplogSanitization_max_order_by {
+  id: order_by
+  oplogId: order_by
+  sanitizedAt: order_by
+  sanitizedById: order_by
+  sanitizedByName: order_by
+}
+
+input oplogSanitization_min_order_by {
+  id: order_by
+  oplogId: order_by
+  sanitizedAt: order_by
+  sanitizedById: order_by
+  sanitizedByName: order_by
+}
+
+input oplogSanitization_stddev_order_by {
+  id: order_by
+  oplogId: order_by
+  sanitizedById: order_by
+}
+
+input oplogSanitization_stddev_pop_order_by {
+  id: order_by
+  oplogId: order_by
+  sanitizedById: order_by
+}
+
+input oplogSanitization_stddev_samp_order_by {
+  id: order_by
+  oplogId: order_by
+  sanitizedById: order_by
+}
+
+input oplogSanitization_sum_order_by {
+  id: order_by
+  oplogId: order_by
+  sanitizedById: order_by
+}
+
+input oplogSanitization_var_pop_order_by {
+  id: order_by
+  oplogId: order_by
+  sanitizedById: order_by
+}
+
+input oplogSanitization_var_samp_order_by {
+  id: order_by
+  oplogId: order_by
+  sanitizedById: order_by
+}
+
+input oplogSanitization_variance_order_by {
+  id: order_by
+  oplogId: order_by
+  sanitizedById: order_by
+}
+
+type oplogSanitization {
+  fields(path: String): jsonb!
+  id: bigint!
+  oplog: oplog!
+  oplogId: bigint!
+  sanitizedAt: timestamptz!
+  sanitizedBy: user
+  sanitizedById: bigint
+  sanitizedByName: String!
+}
+
+enum oplogSanitization_select_column {
+  fields
+  id
+  oplogId
+  sanitizedAt
+  sanitizedById
+  sanitizedByName
+}
+
+input oplogSanitization_order_by {
+  fields: order_by
+  id: order_by
+  oplog: oplog_order_by
+  oplogId: order_by
+  sanitizedAt: order_by
+  sanitizedBy: user_order_by
+  sanitizedById: order_by
+  sanitizedByName: order_by
+}
+
+enum oplog_select_column {
+  id
+  mute_notifications
+  name
+  projectId
+}
+
+type projectType {
+  id: bigint!
+  projectType: String!
+  projects(distinct_on: [project_select_column!], limit: Int, offset: Int, order_by: [project_order_by!], where: project_bool_exp): [project!]!
+}
+
+type scope {
+  description: String!
+  disallowed: Boolean!
+  id: bigint!
+  name: String!
+  project: project!
+  projectId: bigint!
+  requiresCaution: Boolean!
+  scope: String!
+}
+
+enum scope_select_column {
+  description
+  disallowed
+  id
+  name
+  projectId
+  requiresCaution
+  scope
+}
+
+input scope_order_by {
+  description: order_by
+  disallowed: order_by
+  id: order_by
+  name: order_by
+  project: project_order_by
+  projectId: order_by
+  requiresCaution: order_by
+  scope: order_by
+}
+
+type target {
+  compromised: Boolean!
+  description: String!
+  hostname: String!
+  id: bigint!
+  ipAddress: String!
+  project: project!
+  projectId: bigint!
+}
+
+enum target_select_column {
+  compromised
+  description
+  hostname
+  id
+  ipAddress
+  projectId
+}
+
+input target_order_by {
+  compromised: order_by
+  description: order_by
+  hostname: order_by
+  id: order_by
+  ipAddress: order_by
+  project: project_order_by
+  projectId: order_by
+}
+
+type whitecard {
+  description: String!
+  id: bigint!
+  issued: timestamptz
+  project: project!
+  projectId: bigint!
+  title: String!
+}
+
+enum whitecard_select_column {
+  description
+  id
+  issued
+  projectId
+  title
+}
+
+input whitecard_order_by {
+  description: order_by
+  id: order_by
+  issued: order_by
+  project: project_order_by
+  projectId: order_by
+  title: order_by
+}
+
+type projectRole {
+  assignments(distinct_on: [projectAssignment_select_column!], limit: Int, offset: Int, order_by: [projectAssignment_order_by!], where: projectAssignment_bool_exp): [projectAssignment!]!
+  id: bigint!
+  position: Int!
+  projectRole: String!
+}
+
+enum findingNote_select_column {
+  findingId
+  id
+  note
+  operatorId
+  timestamp
+}
+
+input findingNote_order_by {
+  finding: finding_order_by
+  findingId: order_by
+  id: order_by
+  note: order_by
+  operatorId: order_by
+  timestamp: order_by
+  user: user_order_by
+}
+
+enum findingSeverity_select_column {
+  color
+  id
+  severity
+  weight
+}
+
+enum findingType_select_column {
+  findingType
+  id
+}
+
+type GetReportFindingByTagsResponse {
+  id: Int!
+  report_finding: finding
+}
+
+type TagsResult {
+  tags: [String!]!
+}
+
+type WhoamiOutput {
+  expires: date
+  role: String!
+  username: String!
+}
+
+type mutation_root {
+  attachFinding(findingId: Int!, reportId: Int!): attachFindingResponse
+  insert_reportedFinding_one(object: reportedFinding_insert_input!, on_conflict: reportedFinding_on_conflict): reportedFinding
+  setTags(id: bigint!, model: String!, tags: [String!]!): TagsResult!
+  update_reportedFinding_by_pk(_append: reportedFinding_append_input, _delete_at_path: reportedFinding_delete_at_path_input, _delete_elem: reportedFinding_delete_elem_input, _delete_key: reportedFinding_delete_key_input, _inc: reportedFinding_inc_input, _prepend: reportedFinding_prepend_input, _set: reportedFinding_set_input, pk_columns: reportedFinding_pk_columns_input!): reportedFinding
+}
+
+type attachFindingResponse {
+  id: Int!
+}
+
+input reportedFinding_insert_input {
+  affectedEntities: String
+  comments: reportedFindingNote_arr_rel_insert_input
+  complete: Boolean
+  cvssScore: float8
+  cvssVector: String
+  description: String
+  extraFields: jsonb
+  findingGuidance: String
+  findingTypeId: bigint
+  hostDetectionTechniques: String
+  impact: String
+  mitigation: String
+  networkDetectionTechniques: String
+  position: Int
+  references: String
+  replication_steps: String
+  report: report_obj_rel_insert_input
+  reportId: bigint
+  severityId: bigint
+  title: String
+}
+
+input reportedFindingNote_arr_rel_insert_input {
+  data: [reportedFindingNote_insert_input!]!
+  on_conflict: reportedFindingNote_on_conflict
+}
+
+input reportedFindingNote_insert_input {
+  finding: reportedFinding_obj_rel_insert_input
+  findingId: bigint
+  note: String
+}
+
+input reportedFinding_obj_rel_insert_input {
+  data: reportedFinding_insert_input!
+  on_conflict: reportedFinding_on_conflict
+}
+
+input reportedFinding_on_conflict {
+  constraint: reportedFinding_constraint!
+  update_columns: [reportedFinding_update_column!]! = []
+  where: reportedFinding_bool_exp
+}
+
+enum reportedFinding_constraint {
+  reporting_reportfindinglink_pkey
+}
+
+enum reportedFinding_update_column {
+  addedAsBlank
+  affectedEntities
+  assignedToId
+  complete
+  cvssScore
+  cvssVector
+  description
+  extraFields
+  findingGuidance
+  findingTypeId
+  hostDetectionTechniques
+  impact
+  mitigation
+  networkDetectionTechniques
+  position
+  references
+  replication_steps
+  reportId
+  severityId
+  title
+}
+
+input reportedFindingNote_on_conflict {
+  constraint: reportedFindingNote_constraint!
+  update_columns: [reportedFindingNote_update_column!]! = []
+  where: reportedFindingNote_bool_exp
+}
+
+enum reportedFindingNote_constraint {
+  reporting_localfindingnote_pkey
+}
+
+enum reportedFindingNote_update_column {
+  findingId
+  note
+}
+
+input report_obj_rel_insert_input {
+  data: report_insert_input!
+  on_conflict: report_on_conflict
+}
+
+input report_insert_input {
+  evidence: evidence_arr_rel_insert_input
+  extraFields: jsonb
+  findings: reportedFinding_arr_rel_insert_input
+  include_bloodhound_data: Boolean
+  observations: reportedObservation_arr_rel_insert_input
+  projectId: bigint
+  title: String
+}
+
+input evidence_arr_rel_insert_input {
+  data: [evidence_insert_input!]!
+  on_conflict: evidence_on_conflict
+}
+
+input evidence_insert_input {
+  caption: String
+  description: String
+  document: String
+  friendlyName: String
+  report: report_obj_rel_insert_input
+  reportId: bigint
+}
+
+input evidence_on_conflict {
+  constraint: evidence_constraint!
+  update_columns: [evidence_update_column!]! = []
+  where: evidence_bool_exp
+}
+
+enum evidence_constraint {
+  reporting_evidence_pkey
+  reporting_evidence_unique_report_friendly_name
+}
+
+enum evidence_update_column {
+  caption
+  description
+  friendlyName
+  reportId
+}
+
+input reportedFinding_arr_rel_insert_input {
+  data: [reportedFinding_insert_input!]!
+  on_conflict: reportedFinding_on_conflict
+}
+
+input reportedObservation_arr_rel_insert_input {
+  data: [reportedObservation_insert_input!]!
+  on_conflict: reportedObservation_on_conflict
+}
+
+input reportedObservation_insert_input {
+  added_as_blank: Boolean
+  complete: Boolean
+  description: String
+  extraFields: jsonb
+  position: Int
+  report: report_obj_rel_insert_input
+  report_id: bigint
+  title: String
+}
+
+input reportedObservation_on_conflict {
+  constraint: reportedObservation_constraint!
+  update_columns: [reportedObservation_update_column!]! = []
+  where: reportedObservation_bool_exp
+}
+
+enum reportedObservation_constraint {
+  reporting_reportobservationlink_pkey
+}
+
+enum reportedObservation_update_column {
+  added_as_blank
+  assigned_to_id
+  complete
+  description
+  extraFields
+  position
+  report_id
+  title
+}
+
+input report_on_conflict {
+  constraint: report_constraint!
+  update_columns: [report_update_column!]! = []
+  where: report_bool_exp
+}
+
+enum report_constraint {
+  reporting_report_pkey
+}
+
+enum report_update_column {
+  complete
+  delivered
+  extraFields
+  include_bloodhound_data
+  title
+}
+
+input reportedFinding_append_input {
+  extraFields: jsonb
+}
+
+input reportedFinding_delete_at_path_input {
+  extraFields: [String!]
+}
+
+input reportedFinding_delete_elem_input {
+  extraFields: Int
+}
+
+input reportedFinding_delete_key_input {
+  extraFields: String
+}
+
+input reportedFinding_inc_input {
+  assignedToId: bigint
+  cvssScore: float8
+  findingTypeId: bigint
+  position: Int
+  reportId: bigint
+  severityId: bigint
+}
+
+input reportedFinding_prepend_input {
+  extraFields: jsonb
+}
+
+input reportedFinding_set_input {
+  addedAsBlank: Boolean
+  affectedEntities: String
+  assignedToId: bigint
+  complete: Boolean
+  cvssScore: float8
+  cvssVector: String
+  description: String
+  extraFields: jsonb
+  findingGuidance: String
+  findingTypeId: bigint
+  hostDetectionTechniques: String
+  impact: String
+  mitigation: String
+  networkDetectionTechniques: String
+  position: Int
+  references: String
+  replication_steps: String
+  reportId: bigint
+  severityId: bigint
+  title: String
+}
+
+input reportedFinding_pk_columns_input {
+  id: bigint!
+}

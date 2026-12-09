@@ -37,9 +37,8 @@ SET_TAGS = ("mutation SageSetTags($model: String!, $id: bigint!, $tags: [String!
 OPERATIONS: dict[str, str] = {
     "SageWhoami": "query SageWhoami { whoami { username role expires } }",
     "SageReport": "query SageReport($id: bigint!) { report_by_pk(id: $id) { id title } }",
-    "SageLibrary": ("query SageLibrary($terms: [String!]!, $limit: Int!) { finding(where: {_or: "
-                    "[{title: {_ilike: $terms}}]}, order_by: {id: asc}, limit: $limit) "
-                    "{ id title severity { severity } type { findingType } } }"),
+    "SageLibrary": ("query SageLibrary($where: finding_bool_exp!, $limit: Int!) { finding(where: $where, "
+                    "order_by: {id: asc}, limit: $limit) { id title severity { severity } type { findingType } } }"),
     "SageLibraryIds": "query SageLibraryIds { finding(order_by: {id: asc}) { id } }",
     "SageSchema": ("query SageSchema { __schema { queryType { fields { name } } "
                    "mutationType { fields { name } } } }"),
@@ -146,8 +145,11 @@ class GhostwriterClient:
         return (await self._op("SageReport", id=int(report_id))).get("report_by_pk")
 
     async def library_candidates(self, terms: Iterable[str], *, limit: int = 40) -> list[Candidate]:
-        patterns = [f"%{term}%" for term in terms]
-        rows = (await self._op("SageLibrary", terms=patterns, limit=int(limit))).get("finding") or []
+        # `_ilike` takes one pattern, so each term is its own `_or` branch. No terms offers no candidates.
+        where = {"_or": [{"title": {"_ilike": f"%{term}%"}} for term in terms]}
+        if not where["_or"]:
+            return []
+        rows = (await self._op("SageLibrary", where=where, limit=int(limit))).get("finding") or []
         return [Candidate(int(row["id"]), str(row.get("title") or ""),
                           str((row.get("type") or {}).get("findingType") or ""),
                           str((row.get("severity") or {}).get("severity") or "")) for row in rows]

@@ -7,6 +7,8 @@ container helper `ghostwriter_container_probe.py` for the projection and the mod
 and ids only, and writes a run record with no credential value in it.
 
   readiness     G1 (with --commit) and the checker's own G2 reads; no chat request, no write
+  record-schema the Ghostwriter schema as the token's role sees it, pruned to the root fields Sage and this check
+                use, written as SDL to --record (the offline tests validate every request against it); read only
   record-probe  one model call on the container's route with every library candidate; saves the raw response
   dry-run       the verify step on the report as it is, with no `/report ghostwriter` request: G1 (with --commit),
                 G2 (checker and Sage), G3 and G6 must pass, and P1 must fail. It needs the branch deployed: `dev`
@@ -14,8 +16,10 @@ and ids only, and writes a run record with no credential value in it.
   attempt       the frozen check: gates G1-G6, then pass rules P1-P8, read once
 
 The token comes from the environment variable named by --token-env (default SAGE_CHECK_GHOSTWRITER_TOKEN) in the
-operator's own shell, or from a no-echo prompt. It is never printed, logged or written. For the chat side, the Mythic
-user the checker logs in as must hold the same token as the user secret GHOSTWRITER_API_KEY.
+operator's own shell, then from the operator-only file --token-file (default ~/.config/sage/ghostwriter.env, a
+`GHOSTWRITER_API_KEY=` line, refused unless chmod 600), then from a no-echo prompt. The checker reads the file itself;
+the token is never printed, logged or written. For the chat side, the Mythic user the checker logs in as must hold
+the same token as the user secret GHOSTWRITER_API_KEY.
 
 The P4 impact terms default to the frozen plan's, written for the GOAD range; another range passes its own with
 --impact-terms (a JSON object of class -> names). The run record names the terms it read and their source.
@@ -272,9 +276,8 @@ def verdict(gates: dict, results: dict) -> str:
 
 LIBRARY_QUERY = ("query CheckLibrary { finding(order_by: {id: asc}) { id title description impact mitigation "
                  "replication_steps references findingGuidance severityId findingTypeId cvssScore cvssVector } }")
-CANDIDATES_QUERY = ("query CheckCandidates($terms: [String!]!, $limit: Int!) { finding(where: {_or: "
-                    "[{title: {_ilike: $terms}}]}, order_by: {id: asc}, limit: $limit) "
-                    "{ id title severity { severity } type { findingType } } }")
+CANDIDATES_QUERY = ("query CheckCandidates($where: finding_bool_exp!, $limit: Int!) { finding(where: $where, "
+                    "order_by: {id: asc}, limit: $limit) { id title severity { severity } type { findingType } } }")
 REPORT_QUERY = ("query CheckReport($report: bigint!) { report_by_pk(id: $report) { id } reportedFinding(where: "
                 "{reportId: {_eq: $report}}, order_by: {id: asc}) { id reportId title description impact mitigation "
                 "replication_steps references affectedEntities findingGuidance complete addedAsBlank severityId "
@@ -324,8 +327,8 @@ class Ghostwriter:
                 {int(row["id"]): str(row.get("title") or "") for row in rows})
 
     async def candidates(self, terms, limit: int = 40) -> list[list]:
-        rows = (await self.query(CANDIDATES_QUERY, {"terms": [f"%{term}%" for term in terms], "limit": limit})).get(
-            "finding") or []
+        where = {"_or": [{"title": {"_ilike": f"%{term}%"}} for term in terms]}
+        rows = (await self.query(CANDIDATES_QUERY, {"where": where, "limit": limit})).get("finding") or []
         return [[int(row["id"]), str(row.get("title") or ""), str((row.get("type") or {}).get("findingType") or ""),
                  str((row.get("severity") or {}).get("severity") or "")] for row in rows]
 
@@ -480,9 +483,50 @@ def _impact_terms(args: argparse.Namespace) -> tuple[dict, str]:
     return terms, f"--impact-terms sha256 {hashlib.sha256(Path(args.impact_terms).read_bytes()).hexdigest()}"
 
 
+TOKEN_FILE = Path.home() / ".config" / "sage" / "ghostwriter.env"
+TOKEN_FILE_KEY = "GHOSTWRITER_API_KEY"
+
+
+def _token_from_file(path: Path) -> str:
+    """The token from an operator-only `KEY=value` file, or "" when there is none. Refuses a file others can read."""
+    if not path.is_file():
+        return ""
+    if path.stat().st_mode & 0o077:
+        raise SystemExit(f"{path} can be read by other users: run chmod 600 on it")
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and key.strip() == TOKEN_FILE_KEY:
+            return value.strip().strip("'\"")
+    raise SystemExit(f"{path} has no {TOKEN_FILE_KEY}= line")
+
+
 def _token(args: argparse.Namespace) -> str:
     token = os.environ.get(args.token_env, "").strip()
-    return token or getpass.getpass("Ghostwriter API token (not echoed): ").strip()
+    return (token or _token_from_file(Path(args.token_file).expanduser())
+            or getpass.getpass("Ghostwriter API token (not echoed): ").strip())
+
+
+SCHEMA_HEADER = ("# Ghostwriter's GraphQL schema as the `{role}` role sees it, from a live instance's introspection,\n"
+                 "# pruned to the root fields Sage and its live check use. Written by\n"
+                 "# skills/sage-chat-sessions/scripts/check_ghostwriter_drafts.py record-schema; do not edit by hand.\n")
+
+
+async def _record_schema(gw: Ghostwriter) -> dict:
+    from graphql import GraphQLObjectType, GraphQLSchema, build_client_schema, get_introspection_query, print_schema
+    role = str(((await gw.query(WHOAMI_QUERY)).get("whoami") or {}).get("role") or "")
+    if role not in {"user", "manager"}:
+        raise SystemExit(f"record-schema needs a user- or manager-role token, not {role or 'an unknown role'}")
+    full = build_client_schema(await gw.query(get_introspection_query(descriptions=False)))
+
+    def pruned(root: GraphQLObjectType | None) -> GraphQLObjectType | None:
+        fields = {name: field for name, field in (root.fields if root else {}).items() if name in REQUIRED_FIELDS}
+        return GraphQLObjectType(root.name, fields) if root and fields else None
+
+    sdl = SCHEMA_HEADER.format(role=role) + print_schema(GraphQLSchema(query=pruned(full.query_type),
+                                                                       mutation=pruned(full.mutation_type))) + "\n"
+    present = set(full.query_type.fields) | set(full.mutation_type.fields if full.mutation_type else {})
+    return {"role": role, "sdl": sdl, "sha256": hashlib.sha256(sdl.encode("utf-8")).hexdigest(),
+            "missing_operations": [name for name in REQUIRED_FIELDS if name not in present]}
 
 
 async def _readiness(args, gw: Ghostwriter) -> dict:
@@ -597,7 +641,7 @@ async def _attempt(args, gw: Ghostwriter, mythic: Mythic) -> dict:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("readiness", "record-probe", "dry-run", "attempt"))
+    parser.add_argument("step", choices=("readiness", "record-schema", "record-probe", "dry-run", "attempt"))
     parser.add_argument("--ghostwriter-url", required=True)
     parser.add_argument("--report-id", type=int, required=True)
     parser.add_argument("--expectations", help="the operator's frozen expectations JSON")
@@ -607,7 +651,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--operation-id", type=int, default=1)
     parser.add_argument("--container", default="sage")
     parser.add_argument("--token-env", default="SAGE_CHECK_GHOSTWRITER_TOKEN")
-    parser.add_argument("--record", required=True, help="where to write the run record (JSON, no values)")
+    parser.add_argument("--token-file", default=str(TOKEN_FILE), help="operator-only file with GHOSTWRITER_API_KEY=")
+    parser.add_argument("--record", required=True,
+                        help="where to write the run record (JSON, no values); for record-schema, the SDL file")
     parser.add_argument("--server", default="127.0.0.1")
     parser.add_argument("--user", default="mythic_admin")
     parser.add_argument("--password", default=None)
@@ -619,6 +665,8 @@ async def _main(args: argparse.Namespace) -> dict:
     gw = Ghostwriter(args.ghostwriter_url, _token(args))
     if args.step == "readiness":
         return await _readiness(args, gw)
+    if args.step == "record-schema":
+        return await _record_schema(gw)
     mythic = Mythic(args)
     await mythic.login()
     if args.step == "record-probe":
@@ -634,6 +682,11 @@ def main() -> None:
     args = _parser().parse_args()
     record = asyncio.run(_main(args))
     record["step"] = args.step
+    if args.step == "record-schema":
+        Path(args.record).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.record).write_text(record.pop("sdl"), encoding="utf-8")
+        print(json.dumps(record, indent=2, sort_keys=True))
+        return
     Path(args.record).parent.mkdir(parents=True, exist_ok=True)
     Path(args.record).write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8")
     summary = {key: value for key, value in record.items() if key not in {"recording", "replies"}}

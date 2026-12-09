@@ -6,16 +6,43 @@ entry's fields and tags into a new report finding assigned to the caller (`ghost
 insert permissions); `setTags` replaces the whole tag set (`SetTags`); `reportedFinding_by_tag` returns matching report
 findings in every report the user can see (`ObjectsByTag`). It answers by the request's `operationName` and records
 every request so tests can assert what Sage sent. It is the transport stub, not Sage code.
+
+Before answering, it rejects what a Ghostwriter server would reject: graphql-core validates each request's document
+and variables against `fixtures/ghostwriter_schema_user.graphql`, the schema a live instance showed a `user`-role
+token (recorded with the live check's `record-schema` step). A document the server would refuse never reaches a
+handler.
 """
 
 from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 
 import httpx
+from graphql import GraphQLError, OperationDefinitionNode, build_schema, parse, validate
+from graphql.execution.values import get_variable_values
 
 TOKEN = "test-ghostwriter-token"  # not a Ghostwriter token format on purpose
+SCHEMA_PATH = Path(__file__).resolve().parent / "fixtures" / "ghostwriter_schema_user.graphql"
+_SCHEMA = []
+
+
+def schema_errors(query: str, variables: dict | None = None) -> list[str]:
+    """Why the recorded Ghostwriter schema refuses this request's document or variables; [] when it accepts both."""
+    if not _SCHEMA:
+        _SCHEMA.append(build_schema(SCHEMA_PATH.read_text(encoding="utf-8")))
+    try:
+        document = parse(query)
+    except GraphQLError as error:
+        return [error.message]
+    errors = [error.message for error in validate(_SCHEMA[0], document)]
+    for node in document.definitions if not errors else ():
+        if isinstance(node, OperationDefinitionNode):
+            coerced = get_variable_values(_SCHEMA[0], node.variable_definitions or (), variables or {})
+            if isinstance(coerced, list):
+                errors.extend(error.message for error in coerced)
+    return errors
 
 
 class FakeGhostwriter:
@@ -39,6 +66,9 @@ class FakeGhostwriter:
         self.requests.append({"path": request.url.path, "auth": request.headers.get("authorization", ""), **body})
         if request.headers.get("authorization") != f"Bearer {TOKEN}":
             return httpx.Response(401, json={"errors": [{"message": "invalid token"}]})
+        refused = schema_errors(body.get("query", ""), body.get("variables"))
+        if refused:
+            return httpx.Response(200, json={"errors": [{"message": refused[0]}]})
         operation = body.get("operationName", "")
         if operation == self.fail_operation:
             # Some servers echo the credential they rejected; Sage must not pass that on.
@@ -57,7 +87,7 @@ class FakeGhostwriter:
         return {"report_by_pk": self.reports.get(v["id"])}
 
     def op_SageLibrary(self, v):
-        terms = [term.strip("%").casefold() for term in v["terms"]]
+        terms = [branch["title"]["_ilike"].strip("%").casefold() for branch in v["where"]["_or"]]
         rows = [item for item in sorted(self.library.values(), key=lambda item: item["id"])
                 if any(term in item["title"].casefold() for term in terms)][: v["limit"]]
         return {"finding": [{"id": item["id"], "title": item["title"],
