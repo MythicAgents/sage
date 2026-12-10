@@ -3,12 +3,16 @@
 Real: the check's pure rules, its Phoenix span reader (on a scratch SQLite file with Phoenix's columns), its own
 Ghostwriter queries (validated against the recorded schema), and the card outputs, produced by Sage's real read
 tools against `tests/ghostwriter_fake.py`. `/report ghostwriter check` replies come from the real `render_check`.
-Synthetic: the Mythic chat rows around those outputs and the span attributes, shaped as the deployed Mythic and
-Phoenix store them (`check_sandbox_availability.py` reads the same row shape live).
+Synthetic: the Mythic chat rows around those outputs and the span attributes, shaped as Sage sends a card and the
+deployed Mythic (4.0.16) stores it. A result of up to 4,000 characters travels whole in
+`metadata.tool_use.result_preview`, and `chat_message.tool_output` stays ''. A longer one is cut in the preview and
+whole in `tool_output` (`model.py`'s inline cap; Mythic's `recv_chat_response.go`). One test takes a card the real
+chat turn emitted and stores it that way.
 """
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib.util
 import json
 import re
@@ -74,11 +78,26 @@ def _truth(fake):
     return asyncio.run(check.ground_truth(_Ghostwriter(fake)))
 
 
+INLINE_CAP = 4000  # model.py: a tool result up to this length travels whole as result_preview
+
+
 def _card(row, tool, output, status="completed", source="ghostwriter"):
+    """A card row as Mythic stores what Sage sent: small results in result_preview, large ones in tool_output."""
+    use = {"tool_name": tool, "status": status, "tool_source": source}
+    if len(output) <= INLINE_CAP:
+        use["result_preview"], stored = output, ""
+    else:
+        use["result_preview"], stored = output[:INLINE_CAP] + "\n…[open View output]", output
     return {"id": row, "author_type": "ai", "message": "", "status": "complete", "deleted": False,
-            "metadata": {"special_type": "tool_use", "tool_use": {"tool_name": tool, "status": status,
-                                                                  "tool_source": source}},
-            "tool_output": output}
+            "metadata": {"special_type": "tool_use", "tool_use": use}, "tool_output": stored}
+
+
+def _as_mythic_stores(emission, row=1):
+    """Mythic 4.0.16 (`recv_chat_response.go`): `tool_use.output`, when Sage sends one, becomes the row's
+    `tool_output` and leaves the metadata; otherwise `tool_output` keeps its default ''."""
+    metadata = copy.deepcopy(emission["metadata"])
+    return {"id": row, "author_type": "ai", "message": emission.get("content") or "", "status": "complete",
+            "deleted": False, "metadata": metadata, "tool_output": metadata["tool_use"].pop("output", "") or ""}
 
 
 def _reply(row, text):
@@ -166,10 +185,10 @@ def test_the_dry_run_shape_fails_p1_p2_p4_p5_and_keeps_p3(ghostwriter):
     (lambda r: r[1]["rows"]["messages"].pop(0), "P2"),
     (lambda r: r[2]["rows"]["messages"].insert(0, _card(0, "ghostwriter_report_findings", "{}")), "P3"),
     (lambda r: r[2]["rows"]["messages"].append(_reply(99, "Report 30 has one finding: Elsewhere.")), "P3"),
-    (lambda r: r[4]["rows"]["messages"][0].__setitem__("tool_output", json.dumps(
-        {"status": "ok", "project": {"id": 35, "reports": [{"id": 30}, {"id": 31}], "oplogs": [{"id": 26}]}})), "P4"),
-    (lambda r: r[5]["rows"]["messages"][0].__setitem__("tool_output", json.dumps(
-        {"status": "ok", "oplog": {"id": 26}, "entries": [{"id": 611}]})), "P5"),
+    (lambda r: r[4]["rows"]["messages"].__setitem__(0, _card(8, "ghostwriter_get_project", json.dumps(
+        {"status": "ok", "project": {"id": 35, "reports": [{"id": 30}, {"id": 31}], "oplogs": [{"id": 26}]}}))), "P4"),
+    (lambda r: r[5]["rows"]["messages"].__setitem__(0, _card(10, "ghostwriter_oplog_entries", json.dumps(
+        {"status": "ok", "oplog": {"id": 26}, "entries": [{"id": 611}]}))), "P5"),
 ])
 def test_each_criterion_fails_on_its_near_miss(ghostwriter, break_it, criterion):
     requests, spans = _passing_run()
@@ -293,3 +312,28 @@ def test_owner_files_must_be_private(tmp_path):
         check._read_owner_file(path, ("MYTHIC_USER", "MYTHIC_PASSWORD"))
     path.chmod(0o600)
     assert check._read_owner_file(path, ("MYTHIC_USER",))["MYTHIC_USER"] == "b"
+
+
+def test_a_card_the_real_chat_turn_emitted_counts_as_mythic_stores_it():
+    """The completed report-findings card from the real `SageChat.chat` turn, stored as Mythic stores it."""
+    from tests import test_ghostwriter_chat_turns as turns
+
+    fake = turns._ghostwriter()
+    run = asyncio.run(turns._session("conversation", fake))
+    emitted = [e for e in run["chat"].emissions if isinstance(e.get("metadata"), dict)
+               and (e["metadata"].get("tool_use") or {}).get("tool_name") == "ghostwriter_report_findings"
+               and e["metadata"]["tool_use"].get("status") == "completed"]
+    assert emitted
+    row = _as_mythic_stores(emitted[0])
+    assert row["tool_output"] == ""  # a small result: Sage sent no `output`, so Mythic's column stays ''
+    cards = check.ghostwriter_cards([row])
+    done = check._completed(cards, "ghostwriter_report_findings")
+    assert len(done) == 1 and check._ids(done[0]["output"]["findings"]) == set(fake.findings)
+
+
+def test_a_large_result_is_read_from_tool_output_not_the_cut_preview():
+    output = json.dumps({"status": "ok", "report": {"id": 31}, "findings": [{"id": 1, "title": "x" * 5000}]})
+    row = _card(1, "ghostwriter_report_findings", output)
+    assert row["tool_output"] == output and not row["metadata"]["tool_use"]["result_preview"].endswith("}")
+    assert check._ids(check._completed(check.ghostwriter_cards([row]), "ghostwriter_report_findings")[0]["output"]
+                      ["findings"]) == {1}

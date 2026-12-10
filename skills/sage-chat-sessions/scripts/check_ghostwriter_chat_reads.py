@@ -180,8 +180,11 @@ def ghostwriter_cards(messages: list[dict]) -> list[dict]:
         if not isinstance(use, dict):
             continue
         if use.get("tool_name") in READ_TOOLS or use.get("tool_source") == "ghostwriter":
+            # Sage sends a result of up to 4,000 characters whole as `result_preview`. A longer one goes in
+            # `tool_use.output`, which Mythic moves into `chat_message.tool_output`; otherwise that column stays ''.
+            raw = row.get("tool_output") or use.get("result_preview") or ""
             out.append({"row": row.get("id"), "tool": use.get("tool_name"), "status": use.get("status"),
-                        "source": use.get("tool_source"), "output": _json(row.get("tool_output") or "")})
+                        "source": use.get("tool_source"), "output": _json(raw)})
     return out
 
 
