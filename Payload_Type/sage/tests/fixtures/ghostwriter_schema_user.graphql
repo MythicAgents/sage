@@ -10,6 +10,11 @@ type query_root {
   finding(distinct_on: [finding_select_column!], limit: Int, offset: Int, order_by: [finding_order_by!], where: finding_bool_exp): [finding!]!
   findingSeverity(distinct_on: [findingSeverity_select_column!], limit: Int, offset: Int, order_by: [findingSeverity_order_by!], where: findingSeverity_bool_exp): [findingSeverity!]!
   findingType(distinct_on: [findingType_select_column!], limit: Int, offset: Int, order_by: [findingType_order_by!], where: findingType_bool_exp): [findingType!]!
+  oplogEntry(distinct_on: [oplogEntry_select_column!], limit: Int, offset: Int, order_by: [oplogEntry_order_by!], where: oplogEntry_bool_exp): [oplogEntry!]!
+  oplogEntry_by_pk(id: bigint!): oplogEntry
+  oplog_by_pk(id: bigint!): oplog
+  project(distinct_on: [project_select_column!], limit: Int, offset: Int, order_by: [project_order_by!], where: project_bool_exp): [project!]!
+  project_by_pk(id: bigint!): project
   report_by_pk(id: bigint!): report
   reportedFinding(distinct_on: [reportedFinding_select_column!], limit: Int, offset: Int, order_by: [reportedFinding_order_by!], where: reportedFinding_bool_exp): [reportedFinding!]!
   reportedFinding_by_pk(id: bigint!): reportedFinding

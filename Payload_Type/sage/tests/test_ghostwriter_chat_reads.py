@@ -2,8 +2,8 @@
 
 Real: the seven tools, their argument models, the read-only `GhostwriterClient` and its documents, the HTTP request
 and its Bearer header. Stubbed: only Ghostwriter itself, as `tests/ghostwriter_fake.py` behind `httpx.MockTransport`
-(the transport stub; it validates every document and its variables against the recorded `user`-role schema, plus the
-source-derived read roots the recording lacks). Synthetic data throughout: no Ghostwriter tool call has been recorded,
+(the transport stub; it validates every document and its variables against the recorded `user`-role schema).
+Synthetic data throughout: no Ghostwriter tool call has been recorded,
 so these prove the code's behaviour for these inputs, not the model's choice of read.
 """
 

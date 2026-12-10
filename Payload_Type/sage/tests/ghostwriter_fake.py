@@ -9,10 +9,8 @@ every request so tests can assert what Sage sent. It is the transport stub, not 
 
 Before answering, it rejects what a Ghostwriter server would reject: graphql-core validates each request's document
 and variables against `fixtures/ghostwriter_schema_user.graphql`, the schema a live instance showed a `user`-role
-token (recorded with the live check's `record-schema` step). A document the server would refuse never reaches a
-handler. Root fields the chat's reads need and that recording lacks come from
-`fixtures/ghostwriter_schema_reads_from_source.graphql` (written from Ghostwriter's Hasura metadata, weaker evidence),
-added only while the recording lacks them.
+token (recorded with the live check's `record-schema` step), including the roots the chat's reads use. A document
+the server would refuse never reaches a handler.
 
 The chat reads (`SageChat*`) answer from projects, reports, report findings, oplogs and oplog entries held here, with
 no visibility filter of the fake's own: Ghostwriter's role permissions decide what a token sees, and Sage adds none.
@@ -26,24 +24,18 @@ import re
 from pathlib import Path
 
 import httpx
-from graphql import GraphQLError, OperationDefinitionNode, build_schema, extend_schema, parse, validate
+from graphql import GraphQLError, OperationDefinitionNode, build_schema, parse, validate
 from graphql.execution.values import get_variable_values
 
 TOKEN = "test-ghostwriter-token"  # not a Ghostwriter token format on purpose
 SCHEMA_PATH = Path(__file__).resolve().parent / "fixtures" / "ghostwriter_schema_user.graphql"
-READS_FROM_SOURCE_PATH = Path(__file__).resolve().parent / "fixtures" / "ghostwriter_schema_reads_from_source.graphql"
 _SCHEMA = []
 SEVERITIES = {1: "Informational", 4: "High", 5: "Critical"}
 FINDING_TYPES = {1: "Network", 2: "Physical"}
 
 
 def _schema():
-    """The recorded schema, plus each source-derived read root it does not hold yet."""
-    recorded = build_schema(SCHEMA_PATH.read_text(encoding="utf-8"))
-    present = set(recorded.query_type.fields)
-    lines = READS_FROM_SOURCE_PATH.read_text(encoding="utf-8").splitlines()
-    fields = [line for line in lines if re.match(r"\s+\w+\(", line) and line.split("(")[0].strip() not in present]
-    return extend_schema(recorded, parse("extend type query_root {\n" + "\n".join(fields) + "\n}")) if fields else recorded
+    return build_schema(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
 def _ilike(pattern: str, text: str) -> bool:
