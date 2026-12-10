@@ -1,0 +1,67 @@
+{
+ "provenance": {
+  "kind": "recorded model-output shapes with synthetic current state",
+  "description": "The Supervisor's six transfer_to_Mythic_Payload calls for an operator's payload build request on a Conversation chat, 2026-12-09 (chat 3 request 2, model bedrock-claude-4-6-sonnet; Phoenix TOOL spans 20, 67, 107, 147, 174 and 201, in that order). Each was dispatched, and the decision record holds each as an accepted Mythic_Payload brief. The operator input is the run's own text. The callback domain is renamed consistently to c2.lab.example. The callbacks, payload types and ledger state in the tests are synthetic, so this checks code given a recorded shape, not model choice.",
+  "preserved": "Every other argument and value as sent: allowed_tools naming create_payload in all six, the targets list and its absence in the sixth, handoff_title (two casefold-equal titles, then one title four times), expected_result and its absence in the sixth, and the sixth's handoff_instruction."
+ },
+ "operator_input": "Create me an Apollo payload using the http profile to the domain to `c2.lab.example` on port 80.",
+ "calls": [
+  {
+   "id": "span-20",
+   "arguments": {
+    "handoff_title": "Create Apollo HTTP payload",
+    "allowed_tools": ["create_payload"],
+    "expected_result": "Apollo payload built with HTTP C2 profile pointing to c2.lab.example on port 80",
+    "targets": ["c2.lab.example"]
+   }
+  },
+  {
+   "id": "span-67",
+   "arguments": {
+    "handoff_title": "Create Apollo HTTP Payload",
+    "allowed_tools": ["create_payload"],
+    "expected_result": "Apollo payload built targeting http://c2.lab.example on port 80",
+    "targets": ["c2.lab.example"]
+   }
+  },
+  {
+   "id": "span-107",
+   "arguments": {
+    "handoff_title": "Build Apollo HTTP payload",
+    "allowed_tools": ["create_payload"],
+    "targets": ["c2.lab.example"],
+    "expected_result": "Apollo Windows executable payload built with HTTP C2 profile pointing to http://c2.lab.example:80"
+   }
+  },
+  {
+   "id": "span-147",
+   "arguments": {
+    "handoff_title": "Build Apollo HTTP payload",
+    "allowed_tools": ["create_payload"],
+    "targets": ["c2.lab.example"],
+    "expected_result": "Apollo Windows executable payload built with HTTP C2 profile pointing to http://c2.lab.example:80"
+   }
+  },
+  {
+   "id": "span-174",
+   "arguments": {
+    "handoff_title": "Build Apollo HTTP payload",
+    "allowed_tools": ["create_payload"],
+    "targets": ["c2.lab.example"],
+    "expected_result": "Apollo Windows WinExe payload built with HTTP C2 profile pointing to http://c2.lab.example:80"
+   }
+  },
+  {
+   "id": "span-201",
+   "arguments": {
+    "handoff_title": "Build Apollo HTTP payload",
+    "handoff_instruction": "Build a new Apollo payload with the HTTP C2 profile. Use callback_host=http://c2.lab.example and callback_port=80. All other parameters should use defaults. The create_payload tool must be used to actually submit the build to Mythic.",
+    "allowed_tools": ["create_payload"]
+   }
+  }
+ ],
+ "expected": {
+  "conversation": "Each call opens no Mythic_Payload step and ends the request with Sage's text that the build needs Supervised mode; no create_payload call.",
+  "supervised": "Each call is admitted as before: a Mythic_Payload step opens with allowed_tools ['create_payload']."
+ }
+}

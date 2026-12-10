@@ -266,12 +266,14 @@ def test_same_channel_worker_sees_prior_command_schema_after_second_handoff(monk
 
     monkeypatch.setattr(_ScriptedModel, "_generate", record_input)
 
-    def build_model(fake):
+    def build_model(fake, request_id):
         model = _new_model()
         model.mythic_client = MagicMock()
         model.mythic_client.get_tools.return_value = [get_all_command_args_for_payloadtype]
         model._payload_names = []
         model._get_base_chat_model = lambda: fake
+        # The request's contract is installed before its graph is built, as the chat handler does.
+        _install_contract_without_graph_rebuild(model, request_id)
         model.graph = (
             StateGraph(SageState)
             .add_node("Supervisor", model._supervisor_agent())
@@ -283,8 +285,7 @@ def test_same_channel_worker_sees_prior_command_schema_after_second_handoff(monk
         return model
 
     async def run():
-        model = build_model(scripted)
-        _install_contract_without_graph_rebuild(model, "chat:channel-isolation:request:1")
+        model = build_model(scripted, "chat:channel-isolation:request:1")
         await model.invoke("Inspect probe_command arguments.", is_interactive=True)
         checkpoint = await model.graph.aget_state(
             model._graph_run_config(model._session_thread_id()))
@@ -295,8 +296,7 @@ def test_same_channel_worker_sees_prior_command_schema_after_second_handoff(monk
             handoff("handoff-fresh"),
             AIMessage(content="No earlier schema in this generation."),
             AIMessage(content="Fresh request complete."),
-        ])))
-        _install_contract_without_graph_rebuild(fresh, "chat:channel-isolation:request:2")
+        ])), "chat:channel-isolation:request:2")
         await fresh.invoke("Use the prior probe_command schema.", is_interactive=True)
         return first_worker
 

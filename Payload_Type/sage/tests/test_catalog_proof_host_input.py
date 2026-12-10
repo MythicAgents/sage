@@ -305,10 +305,13 @@ def test_steps_outside_catalog_binding_run_as_without_the_field(monkeypatch, tmp
     assert _arguments(host) == _arguments(plain) and _commands(host) == _commands(plain)
     assert [phase for phase, _ in host.briefs] == [phase for phase, _ in plain.briefs]
     assert "proof_host" not in _stored(host) and "proof_host" not in json.dumps(host.cards)
-    # Admission saw the field and dropped it; Autonomous Solve's controller never dispatches the brief at all.
+    # Admission saw the field and dropped it; Autonomous Solve's controller never dispatches the brief at all, and
+    # Conversation refuses a procedure step before admission (it offers the Operator no procedure).
     events = [dict(event.metadata) for event in host.model._request_event_ledger.actual_events(kind="brief")]
-    assert [json.loads(event["proof_host_dropped"])["host"] for event in events] == ([] if lane == "autonomous-solve"
-                                                                                     else [HOST]), events
+    assert [json.loads(event["proof_host_dropped"])["host"] for event in events
+            if "proof_host_dropped" in event] == ([] if lane in ("autonomous-solve", "conversation") else [HOST]), events
+    if lane == "conversation":
+        assert [json.loads(event["mode_refused"]) for event in events] == [[FORGE]]
 
 
 def test_a_host_admission_drops_never_rearms_an_explicit_collection_first_step():

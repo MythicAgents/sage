@@ -3858,10 +3858,10 @@ def test_autonomous_agent_topology_excludes_generic_mcp_and_sandbox_handoffs(mon
     monkeypatch.setattr(model.MCPManager, "is_bloodhound_server", lambda _name: False)
     monkeypatch.setattr(model.MCPManager, "get_tools_by_server", lambda _name: [generic_tool])
 
-    def build(autonomous):
+    def build(autonomous, mode="conversation"):
         captured.clear()
         m = object.__new__(model.Model)
-        m.mode = "auto" if autonomous else "conversation"
+        m.mode = "auto" if autonomous else mode
         m._request_goal = EACH_PROMPT_GOAL if (autonomous) else None
         m.mythic_client = FakeMythic()
         m.state = {
@@ -3880,6 +3880,7 @@ def test_autonomous_agent_topology_excludes_generic_mcp_and_sandbox_handoffs(mon
 
     autonomous = build(True)
     conversational = build(False)
+    supervised = build(False, "supervised")
 
     assert "generic_external_probe" not in autonomous["MCP_Manager"]
     assert "transfer_to_MCP_Manager" not in autonomous["Supervisor"]
@@ -3889,6 +3890,9 @@ def test_autonomous_agent_topology_excludes_generic_mcp_and_sandbox_handoffs(mon
     # explicitly pins that server and the tool passes the local+annotation read-only policy.
     assert "generic_external_probe" not in conversational["MCP_Manager"]
     assert "transfer_to_MCP_Manager" in conversational["Supervisor"]
-    assert "transfer_to_Sandbox" in conversational["Supervisor"]
-    assert "sandbox_exec" in conversational["Sandbox"]
+    # Conversation runs no Sandbox code, so the Supervisor is not offered Sandbox there (the mode-aware Supervisor
+    # surface); a Supervised graph offers it.
+    assert "transfer_to_Sandbox" not in conversational["Supervisor"]
+    assert "transfer_to_Sandbox" in supervised["Supervisor"]
+    assert "sandbox_exec" in conversational["Sandbox"] and "sandbox_exec" in supervised["Sandbox"]
     assert "sandbox_exec" not in conversational["Mythic_Operator"]

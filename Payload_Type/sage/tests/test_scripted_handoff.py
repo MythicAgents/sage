@@ -161,7 +161,6 @@ class _Harness:
     async def run(self, prompt: str, *, assisted: bool = False, stream: bool = False) -> dict[str, Any]:
         model = self._build(self.script)
         self.model = model
-        model._rebuild_graph()
         if assisted:
             contract = build_request_contract(
                 request_id="chat:1:request:1",
@@ -170,7 +169,11 @@ class _Harness:
                 mode="supervised",
                 goal=getattr(model, "_request_goal", None),  # as native chat builds it: the request's goal
             )
+            # Installed before the graph is built, as the chat handler does (install, then refresh the graph), so
+            # the Supervisor's hand-offs are built for this request's lane.
             model.install_request_contract(contract)
+        model._rebuild_graph()
+        if assisted:
             operator = HumanMessage(
                 content=prompt,
                 additional_kwargs={

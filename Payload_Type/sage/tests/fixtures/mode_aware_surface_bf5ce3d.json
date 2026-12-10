@@ -1,0 +1,966 @@
+{
+ "provenance": {
+  "kind": "digest snapshot of assembled request bodies",
+  "description": "Each agent's first provider request in Supervised, Supervised with a goal, and auto, at Sage dev bf5ce3d (before the mode-aware Supervisor surface), captured by this file's `_surface` with the real mcp_tool_policy.json and all 13 BloodHound tool names. Digests are sha256 of the system text and of each tool schema as canonical JSON (sorted keys, no spaces). Two captures were byte-identical.",
+  "named_changes": "The plan allows exactly these: the Supervisor's two BloodHound prompt lines (no ingest or Cypher), Mythic_Payload's hand-off without the procedure fields allowed_capabilities, candidate_ref and proof_host (so its allowed_tools text loses 'Instead of allowed_capabilities'), and the BloodHound and MCP_Manager hand-off descriptions, now generated from their tools."
+ },
+ "supervisor_line_changes": [
+  [
+   "4. **BloodHound Agent**: Owns the BloodHound attack-graph lifecycle — ingests a staged SharpHound/AzureHound collection (`file_upload`), verifies it landed (`domain_info`), and answers attack-path queries (shortest path, ADCS/ESC, Cypher) via the BloodHound MCP server.",
+   "4. **BloodHound Agent**: Reads the BloodHound attack graph through the BloodHound MCP server — verifies a collection landed (`domain_info`) and answers attack-path queries (shortest path, ADCS/ESC, object detail). It does not ingest collections or run raw Cypher."
+  ],
+  [
+   "- BloodHound attack-path analysis (shortest path, ADCS/ESC paths, Cypher) AND verifying a collection landed (`domain_info`) → **BloodHound agent**. Report graph findings; do NOT auto-execute the discovered path. NOTE: **ingesting** a collection into BloodHound is NOT done here — Mythic_Operator ingests it in-memory via `ingest_collection` right after it downloads (no staging, no handoff). Route to the BloodHound agent AFTER ingest, to verify the domains appeared and then analyze.",
+   "- BloodHound attack-path analysis (shortest path, ADCS/ESC paths, object detail) AND verifying a collection landed (`domain_info`) → **BloodHound agent**. Report graph findings; do NOT auto-execute the discovered path. NOTE: **ingesting** a collection into BloodHound is NOT done here — Mythic_Operator ingests it in-memory via `ingest_collection` right after it downloads (no staging, no handoff). Route to the BloodHound agent AFTER ingest, to verify the domains appeared and then analyze."
+  ]
+ ],
+ "surfaces": {
+  "auto": {
+   "BloodHound": {
+    "system": "496df93a310936a16e759799e13441bd63ad7f7e8d1b0749a7ea03f1f8f32e25",
+    "tools": [
+     [
+      "domain_info",
+      "cffc872e5506eddaf10f7ba3832112483a95c5f9233c5803013adc2de0900ed1"
+     ],
+     [
+      "user_info",
+      "e200d2d5e0bc38ac44fb57e5c7e0e82e8962a644dc958d8e95a2b9be5b024d7a"
+     ],
+     [
+      "group_info",
+      "0d41bc9159957758b6b8897151b205c27170b6d842b42da35227d882d7c6a32d"
+     ],
+     [
+      "computer_info",
+      "6def0a4612413af6f1c50b7730fa7be36a04faba0436fc033063d574764b33b6"
+     ],
+     [
+      "ou_info",
+      "2aee5469e63357b8fd938557733bcff93c52f19ada6e18007c2ec766d42648b5"
+     ],
+     [
+      "gpo_info",
+      "b0ca263e0a4adc1b619c8f1ebc4b328fb9e5a9800d66ff1433c3844c3b255191"
+     ],
+     [
+      "graph_analysis",
+      "649bf8273d843bdf97a05d49af7d28dc97efa47089f70fb5f2515c5126b8e10b"
+     ],
+     [
+      "adcs_info",
+      "40872c05738c2ff844af777ce6534859c3c50e9e74f503ab374cbd89c66df04f"
+     ],
+     [
+      "data_quality",
+      "c90c40e8c2ccbb1f48379a0999bfbc98e75e8aeaada2e5cb68c7928951103d8a"
+     ],
+     [
+      "get_ttp_guidance",
+      "6aa79284bc0bfdcf819e4730caf438f998ba8ec159fb27e2e4de6b179219f550"
+     ],
+     [
+      "get_ttp_full_reference",
+      "c04869c97087fba48b722b472cb238fd1665b8b6deb22470c3a997ab5749668b"
+     ],
+     [
+      "list_ttp_categories",
+      "d852f79b421f50c7983f60f14c41f6793878fafee0a3bfd40ae0b785aa0db83e"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Generalist": {
+    "system": "134887ded7199207a6a6e393df1368a0875fc79d1c8a3195b45c9e84d0bfd22a",
+    "tools": []
+   },
+   "Ghostwriter": {
+    "system": "081ba9565c8e167a11e9a7c7279bd86d6fc1e22e0c8a5f8ed16779ce3fdcbf7d",
+    "tools": [
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "MCP_Manager": {
+    "system": "4cd1bde6fccba0fc35483ea6708737644b75db7ac3fbeb45246ee480b7e32ae3",
+    "tools": [
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Mythic_Operator": {
+    "system": "c8848abbd480edb3e43f5f4bfceab29b1432d83248b4cc5f84c38f1ffd0e6bfe",
+    "tools": [
+     [
+      "list_callbacks",
+      "5a7bd462f72cb150a4972ef7dc96745edfdd5c9a31aebbafd6f345adf38dd947"
+     ],
+     [
+      "get_all_command_args_for_payloadtype",
+      "44b8c272386616fa16770a66067db702683b6f067ef46c5ba75afefe57662866"
+     ],
+     [
+      "get_all_command_names_for_payloadtype",
+      "c047188bc901cd47e8df26255476d8db93cce63f3da658b27c5551904bb1a8f3"
+     ],
+     [
+      "get_all_commands_for_payloadtype",
+      "916a19730717b0b3f0cc2c9dec555cc3df7dee7af127bf45b80595f0a04fac1b"
+     ],
+     [
+      "wait_for_seconds",
+      "f4f273607ecb90209c154135c74a06b1d2160c9d4368820017c914f86be6a231"
+     ],
+     [
+      "issue_task_and_waitfor_task_output",
+      "8c784fa81ee92cadbb56f3d5e8f34baf8c52d450f529da0890a17f8bcb4136a7"
+     ],
+     [
+      "get_task_history_for_callback",
+      "b3ad4c26c841eed962aaa467793ac34ec1725aa7cfb72e44d111e1fcb3d441ff"
+     ],
+     [
+      "get_all_task_output_by_task_id",
+      "fb8373265459b68568385c881408caf288bdac1299797cfdf0fed2bddbf47109"
+     ],
+     [
+      "upload_file_by_file_uuid",
+      "8d128e882b589031d9bdf3c5720015e65aeee763650d822aa4f2492c9cc7c946"
+     ],
+     [
+      "get_all_uploaded_files",
+      "928b981837429569393acc5a503f32175d62d37b8d8c1ff4c93f5595b72dae7a"
+     ],
+     [
+      "get_operations",
+      "636f545f6c8ac5cb6ff9e9020fcd5dcfb94f627176db2baedae120f4b36803f7"
+     ],
+     [
+      "read_credentials",
+      "4eec247c70e54c0877604772b7b0bb97d01cac28e39b0890038fac75c8c950e3"
+     ],
+     [
+      "add_credential",
+      "3bb262124118b66121c2b9e47152a9ef51fbb8370700fb8ccd6c079711cffe50"
+     ],
+     [
+      "execute_capability",
+      "5cc667f6703a2667aaac7a7c906854c49a8f3b387028e6071be2005dea1991ea"
+     ],
+     [
+      "build_capability_commands",
+      "6662390ab59b85baa9081e410c9aae1f3c0994e077d9ecd11e515582668f5ecd"
+     ],
+     [
+      "get_ttp_guidance",
+      "6aa79284bc0bfdcf819e4730caf438f998ba8ec159fb27e2e4de6b179219f550"
+     ],
+     [
+      "get_ttp_full_reference",
+      "c04869c97087fba48b722b472cb238fd1665b8b6deb22470c3a997ab5749668b"
+     ],
+     [
+      "list_ttp_categories",
+      "d852f79b421f50c7983f60f14c41f6793878fafee0a3bfd40ae0b785aa0db83e"
+     ],
+     [
+      "list_staged_tools",
+      "e779372af4b61d0ee85d517cf0538d3f02aa07d07a8834170c599db72942a1ec"
+     ],
+     [
+      "ensure_tool_uploaded",
+      "9b16c246cde21dbac353b550bf2f575395f75fc227cf2b053a790c7237b84fc1"
+     ],
+     [
+      "download_tool",
+      "358a4852c5f74a03c89e6fde2c505ec7174a1e237179a4ee2e47b33f87e840a4"
+     ],
+     [
+      "ingest_collection",
+      "e1a99a55fee741ee1b91ea51cb863ceac0566f821dba219b2162a5475aebcfec"
+     ],
+     [
+      "list_open_artifacts",
+      "531af32cf86c517fd5af8bcc4ae89c950a96db5664a14e59e194d7553e0070d0"
+     ],
+     [
+      "read_engagement_state",
+      "26acf513cb9539f4d9ad954f8311993b50ff9fadbd74bb3581f2d7a29a6b91d5"
+     ],
+     [
+      "submit_engagement_evidence",
+      "01cf28d88289cf088d3f7212b1719566f1ea0734081a4ac379b76ef1a70d0586"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ],
+     [
+      "handback_to_supervisor",
+      "0800855da5d73fa0c3d0e610d0eb8157d038bfef7e63f21511835d39fb2fe39d"
+     ],
+     [
+      "transfer_to_Mythic_Payload",
+      "494353e5155ae809e3d75cde9d7449c210b29b037ea182ed8c93fc635c95d3aa"
+     ]
+    ]
+   },
+   "Mythic_Payload": {
+    "system": "5035db6bd4dd57cff255e4b4147702bd24730faabaee6c0b841f7c40110faa81",
+    "tools": [
+     [
+      "get_payload_names",
+      "f386d3f40f2d50ac6da9e902c654fd59ad7382840225bc2499273489e02b23e0"
+     ],
+     [
+      "create_payload",
+      "ffc9520472137cf560733e1941ac6ab336a972c38982e1dfdccc83c90b7d3474"
+     ],
+     [
+      "get_all_payload_info",
+      "2081f19e00dddb62f46fdbfe5cd405cbcc8c29e2351fec92d1671abaa8d4efad"
+     ],
+     [
+      "get_all_payloads",
+      "1123fb3530dd02f313852ebef2a91716c439b2234dcbc720b7c3cf3d318ad36f"
+     ],
+     [
+      "get_all_command_args_for_payloadtype",
+      "44b8c272386616fa16770a66067db702683b6f067ef46c5ba75afefe57662866"
+     ],
+     [
+      "get_all_command_names_for_payloadtype",
+      "c047188bc901cd47e8df26255476d8db93cce63f3da658b27c5551904bb1a8f3"
+     ],
+     [
+      "get_all_commands_for_payloadtype",
+      "916a19730717b0b3f0cc2c9dec555cc3df7dee7af127bf45b80595f0a04fac1b"
+     ],
+     [
+      "get_c2_profiles_for_payload",
+      "1166a39134c469dd9e0451797a5e5fee8f4508aeeb97e6713538d9169d63275f"
+     ],
+     [
+      "get_callback_c2_config",
+      "97f970d5e2649f5ee410024887b4ba906b77e127519c9cd58637d83eb2531338"
+     ],
+     [
+      "get_payload_c2_config",
+      "79283ee8e95ee4c2df3e9f530b27b18c35a9b4f1dd39a57f6a24d021c0e551e5"
+     ],
+     [
+      "download_payload",
+      "d4444565bbf57773504509b556ad034b7d7d616ba9afe7f894c67e1a544bcb07"
+     ],
+     [
+      "delete_payload",
+      "8538512bab8476ffa1ad25ad33fb7f5bf097c3a6d5e826ee0e82e79cd9442d2b"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Sandbox": {
+    "system": "8ca572af50541b46eb19c707bd3594472e7472498c279feead13efab06f7c8e2",
+    "tools": [
+     [
+      "sandbox_exec",
+      "232e08cfefb7d1515299ac306be7de339f0a5050006bce7177400fce393b5293"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Supervisor": {
+    "system": "3bf399ac3118d83fad8d882a32228c378f2207c5fe2494cbe8f8d41a3d66d8f4",
+    "tools": [
+     [
+      "transfer_to_Generalist",
+      "a8d04bd880dfe23c242a36e5ae2985dab03547af87d2afd12149341cfcecdc6a"
+     ],
+     [
+      "transfer_to_Mythic_Operator",
+      "e47024f23b9353a5a251cc0bab5d3675c95f6e6631c1a9fe1aa17eecc6e3aa00"
+     ],
+     [
+      "transfer_to_Mythic_Payload",
+      "6ab46ed90377e10c545ca05a3aa9ee322d1b020076c4b5710dacb289c8dc22cf"
+     ],
+     [
+      "transfer_to_BloodHound",
+      "78cd9248d25e8b2d16ab1265956c439d8bcf600a51b614c0e0134b561145ef80"
+     ],
+     [
+      "respond_to_user",
+      "af00d08840a1d1c215dced6b111943a989d0158649de8e115a7f1231990e6c39"
+     ],
+     [
+      "request_continuation",
+      "02d8b93604471d92c2c1773e01a0a06ab1ac61f43337b898894d6518572911b0"
+     ],
+     [
+      "read_engagement_state",
+      "26acf513cb9539f4d9ad954f8311993b50ff9fadbd74bb3581f2d7a29a6b91d5"
+     ],
+     [
+      "submit_engagement_evidence",
+      "01cf28d88289cf088d3f7212b1719566f1ea0734081a4ac379b76ef1a70d0586"
+     ]
+    ]
+   }
+  },
+  "supervised": {
+   "BloodHound": {
+    "system": "b8022b9aa6ef5df0118312a3c98b0983e19c0995031712887b637d24d96de320",
+    "tools": [
+     [
+      "domain_info",
+      "cffc872e5506eddaf10f7ba3832112483a95c5f9233c5803013adc2de0900ed1"
+     ],
+     [
+      "user_info",
+      "e200d2d5e0bc38ac44fb57e5c7e0e82e8962a644dc958d8e95a2b9be5b024d7a"
+     ],
+     [
+      "group_info",
+      "0d41bc9159957758b6b8897151b205c27170b6d842b42da35227d882d7c6a32d"
+     ],
+     [
+      "computer_info",
+      "6def0a4612413af6f1c50b7730fa7be36a04faba0436fc033063d574764b33b6"
+     ],
+     [
+      "ou_info",
+      "2aee5469e63357b8fd938557733bcff93c52f19ada6e18007c2ec766d42648b5"
+     ],
+     [
+      "gpo_info",
+      "b0ca263e0a4adc1b619c8f1ebc4b328fb9e5a9800d66ff1433c3844c3b255191"
+     ],
+     [
+      "graph_analysis",
+      "649bf8273d843bdf97a05d49af7d28dc97efa47089f70fb5f2515c5126b8e10b"
+     ],
+     [
+      "adcs_info",
+      "40872c05738c2ff844af777ce6534859c3c50e9e74f503ab374cbd89c66df04f"
+     ],
+     [
+      "data_quality",
+      "c90c40e8c2ccbb1f48379a0999bfbc98e75e8aeaada2e5cb68c7928951103d8a"
+     ],
+     [
+      "get_ttp_guidance",
+      "6aa79284bc0bfdcf819e4730caf438f998ba8ec159fb27e2e4de6b179219f550"
+     ],
+     [
+      "get_ttp_full_reference",
+      "c04869c97087fba48b722b472cb238fd1665b8b6deb22470c3a997ab5749668b"
+     ],
+     [
+      "list_ttp_categories",
+      "d852f79b421f50c7983f60f14c41f6793878fafee0a3bfd40ae0b785aa0db83e"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Generalist": {
+    "system": "b7f521582a9dda472fa08ced40983b4631d1877774d2d1c574474becd5259c81",
+    "tools": []
+   },
+   "Ghostwriter": {
+    "system": "58a3da615878f66f514325a30781f7f0d701191f61ae93a52d64d305bd8e02f4",
+    "tools": [
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "MCP_Manager": {
+    "system": "8b9230cf8facd77dbbb2e18cebb01e62617bd7cdda7f8de45994300deb331149",
+    "tools": [
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Mythic_Operator": {
+    "system": "75fce1539d3e196a1f7dcccdc6c8d7341ccc73ce380964747c83e8b4fe0b13f6",
+    "tools": [
+     [
+      "list_callbacks",
+      "5a7bd462f72cb150a4972ef7dc96745edfdd5c9a31aebbafd6f345adf38dd947"
+     ],
+     [
+      "get_all_command_args_for_payloadtype",
+      "44b8c272386616fa16770a66067db702683b6f067ef46c5ba75afefe57662866"
+     ],
+     [
+      "get_all_command_names_for_payloadtype",
+      "c047188bc901cd47e8df26255476d8db93cce63f3da658b27c5551904bb1a8f3"
+     ],
+     [
+      "get_all_commands_for_payloadtype",
+      "916a19730717b0b3f0cc2c9dec555cc3df7dee7af127bf45b80595f0a04fac1b"
+     ],
+     [
+      "wait_for_seconds",
+      "f4f273607ecb90209c154135c74a06b1d2160c9d4368820017c914f86be6a231"
+     ],
+     [
+      "issue_task_and_waitfor_task_output",
+      "8c784fa81ee92cadbb56f3d5e8f34baf8c52d450f529da0890a17f8bcb4136a7"
+     ],
+     [
+      "get_task_history_for_callback",
+      "b3ad4c26c841eed962aaa467793ac34ec1725aa7cfb72e44d111e1fcb3d441ff"
+     ],
+     [
+      "get_all_task_output_by_task_id",
+      "fb8373265459b68568385c881408caf288bdac1299797cfdf0fed2bddbf47109"
+     ],
+     [
+      "upload_file_by_file_uuid",
+      "8d128e882b589031d9bdf3c5720015e65aeee763650d822aa4f2492c9cc7c946"
+     ],
+     [
+      "get_all_uploaded_files",
+      "928b981837429569393acc5a503f32175d62d37b8d8c1ff4c93f5595b72dae7a"
+     ],
+     [
+      "get_operations",
+      "636f545f6c8ac5cb6ff9e9020fcd5dcfb94f627176db2baedae120f4b36803f7"
+     ],
+     [
+      "read_credentials",
+      "4eec247c70e54c0877604772b7b0bb97d01cac28e39b0890038fac75c8c950e3"
+     ],
+     [
+      "add_credential",
+      "3bb262124118b66121c2b9e47152a9ef51fbb8370700fb8ccd6c079711cffe50"
+     ],
+     [
+      "execute_capability",
+      "5cc667f6703a2667aaac7a7c906854c49a8f3b387028e6071be2005dea1991ea"
+     ],
+     [
+      "build_capability_commands",
+      "6662390ab59b85baa9081e410c9aae1f3c0994e077d9ecd11e515582668f5ecd"
+     ],
+     [
+      "get_ttp_guidance",
+      "6aa79284bc0bfdcf819e4730caf438f998ba8ec159fb27e2e4de6b179219f550"
+     ],
+     [
+      "get_ttp_full_reference",
+      "c04869c97087fba48b722b472cb238fd1665b8b6deb22470c3a997ab5749668b"
+     ],
+     [
+      "list_ttp_categories",
+      "d852f79b421f50c7983f60f14c41f6793878fafee0a3bfd40ae0b785aa0db83e"
+     ],
+     [
+      "list_staged_tools",
+      "e779372af4b61d0ee85d517cf0538d3f02aa07d07a8834170c599db72942a1ec"
+     ],
+     [
+      "ensure_tool_uploaded",
+      "9b16c246cde21dbac353b550bf2f575395f75fc227cf2b053a790c7237b84fc1"
+     ],
+     [
+      "download_tool",
+      "358a4852c5f74a03c89e6fde2c505ec7174a1e237179a4ee2e47b33f87e840a4"
+     ],
+     [
+      "ingest_collection",
+      "e1a99a55fee741ee1b91ea51cb863ceac0566f821dba219b2162a5475aebcfec"
+     ],
+     [
+      "list_open_artifacts",
+      "531af32cf86c517fd5af8bcc4ae89c950a96db5664a14e59e194d7553e0070d0"
+     ],
+     [
+      "read_engagement_state",
+      "26acf513cb9539f4d9ad954f8311993b50ff9fadbd74bb3581f2d7a29a6b91d5"
+     ],
+     [
+      "submit_engagement_evidence",
+      "01cf28d88289cf088d3f7212b1719566f1ea0734081a4ac379b76ef1a70d0586"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ],
+     [
+      "handback_to_supervisor",
+      "0800855da5d73fa0c3d0e610d0eb8157d038bfef7e63f21511835d39fb2fe39d"
+     ],
+     [
+      "transfer_to_Mythic_Payload",
+      "494353e5155ae809e3d75cde9d7449c210b29b037ea182ed8c93fc635c95d3aa"
+     ]
+    ]
+   },
+   "Mythic_Payload": {
+    "system": "d3c5b2b8d8748063d0737a897fc23d3c79e0531c25fcaee15466bb0a096594cf",
+    "tools": [
+     [
+      "get_payload_names",
+      "f386d3f40f2d50ac6da9e902c654fd59ad7382840225bc2499273489e02b23e0"
+     ],
+     [
+      "create_payload",
+      "ffc9520472137cf560733e1941ac6ab336a972c38982e1dfdccc83c90b7d3474"
+     ],
+     [
+      "get_all_payload_info",
+      "2081f19e00dddb62f46fdbfe5cd405cbcc8c29e2351fec92d1671abaa8d4efad"
+     ],
+     [
+      "get_all_payloads",
+      "1123fb3530dd02f313852ebef2a91716c439b2234dcbc720b7c3cf3d318ad36f"
+     ],
+     [
+      "get_all_command_args_for_payloadtype",
+      "44b8c272386616fa16770a66067db702683b6f067ef46c5ba75afefe57662866"
+     ],
+     [
+      "get_all_command_names_for_payloadtype",
+      "c047188bc901cd47e8df26255476d8db93cce63f3da658b27c5551904bb1a8f3"
+     ],
+     [
+      "get_all_commands_for_payloadtype",
+      "916a19730717b0b3f0cc2c9dec555cc3df7dee7af127bf45b80595f0a04fac1b"
+     ],
+     [
+      "get_c2_profiles_for_payload",
+      "1166a39134c469dd9e0451797a5e5fee8f4508aeeb97e6713538d9169d63275f"
+     ],
+     [
+      "get_callback_c2_config",
+      "97f970d5e2649f5ee410024887b4ba906b77e127519c9cd58637d83eb2531338"
+     ],
+     [
+      "get_payload_c2_config",
+      "79283ee8e95ee4c2df3e9f530b27b18c35a9b4f1dd39a57f6a24d021c0e551e5"
+     ],
+     [
+      "download_payload",
+      "d4444565bbf57773504509b556ad034b7d7d616ba9afe7f894c67e1a544bcb07"
+     ],
+     [
+      "delete_payload",
+      "8538512bab8476ffa1ad25ad33fb7f5bf097c3a6d5e826ee0e82e79cd9442d2b"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Sandbox": {
+    "system": "fe140ca0779ccca731449faf90bd8efa2feeb3761a4a851311ad5ab5ba2b4651",
+    "tools": [
+     [
+      "sandbox_exec",
+      "232e08cfefb7d1515299ac306be7de339f0a5050006bce7177400fce393b5293"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Supervisor": {
+    "system": "a1a893149898704e1c3615759e565818f1a936437a6be2b006a2eb1bebdda975",
+    "tools": [
+     [
+      "transfer_to_Generalist",
+      "a8d04bd880dfe23c242a36e5ae2985dab03547af87d2afd12149341cfcecdc6a"
+     ],
+     [
+      "transfer_to_Mythic_Operator",
+      "e5272684ec5174b5736ea5381a7cb222d2925ba19b7e6c2080c8b69a1d34a0af"
+     ],
+     [
+      "transfer_to_Mythic_Payload",
+      "b0d3956fffb1746c58bea3dcd02d72638529fd06bcc8778a020b498e75ab4e0f"
+     ],
+     [
+      "transfer_to_BloodHound",
+      "78cd9248d25e8b2d16ab1265956c439d8bcf600a51b614c0e0134b561145ef80"
+     ],
+     [
+      "transfer_to_MCP_Manager",
+      "95b7b885341a470a51c3f9d28bc4416f7e4b84ec8503a71f5f35c327f0eba830"
+     ],
+     [
+      "transfer_to_Sandbox",
+      "0c3bc40c4284c8b0c941efc678a8cdd3400532f5aaf1db49e98a731a6533fec0"
+     ],
+     [
+      "respond_to_user",
+      "af00d08840a1d1c215dced6b111943a989d0158649de8e115a7f1231990e6c39"
+     ],
+     [
+      "request_continuation",
+      "02d8b93604471d92c2c1773e01a0a06ab1ac61f43337b898894d6518572911b0"
+     ],
+     [
+      "list_callbacks",
+      "5a7bd462f72cb150a4972ef7dc96745edfdd5c9a31aebbafd6f345adf38dd947"
+     ],
+     [
+      "read_engagement_state",
+      "26acf513cb9539f4d9ad954f8311993b50ff9fadbd74bb3581f2d7a29a6b91d5"
+     ],
+     [
+      "submit_engagement_evidence",
+      "01cf28d88289cf088d3f7212b1719566f1ea0734081a4ac379b76ef1a70d0586"
+     ]
+    ]
+   }
+  },
+  "supervised+goal": {
+   "BloodHound": {
+    "system": "d00c2caa664cb64da96b9d70320a4dfdb5bc98e03370b3348d81bab353db3c77",
+    "tools": [
+     [
+      "domain_info",
+      "cffc872e5506eddaf10f7ba3832112483a95c5f9233c5803013adc2de0900ed1"
+     ],
+     [
+      "user_info",
+      "e200d2d5e0bc38ac44fb57e5c7e0e82e8962a644dc958d8e95a2b9be5b024d7a"
+     ],
+     [
+      "group_info",
+      "0d41bc9159957758b6b8897151b205c27170b6d842b42da35227d882d7c6a32d"
+     ],
+     [
+      "computer_info",
+      "6def0a4612413af6f1c50b7730fa7be36a04faba0436fc033063d574764b33b6"
+     ],
+     [
+      "ou_info",
+      "2aee5469e63357b8fd938557733bcff93c52f19ada6e18007c2ec766d42648b5"
+     ],
+     [
+      "gpo_info",
+      "b0ca263e0a4adc1b619c8f1ebc4b328fb9e5a9800d66ff1433c3844c3b255191"
+     ],
+     [
+      "graph_analysis",
+      "649bf8273d843bdf97a05d49af7d28dc97efa47089f70fb5f2515c5126b8e10b"
+     ],
+     [
+      "adcs_info",
+      "40872c05738c2ff844af777ce6534859c3c50e9e74f503ab374cbd89c66df04f"
+     ],
+     [
+      "data_quality",
+      "c90c40e8c2ccbb1f48379a0999bfbc98e75e8aeaada2e5cb68c7928951103d8a"
+     ],
+     [
+      "get_ttp_guidance",
+      "6aa79284bc0bfdcf819e4730caf438f998ba8ec159fb27e2e4de6b179219f550"
+     ],
+     [
+      "get_ttp_full_reference",
+      "c04869c97087fba48b722b472cb238fd1665b8b6deb22470c3a997ab5749668b"
+     ],
+     [
+      "list_ttp_categories",
+      "d852f79b421f50c7983f60f14c41f6793878fafee0a3bfd40ae0b785aa0db83e"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Generalist": {
+    "system": "ab4be1f94906af5503bfa22d95005e7be3b5a8dd6e9a4848fca059edd91974f0",
+    "tools": []
+   },
+   "Ghostwriter": {
+    "system": "2238e19ce71686799a5259cbf8b160ac74a6c773c3e3cdc062ad4dfaabddce70",
+    "tools": [
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "MCP_Manager": {
+    "system": "fc42de7767ba98ca2c6d98ca1718102d007365d23af50697a2ebdd5105b211d5",
+    "tools": [
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Mythic_Operator": {
+    "system": "59adce407467ffbe1c030283f19629e4a8bcd76957f23db325fadd39cfe73380",
+    "tools": [
+     [
+      "list_callbacks",
+      "5a7bd462f72cb150a4972ef7dc96745edfdd5c9a31aebbafd6f345adf38dd947"
+     ],
+     [
+      "get_all_command_args_for_payloadtype",
+      "44b8c272386616fa16770a66067db702683b6f067ef46c5ba75afefe57662866"
+     ],
+     [
+      "get_all_command_names_for_payloadtype",
+      "c047188bc901cd47e8df26255476d8db93cce63f3da658b27c5551904bb1a8f3"
+     ],
+     [
+      "get_all_commands_for_payloadtype",
+      "916a19730717b0b3f0cc2c9dec555cc3df7dee7af127bf45b80595f0a04fac1b"
+     ],
+     [
+      "wait_for_seconds",
+      "f4f273607ecb90209c154135c74a06b1d2160c9d4368820017c914f86be6a231"
+     ],
+     [
+      "issue_task_and_waitfor_task_output",
+      "8c784fa81ee92cadbb56f3d5e8f34baf8c52d450f529da0890a17f8bcb4136a7"
+     ],
+     [
+      "get_task_history_for_callback",
+      "b3ad4c26c841eed962aaa467793ac34ec1725aa7cfb72e44d111e1fcb3d441ff"
+     ],
+     [
+      "get_all_task_output_by_task_id",
+      "fb8373265459b68568385c881408caf288bdac1299797cfdf0fed2bddbf47109"
+     ],
+     [
+      "upload_file_by_file_uuid",
+      "8d128e882b589031d9bdf3c5720015e65aeee763650d822aa4f2492c9cc7c946"
+     ],
+     [
+      "get_all_uploaded_files",
+      "928b981837429569393acc5a503f32175d62d37b8d8c1ff4c93f5595b72dae7a"
+     ],
+     [
+      "get_operations",
+      "636f545f6c8ac5cb6ff9e9020fcd5dcfb94f627176db2baedae120f4b36803f7"
+     ],
+     [
+      "read_credentials",
+      "4eec247c70e54c0877604772b7b0bb97d01cac28e39b0890038fac75c8c950e3"
+     ],
+     [
+      "add_credential",
+      "3bb262124118b66121c2b9e47152a9ef51fbb8370700fb8ccd6c079711cffe50"
+     ],
+     [
+      "execute_capability",
+      "5cc667f6703a2667aaac7a7c906854c49a8f3b387028e6071be2005dea1991ea"
+     ],
+     [
+      "build_capability_commands",
+      "6662390ab59b85baa9081e410c9aae1f3c0994e077d9ecd11e515582668f5ecd"
+     ],
+     [
+      "get_ttp_guidance",
+      "6aa79284bc0bfdcf819e4730caf438f998ba8ec159fb27e2e4de6b179219f550"
+     ],
+     [
+      "get_ttp_full_reference",
+      "c04869c97087fba48b722b472cb238fd1665b8b6deb22470c3a997ab5749668b"
+     ],
+     [
+      "list_ttp_categories",
+      "d852f79b421f50c7983f60f14c41f6793878fafee0a3bfd40ae0b785aa0db83e"
+     ],
+     [
+      "list_staged_tools",
+      "e779372af4b61d0ee85d517cf0538d3f02aa07d07a8834170c599db72942a1ec"
+     ],
+     [
+      "ensure_tool_uploaded",
+      "9b16c246cde21dbac353b550bf2f575395f75fc227cf2b053a790c7237b84fc1"
+     ],
+     [
+      "download_tool",
+      "358a4852c5f74a03c89e6fde2c505ec7174a1e237179a4ee2e47b33f87e840a4"
+     ],
+     [
+      "ingest_collection",
+      "e1a99a55fee741ee1b91ea51cb863ceac0566f821dba219b2162a5475aebcfec"
+     ],
+     [
+      "list_open_artifacts",
+      "531af32cf86c517fd5af8bcc4ae89c950a96db5664a14e59e194d7553e0070d0"
+     ],
+     [
+      "read_engagement_state",
+      "26acf513cb9539f4d9ad954f8311993b50ff9fadbd74bb3581f2d7a29a6b91d5"
+     ],
+     [
+      "submit_engagement_evidence",
+      "01cf28d88289cf088d3f7212b1719566f1ea0734081a4ac379b76ef1a70d0586"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ],
+     [
+      "handback_to_supervisor",
+      "0800855da5d73fa0c3d0e610d0eb8157d038bfef7e63f21511835d39fb2fe39d"
+     ],
+     [
+      "transfer_to_Mythic_Payload",
+      "494353e5155ae809e3d75cde9d7449c210b29b037ea182ed8c93fc635c95d3aa"
+     ]
+    ]
+   },
+   "Mythic_Payload": {
+    "system": "a22daf4a01826e4f84b86e493fb1234ecdd09d2ed9a042e9410aa1aa5930b9aa",
+    "tools": [
+     [
+      "get_payload_names",
+      "f386d3f40f2d50ac6da9e902c654fd59ad7382840225bc2499273489e02b23e0"
+     ],
+     [
+      "create_payload",
+      "ffc9520472137cf560733e1941ac6ab336a972c38982e1dfdccc83c90b7d3474"
+     ],
+     [
+      "get_all_payload_info",
+      "2081f19e00dddb62f46fdbfe5cd405cbcc8c29e2351fec92d1671abaa8d4efad"
+     ],
+     [
+      "get_all_payloads",
+      "1123fb3530dd02f313852ebef2a91716c439b2234dcbc720b7c3cf3d318ad36f"
+     ],
+     [
+      "get_all_command_args_for_payloadtype",
+      "44b8c272386616fa16770a66067db702683b6f067ef46c5ba75afefe57662866"
+     ],
+     [
+      "get_all_command_names_for_payloadtype",
+      "c047188bc901cd47e8df26255476d8db93cce63f3da658b27c5551904bb1a8f3"
+     ],
+     [
+      "get_all_commands_for_payloadtype",
+      "916a19730717b0b3f0cc2c9dec555cc3df7dee7af127bf45b80595f0a04fac1b"
+     ],
+     [
+      "get_c2_profiles_for_payload",
+      "1166a39134c469dd9e0451797a5e5fee8f4508aeeb97e6713538d9169d63275f"
+     ],
+     [
+      "get_callback_c2_config",
+      "97f970d5e2649f5ee410024887b4ba906b77e127519c9cd58637d83eb2531338"
+     ],
+     [
+      "get_payload_c2_config",
+      "79283ee8e95ee4c2df3e9f530b27b18c35a9b4f1dd39a57f6a24d021c0e551e5"
+     ],
+     [
+      "download_payload",
+      "d4444565bbf57773504509b556ad034b7d7d616ba9afe7f894c67e1a544bcb07"
+     ],
+     [
+      "delete_payload",
+      "8538512bab8476ffa1ad25ad33fb7f5bf097c3a6d5e826ee0e82e79cd9442d2b"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Sandbox": {
+    "system": "798cbff34e6dcf629d557c1ac6b297c797483858859694c24e21a49bf3b5fcf9",
+    "tools": [
+     [
+      "sandbox_exec",
+      "232e08cfefb7d1515299ac306be7de339f0a5050006bce7177400fce393b5293"
+     ],
+     [
+      "summarize_and_handback",
+      "142d3d9c897d7c32b4344fffcf68aae69579ead48f182ca8fc1be0afcbf1ece5"
+     ]
+    ]
+   },
+   "Supervisor": {
+    "system": "c97b0f2cf550182bfd04d7519bbe695ac4af6a24fe9f403fc02cf76e33261791",
+    "tools": [
+     [
+      "transfer_to_Generalist",
+      "a8d04bd880dfe23c242a36e5ae2985dab03547af87d2afd12149341cfcecdc6a"
+     ],
+     [
+      "transfer_to_Mythic_Operator",
+      "e5272684ec5174b5736ea5381a7cb222d2925ba19b7e6c2080c8b69a1d34a0af"
+     ],
+     [
+      "transfer_to_Mythic_Payload",
+      "b0d3956fffb1746c58bea3dcd02d72638529fd06bcc8778a020b498e75ab4e0f"
+     ],
+     [
+      "transfer_to_BloodHound",
+      "78cd9248d25e8b2d16ab1265956c439d8bcf600a51b614c0e0134b561145ef80"
+     ],
+     [
+      "respond_to_user",
+      "af00d08840a1d1c215dced6b111943a989d0158649de8e115a7f1231990e6c39"
+     ],
+     [
+      "request_continuation",
+      "02d8b93604471d92c2c1773e01a0a06ab1ac61f43337b898894d6518572911b0"
+     ],
+     [
+      "list_callbacks",
+      "5a7bd462f72cb150a4972ef7dc96745edfdd5c9a31aebbafd6f345adf38dd947"
+     ],
+     [
+      "read_engagement_state",
+      "26acf513cb9539f4d9ad954f8311993b50ff9fadbd74bb3581f2d7a29a6b91d5"
+     ],
+     [
+      "submit_engagement_evidence",
+      "01cf28d88289cf088d3f7212b1719566f1ea0734081a4ac379b76ef1a70d0586"
+     ]
+    ]
+   }
+  }
+ },
+ "payload_handoff_without_scope": {
+  "supervised": "918945e764c76af8506be826ff2460bd961bdb6acc2365527e29436ed9f95859",
+  "supervised+goal": "918945e764c76af8506be826ff2460bd961bdb6acc2365527e29436ed9f95859"
+ },
+ "handoffs_without_description": {
+  "auto": {
+   "transfer_to_BloodHound": "45504a9ffc44f6238e030e7ffd029362339c99caa8ade8222468c5e5d7de3d10"
+  },
+  "supervised": {
+   "transfer_to_BloodHound": "45504a9ffc44f6238e030e7ffd029362339c99caa8ade8222468c5e5d7de3d10",
+   "transfer_to_MCP_Manager": "6ea846f914cc220d0b4258fff473c98ba4f78e51543dc9ccd25a5397b7729f2d"
+  },
+  "supervised+goal": {
+   "transfer_to_BloodHound": "45504a9ffc44f6238e030e7ffd029362339c99caa8ade8222468c5e5d7de3d10"
+  }
+ }
+}

@@ -413,8 +413,11 @@ def test_conversation_lane_dispatches_operator_without_fields():
     assert [m.content for m in _delegated(result)] == [prompt]
 
 
-@pytest.mark.parametrize("mode, gated", [("auto", False), ("supervised", True), ("conversation", True)])
-def test_autonomous_handoff_tools_keep_their_schema(monkeypatch, mode, gated):
+# Conversation keeps the brief check but offers no scope fields: the Operator runs no guarded tool in Conversation, so
+# its hand-off is the plain one (the mode-aware Supervisor surface; a scope field there named what it cannot run).
+@pytest.mark.parametrize("mode, gated, scoped", [("auto", False, False), ("supervised", True, True),
+                                                 ("conversation", True, False)])
+def test_autonomous_handoff_tools_keep_their_schema(monkeypatch, mode, gated, scoped):
     seen: dict[str, Any] = {}
     original = model_module._create_handoff_tool
 
@@ -439,7 +442,7 @@ def test_autonomous_handoff_tools_keep_their_schema(monkeypatch, mode, gated):
     asyncio.run(build())
     has_check, args = seen["Mythic_Operator"]
     assert has_check is gated
-    assert ("targets" in args) is gated
+    assert ("targets" in args) is scoped
 
 
 @pytest.mark.parametrize("lists_first", [True, False], ids=["lists-first", "no-listing"])

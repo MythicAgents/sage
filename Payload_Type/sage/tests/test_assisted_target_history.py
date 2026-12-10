@@ -328,13 +328,15 @@ def test_the_exact_typed_approval_runs_the_bound_collection_once():
 
 # --- lanes and generations -------------------------------------------------------------------------------------
 
-def test_conversation_admits_the_reference_but_has_no_guarded_execution():
+def test_conversation_refuses_the_procedure_step_and_has_no_guarded_execution():
+    # Conversation offers the Operator no procedure (the mode-aware Supervisor surface): a hand-off naming one is
+    # refused before the brief check reads its targets, and the request ends saying it needs Supervised mode.
     run = _run([_reply("Here is how it would work.", 1), _handoff(2), *FILLER], [DISCUSS, FOLLOW_UP],
                mode="conversation")
 
     [event, *_] = _briefs(run.model)
-    assert event.phase == "accepted"
-    assert _sources(event) == [{"target": DOMAIN, "request_id": "chat:1:request:1", "revision": 0}]
+    assert event.phase == "rejected" and json.loads(dict(event.metadata)["mode_refused"]) == ["collect-graph"]
+    assert _sources(event) is None
     assert run.ran == [] and run.issued == [] and _cards(run.chat) == []
 
 

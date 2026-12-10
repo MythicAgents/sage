@@ -2561,6 +2561,9 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
         reason = self._pre_tool_block_reason(request)
         if reason:
             return self._blocked_tool_message(request, reason)
+        refusal = self._model._mode_handoff_refusal(self._agent_name, request)
+        if refusal is not None:
+            return refusal
         control_reason = self._post_arbitration_control_error(request)
         if control_reason:
             return self._blocked_tool_message(request, control_reason)
@@ -2634,6 +2637,9 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
         reason = self._pre_tool_block_reason(request)
         if reason:
             return self._blocked_tool_message(request, reason)
+        refusal = self._model._mode_handoff_refusal(self._agent_name, request)
+        if refusal is not None:
+            return refusal
         control_reason = self._post_arbitration_control_error(request)
         if control_reason:
             return self._blocked_tool_message(request, control_reason)
@@ -2866,6 +2872,11 @@ class _TurnAuthorityInjectionMiddleware(AgentMiddleware):
             budget_line = self._budget_line(request)
             if budget_line:
                 context += "\n" + budget_line
+            # The worker's prompt was seeded once in its channel and a channel's mode can change, so what this mode
+            # removes from the worker is stated here, on every call, from its mode menu.
+            mode_note = self._model._worker_mode_note(self._agent_name) if self._agent_name else ""
+            if mode_note:
+                context += "\n" + mode_note
             # Decided before projection, so the continuation is added exactly when the history ends on an assistant
             # message, whatever role its records are sent in.
             needs_continuation = bool(messages) and isinstance(messages[-1], AIMessage)
@@ -8299,7 +8310,7 @@ class Model:
         bound = self._candidate_bound(worker, brief)
         errors = _handoff_brief.validate_brief(
             brief, worker=worker, require_scope=lane == "supervised_workflow", scope=scope,
-            worker_tools=_worker_guarded_tool_names(worker), candidate_bound=bound,
+            worker_tools=self._worker_mode_guarded(worker), candidate_bound=bound,
         )
         binding_error = ""
         admitted = brief
@@ -9083,9 +9094,7 @@ class Model:
         self._answered_step = None
         if not answer.strip() or not _step_bounds.answered_without_effect(outcome):
             return
-        delegated = max((message for message in messages if isinstance(message, HumanMessage)
-                         and message.additional_kwargs.get("_delegated_to") == worker), key=_get_seq, default=None)
-        kwargs = getattr(delegated, "additional_kwargs", {}) or {}
+        kwargs = _delegation_kwargs(worker, messages)
         keys = {_answered_step_key(worker, str(kwargs.get("_handoff_title") or ""), kwargs.get("_handoff_brief"))}
         # Once BloodHound has answered, asking it any analysis question again asks it the same thing.
         ending = _TURN_OUTCOME_CHECKPOINT
@@ -9098,6 +9107,17 @@ class Model:
         if keys and request_id:
             self._answered_step = {"request_id": request_id, "keys": sorted(keys), "answer": answer,
                                    "refusals": 0, "outcome": ending}
+
+    def _note_conversation_answer(self, worker: str, messages: list[AnyMessage], answer: str) -> None:
+        """Remember the Conversation step that just answered. A Conversation step only reads, so its answer is the
+        answer to that step: the Supervisor sending it again under the same worker and title is caught at the handoff
+        (`_answered_step_repeat`), as a supervised step that changed nothing is."""
+        self._answered_step = None
+        key = _conversation_step_key(worker, str(_delegation_kwargs(worker, messages).get("_handoff_title") or ""))
+        request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
+        if answer.strip() and key and request_id:
+            self._answered_step = {"request_id": request_id, "keys": [key], "answer": answer, "refusals": 0,
+                                   "outcome": _TURN_OUTCOME_CHECKPOINT}
 
     def _answered_step_repeat(
         self, worker: str, title: str, brief: Any,
@@ -9118,7 +9138,8 @@ class Model:
         answered = getattr(self, "_answered_step", None)
         request_id = str(getattr(getattr(self, "_request_contract", None), "request_id", "") or "")
         metadata = brief.as_metadata() if isinstance(brief, _handoff_brief.HandoffBrief) else None
-        key = _answered_step_key(worker, title, metadata)
+        key = (_conversation_step_key(worker, title) if self._request_lane() == "conversational"
+               else _answered_step_key(worker, title, metadata))
         if (not isinstance(answered, dict) or not key or answered.get("request_id") != request_id
                 or key not in answered.get("keys", ())):
             self._answered_step = None
@@ -9133,7 +9154,7 @@ class Model:
     ) -> tuple[str, Mapping[str, Any]] | None:
         """The approval fingerprint and the step outcome that completed the action this step would run, when its
         latest run in this request completed (`_completed_action_repeat`); None otherwise. Counts nothing."""
-        if not request_id or not brief or "execute_capability" not in _worker_guarded_tool_names(worker):
+        if not request_id or not brief or "execute_capability" not in self._worker_mode_guarded(worker):
             return None
         try:
             call, _error = self._bound_step_call(brief)
@@ -9870,6 +9891,111 @@ class Model:
             pass
         return ""
 
+    def _record_bound_tools(self, worker: str, tools: Iterable[Any]) -> None:
+        """Remember the tools a worker's builder bound in this graph build, in order: the source of its mode menu."""
+        bound = getattr(self, "_worker_bound_tools", None)
+        if not isinstance(bound, dict):
+            bound = self._worker_bound_tools = {}
+        bound[worker] = tuple(_offered_tool_name(tool) for tool in tools)
+
+    def _mode_lane(self) -> str:
+        """The request lane this Model's mode builds its graph for; a request contract is built from the same mode."""
+        return _MODE_LANES.get(str(getattr(self, "mode", "") or ""), "")
+
+    def _request_lane(self) -> str:
+        """The installed request's lane, else the one this Model's mode builds for. The chat handler installs a
+        request's contract before it refreshes the graph for that request, so graph construction reads it too."""
+        lane = getattr(getattr(getattr(self, "_request_contract", None), "lane", None), "value", "")
+        return str(lane or self._mode_lane())
+
+    def _worker_bound_names(self, worker: str) -> tuple[str, ...]:
+        """The tools `worker` is bound in this graph, in order: what its builder recorded, then any guarded tool it
+        declares and did not record that `get_tools` would still return (not in `disabled_tools`, where scope gating
+        and sandbox availability put what they remove). In a built production graph the second part is empty; it keeps
+        the guarded tools of a Model whose builders were not run, or bound only some Mythic tools, on the declared
+        list, as `_worker_guarded_tool_names` did."""
+        recorded = tuple((getattr(self, "_worker_bound_tools", None) or {}).get(worker) or ())
+        disabled = getattr(getattr(self, "mythic_client", None), "disabled_tools", None) or ()
+        have = set(recorded)
+        return recorded + tuple(name for name in _worker_guarded_tool_names(worker)
+                                if name not in have and name not in disabled)
+
+    def _worker_mode_menu(self, worker: str, *, lane: str | None = None) -> tuple[str, ...]:
+        """The tools `worker` can run in this mode, in bound order: its bound tools (`_worker_bound_names`), less what
+        the Conversation lane refuses (`_conversation_lane_denial`, the classification its per-call menu applies).
+
+        The Supervisor's hand-offs, their descriptions and scope choices, its mode-limits block, each worker's mode note
+        and the brief check read this, so what the Supervisor is offered is what the worker receives on the wire. `lane`
+        defaults to the request's (`_request_lane`).
+        """
+        bound = self._worker_bound_names(worker)
+        if (self._request_lane() if lane is None else lane) != "conversational":
+            return bound
+        return tuple(name for name in bound if not self._conversation_lane_denial(name))
+
+    def _worker_mode_guarded(self, worker: str, *, lane: str | None = None) -> tuple[str, ...]:
+        """The guarded tools in `worker`'s mode menu, in its declared order (the hand-off's `allowed_tools` choices)."""
+        menu = set(self._worker_mode_menu(worker, lane=lane))
+        return tuple(name for name in _worker_guarded_tool_names(worker) if name in menu)
+
+    def _worker_mode_removed(self, worker: str, *, lane: str | None = None) -> tuple[str, ...]:
+        """The tools `worker` is bound that this mode does not let it run, in bound order."""
+        menu = set(self._worker_mode_menu(worker, lane=lane))
+        return tuple(name for name in self._worker_bound_names(worker) if name not in menu)
+
+    def _mode_handoff_refusal(self, agent_name: str | None, request: Any) -> Command | None:
+        """In Conversation, a Supervisor hand-off whose raw arguments name a guarded tool or catalog procedure the
+        worker cannot run in this mode opens no worker step: the request ends with Sage's answer that the action needs
+        Supervised mode. The offered schema has no such field in Conversation, so LangChain would drop the names before
+        the hand-off body and dispatch the step without them; this reads the call before that. None otherwise."""
+        tool_name = _tool_name_from_request(request)
+        if agent_name != "Supervisor" or not tool_name.startswith("transfer_to_"):
+            return None
+        if self._request_lane() != "conversational":
+            return None
+        worker = tool_name[len("transfer_to_"):]
+        call = getattr(request, "tool_call", None)
+        args = call.get("args") if isinstance(call, dict) else None
+        if not isinstance(args, dict):
+            return None
+        menu = set(self._worker_mode_menu(worker))
+        tools = [name for name in _named_choices(args.get("allowed_tools")) if name in GUARDED_TOOLS and name not in menu]
+        procedures = ([name for name in _named_choices(args.get("allowed_capabilities"))
+                       if name in _handoff_brief.catalog_names()]
+                      if _handoff_brief.PROCEDURE_TOOL not in menu else [])
+        named = list(dict.fromkeys(tools + procedures))
+        if not named:
+            return None
+        reason = (f"{_code_list(named)} cannot run in Conversation mode; {worker} was not given this step")
+        contract = getattr(self, "_request_contract", None)
+        request_id = str(getattr(contract, "request_id", "") or "")
+        if request_id:
+            ledger = self._ensure_request_event_ledger(request_id)
+            ledger.record(
+                event_id=f"brief:{ledger.request_id}:{len(ledger.actual_events(kind='brief')) + 1}",
+                kind="brief", phase="rejected", content=reason,
+                metadata={"worker": worker, "mode_refused": json.dumps(named)},
+            )
+        logger.info(f"🧾 [brief] {worker} refused in Conversation mode | names={named}")
+        summary = (f"This request needs {_code_list(named)}, which Sage does not run in Conversation mode, so nothing "
+                   f"was sent to {worker} and no task or payload was created. Switch this chat to Supervised mode "
+                   "(`/mode supervised`) and ask again to run it with your approval.")
+        runtime = getattr(request, "runtime", None)
+        if runtime is None:
+            return None
+        return _brief_rejection_command(runtime, tool_name, worker, (reason,), True, (), summary,
+                                        channels=_AGENT_MESSAGE_CHANNELS.values())
+
+    def _worker_mode_note(self, worker: str) -> str:
+        """A worker's mode limits for this request, as Sage's system context; "" when its mode removes nothing."""
+        removed = self._worker_mode_removed(worker)
+        if not removed or worker == "Supervisor":
+            return ""
+        return (f"{_WORKER_MODE_NOTE_HEADING} ({_LANE_TITLES.get(self._request_lane(), '')} mode):** you cannot run "
+                f"{_code_list(removed)} in this request. If the task needs one of them, do not attempt it: say in your "
+                "answer that it needs Supervised mode (`/mode supervised`), and give any read-only facts your tools can "
+                "provide.")
+
     def _conversation_tool_menu(self, tools: Any) -> list[Any] | None:
         """The provider-bound tools a Conversation request may select, in their original order.
 
@@ -10507,6 +10633,18 @@ class Model:
                 f"waiting node can be cancelled between beats. Raise it above {heartbeat_floor}s or "
                 "lower SAGE_TASK_HEARTBEAT_INTERVAL."
             )
+        # Workers first: each records the tools it binds, and the Supervisor's hand-offs and prompt are built from what
+        # each worker can run in this mode (`_worker_mode_menu`).
+        self._worker_bound_tools = {}
+        workers = {
+            "Generalist": self._generalist_agent(),
+            "Mythic_Operator": self._mythic_operator_agent(),
+            "Mythic_Payload": self._mythic_payload_agent(),
+            "BloodHound": self._bloodhound_agent(),
+            "MCP_Manager": self._mcp_manager_agent(),
+            "Sandbox": self._sandbox_agent(),
+            "Ghostwriter": self._ghostwriter_agent(),
+        }
         self.graph = (
             StateGraph(SageState)
             .set_node_defaults(
@@ -10516,17 +10654,17 @@ class Model:
                 )
             )
             .add_node("Supervisor", self._supervisor_agent())
-            .add_node("Generalist", self._generalist_agent())
+            .add_node("Generalist", workers["Generalist"])
             .add_node(
                 "Mythic_Operator",
-                self._mythic_operator_agent(),
+                workers["Mythic_Operator"],
                 error_handler=self._handle_node_failure,
             )
-            .add_node("Mythic_Payload", self._mythic_payload_agent())
-            .add_node("BloodHound", self._bloodhound_agent())
-            .add_node("MCP_Manager", self._mcp_manager_agent())
-            .add_node("Sandbox", self._sandbox_agent())
-            .add_node("Ghostwriter", self._ghostwriter_agent())
+            .add_node("Mythic_Payload", workers["Mythic_Payload"])
+            .add_node("BloodHound", workers["BloodHound"])
+            .add_node("MCP_Manager", workers["MCP_Manager"])
+            .add_node("Sandbox", workers["Sandbox"])
+            .add_node("Ghostwriter", workers["Ghostwriter"])
             .add_edge(START, start_node)
             .add_edge("Generalist", "Supervisor")
             .add_edge("Mythic_Payload", "Supervisor")
@@ -13870,6 +14008,8 @@ class Model:
                     update["supervisor_messages"] = list(update.get("supervisor_messages") or []) + [step_message]
                     self._note_answered_step(node_name, step_outcome, updated_channel, step_answer)
                     self._note_foreign_route_outcome(node_name, step_outcome)
+                elif self._request_lane() == "conversational":
+                    self._note_conversation_answer(node_name, updated_channel, step_answer)
 
             # `result` is the node's return value and CAN be None — a node that halts (e.g. the
             # no-progress backstop) returns nothing, and `flag in None` raises `TypeError: argument
@@ -17541,6 +17681,7 @@ class Model:
         llm = self._get_base_chat_model()
         if not llm:
             raise ValueError("Failed to initialize the BaseChatModel for Mythic Operator Agent.")
+        self._record_bound_tools(name, tools)
         agent = create_agent(
             model=llm,
             tools=tools,
@@ -17587,6 +17728,7 @@ class Model:
         llm = self._get_base_chat_model()
         if not llm:
             raise ValueError("Failed to initialize the BaseChatModel for Mythic Operator Agent.")
+        self._record_bound_tools(name, tools)
         agent = create_agent(
             model=llm,
             tools=tools,
@@ -17622,6 +17764,7 @@ class Model:
         if not llm:
             raise ValueError("Failed to initialize the BaseChatModel for Mythic Operator Agent.")
         
+        self._record_bound_tools(name, tools)
         agent = create_agent(
             model=llm,
             tools=tools,
@@ -17718,6 +17861,8 @@ class Model:
         if not llm:
             raise ValueError("Failed to initialize the BaseChatModel for BloodHound Agent.")
 
+        if not consultation:
+            self._record_bound_tools(name, tools)
         agent = create_agent(
             model=llm,
             tools=tools,
@@ -17731,14 +17876,79 @@ class Model:
         return agent if consultation else self._wrap_create_agent(agent, "bloodhound_messages", name)
 
     def _supervisor_prompt_variables(self) -> dict[str, str]:
-        """The Supervisor prompt's Ghostwriter lines: their `offered` text when this request offers the reads, else
-        empty, which leaves the rendered prompt byte-identical to one without Ghostwriter."""
+        """The Supervisor prompt's per-request lines. The Ghostwriter lines are their `offered` text when this request
+        offers the reads, else empty; the Sandbox lines keep their default text unless Sandbox cannot run code in this
+        mode; the mode-limits block is generated from the workers' mode menus and is empty when the mode removes nothing
+        (Supervised, auto). Empty lines leave the prompt byte-identical to one without them."""
+        variables = {"ghostwriter_agent": "", "ghostwriter_route": "", "mode_limits": self._mode_limits_block()}
+        if "sandbox_exec" not in self._worker_mode_menu("Sandbox"):
+            # Sandbox cannot run code in this mode: its agent and routing lines (default: today's text) are left out.
+            variables.update(sandbox_agent="", sandbox_route="")
         if not self._ghostwriter_reads_offered():
-            return {"ghostwriter_agent": "", "ghostwriter_route": ""}
+            return variables
         declared = {str(item.get("name")): item for item in load_prompt_meta("supervisor").get("variables") or []
                     if isinstance(item, dict)}
-        return {name: "\n            " + str(declared[name]["offered"]).strip()
-                for name in ("ghostwriter_agent", "ghostwriter_route")}
+        return {**variables, **{name: "\n            " + str(declared[name]["offered"]).strip()
+                                for name in ("ghostwriter_agent", "ghostwriter_route")}}
+
+    def _sandbox_offered(self, lane: str) -> bool:
+        """The Supervisor offers Sandbox outside an objective lane, while Sandbox can run code in this mode."""
+        return (not self._autonomous_execution_enabled_for_turn()
+                and "sandbox_exec" in self._worker_mode_menu("Sandbox", lane=lane))
+
+    def _mode_limits_block(self) -> str:
+        """The Supervisor's mode-limits block, generated from each worker's mode menu: the tools this mode removes from
+        each worker (or that a worker is not offered), and the rule for a request that needs one. "" when the mode
+        removes nothing, so Supervised and auto prompts are unchanged."""
+        lane = self._request_lane()
+        lines = []
+        for worker in _WORKER_PROMPTS:
+            removed = self._worker_mode_removed(worker, lane=lane)
+            if not removed:
+                continue
+            if worker == "Sandbox" and not self._sandbox_offered(lane):
+                lines.append(f"- Sandbox is not offered here: it needs {_code_list(removed)}.")
+            else:
+                lines.append(f"- {worker} cannot run {_code_list(removed)} here.")
+        if not lines:
+            return ""
+        indent = "\n            "
+        return (f"\n{indent}{_MODE_LIMITS_HEADING} ({_LANE_TITLES.get(lane, '')} mode; generated by Sage from the tools "
+                "each worker has now; it overrides the routing above):**" + "".join(indent + line for line in lines)
+                + f"{indent}A request that needs one of these tools cannot be done in this mode. Do not delegate that "
+                "action: answer with `respond_to_user`, say that it needs Supervised mode (`/mode supervised`), and include "
+                "any read-only facts. A read a worker can run here may come first.")
+
+    def _mode_limit_sentence(self, worker: str, lane: str) -> str:
+        """A hand-off description's closing sentence naming what this mode removes from the worker; "" when nothing."""
+        removed = self._worker_mode_removed(worker, lane=lane)
+        if not removed:
+            return ""
+        return (f" In this mode it cannot run {_code_list(removed)}: a request that needs one of them needs Supervised "
+                "mode.")
+
+    def _bloodhound_handoff_description(self, lane: str) -> str:
+        """BloodHound's hand-off text: the graph reads it is bound in this mode, by name."""
+        declared = set(get_prompt_tools("bloodhound"))
+        reads = [name for name in self._worker_mode_menu("BloodHound", lane=lane) if name not in declared]
+        head = (f"Assign to the BloodHound agent for attack-graph reads through the BloodHound MCP server: "
+                f"{_code_list(reads)}. Use it to verify that a collection landed and for attack-path analysis (shortest "
+                "path, ADCS/ESC paths, object detail)." if reads else
+                "Assign to the BloodHound agent for attack-graph questions. It has no graph reads for this request "
+                "(BloodHound is not connected), so it reports how to connect BloodHound.")
+        return (head + " It does not ingest collections or run raw Cypher; ingesting a downloaded collection is "
+                "Mythic_Operator's step. Do NOT route BloodHound work to Mythic_Operator.")
+
+    def _mcp_manager_handoff_description(self, lane: str) -> str:
+        """MCP_Manager's hand-off text: the third-party MCP tools admitted for this request, or that it has none."""
+        declared = set(get_prompt_tools("mcp_manager"))
+        admitted = [name for name in self._worker_mode_menu("MCP_Manager", lane=lane) if name not in declared]
+        head = (f"Assign to the MCP Manager for the tools of the third-party MCP server admitted for this request: "
+                f"{_code_list(admitted)}." if admitted else
+                "Assign to the MCP Manager to report which third-party MCP servers are connected and how to connect "
+                f"one. {_MCP_MANAGER_NO_TOOLS_TEXT}, so it cannot fetch web content or call external APIs.")
+        return (head + " Not for BloodHound, Mythic C2 or a payload build: use the BloodHound agent for graph work and "
+                "Mythic_Operator for Mythic operations.")
 
     def _mcp_manager_agent(self):
         # General-purpose MCP manager: lets users connect ARBITRARY MCP servers to Sage and use their tools.
@@ -17771,6 +17981,7 @@ class Model:
         if not llm:
             raise ValueError("Failed to initialize the BaseChatModel for MCP Manager Agent.")
 
+        self._record_bound_tools(name, tools)
         agent = create_agent(
             model=llm,
             tools=tools,
@@ -17801,6 +18012,7 @@ class Model:
         if not llm:
             raise ValueError("Failed to initialize the BaseChatModel for Sandbox Agent.")
 
+        self._record_bound_tools(name, tools)
         agent = create_agent(
             model=llm,
             tools=tools,
@@ -17832,6 +18044,7 @@ class Model:
         if not llm:
             raise ValueError("Failed to initialize the BaseChatModel for Ghostwriter Agent.")
 
+        self._record_bound_tools(name, tools)
         agent = create_agent(
             model=llm,
             tools=tools,
@@ -17865,10 +18078,14 @@ class Model:
             assisted_operator_lookup=self._assisted_operator_input_for_handoff,
         )
 
+        # Each worker's hand-off offers what that worker can run in this mode (`_worker_mode_menu`).
+        lane = self._request_lane()
         assign_to_mythic_operator_agent = _create_handoff_tool(
                 agent_name="Mythic_Operator",
                 **handoff_context,
-                description="Assign task to Mythic Operator for ALL Mythic C2 operations: callbacks, agents, tasks, commands, files, reconnaissance. ALWAYS use this for Mythic-related queries instead of the BloodHound agent.",
+                description="Assign task to Mythic Operator for ALL Mythic C2 operations: callbacks, agents, tasks, commands, files, reconnaissance. ALWAYS use this for Mythic-related queries instead of the BloodHound agent." + self._mode_limit_sentence("Mythic_Operator", lane),
+                guarded_tools=self._worker_mode_guarded("Mythic_Operator", lane=lane),
+                procedures="execute_capability" in self._worker_mode_menu("Mythic_Operator", lane=lane),
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
@@ -17876,7 +18093,9 @@ class Model:
         assign_to_mythic_payload_agent = _create_handoff_tool(
                 agent_name="Mythic_Payload",
                 **handoff_context,
-                description="Assign task to Mythic Payload for creating Mythic payloads, configuring C2 profiles, and build options.",
+                description="Assign task to Mythic Payload for creating Mythic payloads, configuring C2 profiles, and build options." + self._mode_limit_sentence("Mythic_Payload", lane),
+                guarded_tools=self._worker_mode_guarded("Mythic_Payload", lane=lane),
+                procedures="execute_capability" in self._worker_mode_menu("Mythic_Payload", lane=lane),
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
@@ -17884,7 +18103,7 @@ class Model:
         assign_to_bloodhound_agent = bloodhound_consultation_tool or _create_handoff_tool(
                 agent_name="BloodHound",
                 **handoff_context,
-                description="Assign to the BloodHound agent for the BloodHound attack-graph: INGEST a staged SharpHound/AzureHound collection (file_upload) then VERIFY it, and attack-path ANALYSIS (shortest path, ADCS/ESC paths, Cypher, object detail). NOTE: the Operator auto-hands-off freshly-staged collections to BloodHound; route here for any BloodHound/graph work, to re-attempt a failed ingest, or for path analysis. Do NOT route BloodHound work to Mythic_Operator.",
+                description=self._bloodhound_handoff_description(lane),
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
@@ -17892,7 +18111,7 @@ class Model:
         assign_to_mcp_manager_agent = _create_handoff_tool(
                 agent_name="MCP_Manager",
                 **handoff_context,
-                description="Assign to the general-purpose MCP Manager for tools from ARBITRARY third-party MCP servers a user has connected (web fetching, external APIs, non-Mythic integrations) — anything that is NOT BloodHound, NOT Mythic C2, and NOT a payload build. For BloodHound/graph work use the BloodHound agent; for Mythic operations use Mythic_Operator.",
+                description=self._mcp_manager_handoff_description(lane),
                 worker_outcome_lookup=self._latest_admitted_worker_handoff,
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
@@ -17930,8 +18149,9 @@ class Model:
         ]
         mythic_client = getattr(self, "mythic_client", None)
         if not self._autonomous_execution_enabled_for_turn():
-            # Offer the Sandbox only while something can run its code (see apply_sandbox_availability).
-            if "sandbox_exec" not in (getattr(mythic_client, "disabled_tools", None) or set()):
+            # Offer the Sandbox only while it can run code in this mode: not in Conversation, and not while nothing can
+            # run its code (`apply_sandbox_availability` leaves it unbound).
+            if self._sandbox_offered(lane):
                 tools.insert(4, assign_to_sandbox_agent)
             tools.insert(4, assign_to_mcp_manager_agent)
         if self._ghostwriter_reads_offered():
@@ -20880,6 +21100,8 @@ def _create_handoff_tool(
     brief_check: Callable[..., tuple | None] | None = None,
     repeat_check: Callable[[str, str, Any], tuple[str, int, str] | tuple[str, int, str, bool] | None] | None = None,
     first_step: Callable[..., tuple[str, Any, str, str, str] | _ReturnToOperator | None] | None = None,
+    guarded_tools: tuple[str, ...] | None = None,
+    procedures: bool | None = None,
 ):
     """Create a handoff tool to transfer control to another agent.
     https://docs.langchain.com/oss/python/langchain/multi-agent#handoffs
@@ -20887,6 +21109,10 @@ def _create_handoff_tool(
 
     :param agent_name: The name of the agent to transfer control to.
     :param description: An optional description for the tool.
+    :param guarded_tools: The guarded tools the worker can run in this mode (`Model._worker_mode_guarded`), the
+        `allowed_tools` choices; None reads the worker's declared tools (callers without a built graph).
+    :param procedures: Whether the worker can run catalog procedures in this mode (it has `execute_capability`); a
+        worker that cannot gets no procedure fields. None keeps them.
     :return: A tool function that performs the handoff.
     """
     name = f"transfer_to_{agent_name}"
@@ -20895,16 +21121,7 @@ def _create_handoff_tool(
         "and `handoff_instruction` for the complete worker task."
     )
 
-    channel_map = {
-        "Supervisor": "supervisor_messages",
-        "Generalist": "generalist_messages",
-        "Mythic_Operator": "mythic_operator_messages",
-        "Mythic_Payload": "mythic_payload_messages",
-        "BloodHound": "bloodhound_messages",
-        "MCP_Manager": "mcp_manager_messages",
-        "Sandbox": "sandbox_messages",
-        "Ghostwriter": "ghostwriter_messages",
-    }
+    channel_map = dict(_AGENT_MESSAGE_CHANNELS)
     target_channel_key = channel_map.get(agent_name)
 
     def _build_handoff_command(
@@ -21162,46 +21379,106 @@ def _create_handoff_tool(
                 input_payload=input_payload,
                 input_type=input_type,
             )
-    elif brief_check is not None and _worker_guarded_tool_names(agent_name):
-        # The allowed values come from the catalog and the worker's declared guarded tools when the graph is
-        # built, so the model sees the current lists and nobody maintains a copy. Only workers that actually
-        # declare guarded tools get the scoped signature; a worker with none gets the plain handoff below
-        # (scope fields would force a choice between empty enums it could never act on).
-        capability_choice = Literal[_handoff_brief.capability_choices()]
-        worker_tools = _worker_guarded_tool_names(agent_name)
+    elif brief_check is not None and (
+            guarded_tools if guarded_tools is not None else _worker_guarded_tool_names(agent_name)):
+        # The allowed values come from the catalog and the guarded tools the worker can run in this mode when the graph
+        # is built, so the model sees the current lists and nobody maintains a copy. Only a worker that can run a
+        # guarded tool here gets the scoped signature; a worker with none gets the plain handoff below (scope fields
+        # would force a choice between empty enums it could never act on). Procedure fields come only with a worker
+        # that can run a procedure (`execute_capability`).
+        worker_tools = guarded_tools if guarded_tools is not None else _worker_guarded_tool_names(agent_name)
         tool_choice = Literal[worker_tools]
-        # Generated from the capability catalog so new capabilities appear here automatically.
-        capability_legend = _handoff_brief.capability_legend()
         untargeted = (f" or allowed_tools names only {_handoff_brief.untargeted_tools_text()}, which acts on no "
                       "callback or target")
+        InstructionArg = Annotated[str, "The specific worker task, including what needs resolving after a prior result. In assisted modes this is non-authoritative task context; Sage separately supplies the exact operator input. Omit when that input already states the whole task."]
+        TitleArg = Annotated[str, "A short operator-facing title for the sub-agent card, usually 3-8 words and never the full instruction. Example: 'List active callbacks'."]
+        CallbackArg = Annotated[int | str | None, "The Mythic callback display id this step runs on. Required for a supervised Mythic_Operator step unless allowed_capabilities is ['control_plane']" + untargeted + "; when given, must be a callback already observed, and the request's bound callback when it has one."]
+        TargetsArg = Annotated[list[str] | None, "Hosts, domains, or principals this step acts on, each named in the operator's request or already in engagement state. Required for a supervised Mythic_Operator step unless allowed_capabilities is ['control_plane']" + untargeted + ", or the step selects a listed candidate_ref, whose action decides what runs (its targets are then only recorded)."]
+        ExpectedArg = Annotated[str, "One line stating what this step should produce. Required for a supervised Mythic_Operator step."]
+        CommandArg = Annotated[str, f"Only when allowed_tools include {_handoff_brief.RAW_TASK_TOOL}: the one payload command this step runs, by name alone (for example `whoami`), loaded on the step's callback. Required for that step in supervised mode; the worker writes its arguments, and Sage removes any other command before an approval card. Leave blank for any other step."]
+        ReferencesArg = Annotated[list[str] | None, "Earlier results this step uses, as 'task:<display id>' or 'cred:<credential id>' records Sage already holds."]
 
-        @tool(name, description=description)
-        def handoff_tool(
-            runtime: ToolRuntime,
-            handoff_instruction: Annotated[str, "The specific worker task, including what needs resolving after a prior result. In assisted modes this is non-authoritative task context; Sage separately supplies the exact operator input. Omit when that input already states the whole task."] = "",
-            handoff_title: Annotated[str, "A short operator-facing title for the sub-agent card, usually 3-8 words and never the full instruction. Example: 'List active callbacks'."] = "",
-            callback_display_id: Annotated[int | str | None, "The Mythic callback display id this step runs on. Required for a supervised Mythic_Operator step unless allowed_capabilities is ['control_plane']" + untargeted + "; when given, must be a callback already observed, and the request's bound callback when it has one."] = None,
-            targets: Annotated[list[str] | None, "Hosts, domains, or principals this step acts on, each named in the operator's request or already in engagement state. Required for a supervised Mythic_Operator step unless allowed_capabilities is ['control_plane']" + untargeted + ", or the step selects a listed candidate_ref, whose action decides what runs (its targets are then only recorded)."] = None,
-            expected_result: Annotated[str, "One line stating what this step should produce. Required for a supervised Mythic_Operator step."] = "",
-            allowed_capabilities: Annotated[list[capability_choice] | None, "Catalog procedures (each a multi-step procedure run as one guarded action through execute_capability) this step may run, by name, or ['control_plane'] alone for a step that only reads Mythic or BloodHound records (callbacks, task output, credentials, graph) and tasks no callback. A procedure also needs the state in its 'needs' clause; if that is not met, do the upstream procedure first. For any other work, including a single payload command, name the guarded tools in allowed_tools instead (a command is an argument to issue_task_and_waitfor_task_output, never a capability). Catalog:\n" + capability_legend] = None,
-            allowed_tools: Annotated[list[tool_choice] | None, "Instead of allowed_capabilities: the guarded tools this step's one action may use. Name either allowed_capabilities or allowed_tools, not both. Read-only tools are always available and need not be listed."] = None,
-            command: Annotated[str, f"Only when allowed_tools include {_handoff_brief.RAW_TASK_TOOL}: the one payload command this step runs, by name alone (for example `whoami`), loaded on the step's callback. Required for that step in supervised mode; the worker writes its arguments, and Sage removes any other command before an approval card. Leave blank for any other step."] = "",
-            inputs_by_reference: Annotated[list[str] | None, "Earlier results this step uses, as 'task:<display id>' or 'cred:<credential id>' records Sage already holds."] = None,
-            candidate_ref: Annotated[str, "For a catalog procedure other than collect-graph: the candidate_ref of one action in the current 'Sage catalog candidates' list, copied exactly, with that procedure and its callback. Sage runs exactly that action after approval; without a current candidate the step is not dispatched."] = "",
-            proof_host: Annotated[str, "Only for a forge-golden-ticket or ensure-kerberos-context step that selects a candidate_ref, and only when the operator named the host: the host the operator named for its service proof, as the operator wrote it. Sage uses it only when an operator input of this chat names it and it lies in the domain that procedure proves; otherwise Sage drops it and runs the step without it. Leave blank when the operator named no host."] = "",
-        ) -> Command:
-            brief = _handoff_brief.HandoffBrief.from_args(
-                targets=targets,
-                callback_display_id=callback_display_id,
-                allowed_capabilities=allowed_capabilities,
-                allowed_tools=allowed_tools,
-                inputs_by_reference=inputs_by_reference,
-                expected_result=expected_result,
-                candidate_ref=candidate_ref,
-                proof_host=proof_host,
-                command=command,
-            )
-            return _build_handoff_command(runtime, handoff_instruction, handoff_title, brief=brief)
+        if procedures is not False:
+            capability_choice = Literal[_handoff_brief.capability_choices()]
+            # Generated from the capability catalog so new capabilities appear here automatically.
+            capability_legend = _handoff_brief.capability_legend()
+
+            @tool(name, description=description)
+            def handoff_tool(
+                runtime: ToolRuntime,
+                handoff_instruction: InstructionArg = "",
+                handoff_title: TitleArg = "",
+                callback_display_id: CallbackArg = None,
+                targets: TargetsArg = None,
+                expected_result: ExpectedArg = "",
+                allowed_capabilities: Annotated[list[capability_choice] | None, "Catalog procedures (each a multi-step procedure run as one guarded action through execute_capability) this step may run, by name, or ['control_plane'] alone for a step that only reads Mythic or BloodHound records (callbacks, task output, credentials, graph) and tasks no callback. A procedure also needs the state in its 'needs' clause; if that is not met, do the upstream procedure first. For any other work, including a single payload command, name the guarded tools in allowed_tools instead (a command is an argument to issue_task_and_waitfor_task_output, never a capability). Catalog:\n" + capability_legend] = None,
+                allowed_tools: Annotated[list[tool_choice] | None, "Instead of allowed_capabilities: the guarded tools this step's one action may use. Name either allowed_capabilities or allowed_tools, not both. Read-only tools are always available and need not be listed."] = None,
+                command: CommandArg = "",
+                inputs_by_reference: ReferencesArg = None,
+                candidate_ref: Annotated[str, "For a catalog procedure other than collect-graph: the candidate_ref of one action in the current 'Sage catalog candidates' list, copied exactly, with that procedure and its callback. Sage runs exactly that action after approval; without a current candidate the step is not dispatched."] = "",
+                proof_host: Annotated[str, "Only for a forge-golden-ticket or ensure-kerberos-context step that selects a candidate_ref, and only when the operator named the host: the host the operator named for its service proof, as the operator wrote it. Sage uses it only when an operator input of this chat names it and it lies in the domain that procedure proves; otherwise Sage drops it and runs the step without it. Leave blank when the operator named no host."] = "",
+            ) -> Command:
+                brief = _handoff_brief.HandoffBrief.from_args(
+                    targets=targets,
+                    callback_display_id=callback_display_id,
+                    allowed_capabilities=allowed_capabilities,
+                    allowed_tools=allowed_tools,
+                    inputs_by_reference=inputs_by_reference,
+                    expected_result=expected_result,
+                    candidate_ref=candidate_ref,
+                    proof_host=proof_host,
+                    command=command,
+                )
+                return _build_handoff_command(runtime, handoff_instruction, handoff_title, brief=brief)
+        elif agent_name in _handoff_brief.TARGET_FACING_WORKERS:
+            # A target-facing worker that cannot run a catalog procedure here keeps the read-only step marker only.
+            control_choice = Literal[(_handoff_brief.CONTROL_PLANE,)]
+
+            @tool(name, description=description)
+            def handoff_tool(
+                runtime: ToolRuntime,
+                handoff_instruction: InstructionArg = "",
+                handoff_title: TitleArg = "",
+                callback_display_id: CallbackArg = None,
+                targets: TargetsArg = None,
+                expected_result: ExpectedArg = "",
+                allowed_capabilities: Annotated[list[control_choice] | None, "['control_plane'] alone for a step that only reads Mythic or BloodHound records (callbacks, task output, credentials, graph) and tasks no callback. For any other work, including a single payload command, name the guarded tools in allowed_tools instead."] = None,
+                allowed_tools: Annotated[list[tool_choice] | None, "Instead of allowed_capabilities: the guarded tools this step's one action may use. Name either allowed_capabilities or allowed_tools, not both. Read-only tools are always available and need not be listed."] = None,
+                command: CommandArg = "",
+                inputs_by_reference: ReferencesArg = None,
+            ) -> Command:
+                brief = _handoff_brief.HandoffBrief.from_args(
+                    targets=targets,
+                    callback_display_id=callback_display_id,
+                    allowed_capabilities=allowed_capabilities,
+                    allowed_tools=allowed_tools,
+                    inputs_by_reference=inputs_by_reference,
+                    expected_result=expected_result,
+                    command=command,
+                )
+                return _build_handoff_command(runtime, handoff_instruction, handoff_title, brief=brief)
+        else:
+            @tool(name, description=description)
+            def handoff_tool(
+                runtime: ToolRuntime,
+                handoff_instruction: InstructionArg = "",
+                handoff_title: TitleArg = "",
+                callback_display_id: CallbackArg = None,
+                targets: TargetsArg = None,
+                expected_result: ExpectedArg = "",
+                allowed_tools: Annotated[list[tool_choice] | None, "The guarded tools this step's one action may use. Read-only tools are always available and need not be listed."] = None,
+                command: CommandArg = "",
+                inputs_by_reference: ReferencesArg = None,
+            ) -> Command:
+                brief = _handoff_brief.HandoffBrief.from_args(
+                    targets=targets,
+                    callback_display_id=callback_display_id,
+                    allowed_tools=allowed_tools,
+                    inputs_by_reference=inputs_by_reference,
+                    expected_result=expected_result,
+                    command=command,
+                )
+                return _build_handoff_command(runtime, handoff_instruction, handoff_title, brief=brief)
     else:
         @tool(name, description=description)
         def handoff_tool(
@@ -21212,6 +21489,49 @@ def _create_handoff_tool(
             return _build_handoff_command(runtime, handoff_instruction, handoff_title)
 
     return handoff_tool
+
+
+# The request lane each Model mode builds its graph for (`request_contract.build_request_contract` maps the same).
+_MODE_LANES = {"conversation": "conversational", "supervised": "supervised_workflow", "auto": "autonomous_objective"}
+_LANE_TITLES = {"conversational": "Conversation", "supervised_workflow": "Supervised", "autonomous_objective": "Auto"}
+# Headings of the generated mode-limit text: the Supervisor's prompt block and a worker's per-call note.
+_MODE_LIMITS_HEADING = "**Mode limits for this request"
+_WORKER_MODE_NOTE_HEADING = "**Mode limits for this worker"
+# MCP_Manager's hand-off text when this request admits it no MCP tool.
+_MCP_MANAGER_NO_TOOLS_TEXT = "It has no MCP tools for this request"
+
+
+def _code_list(names: Iterable[str]) -> str:
+    return ", ".join(f"`{name}`" for name in names)
+
+
+def _named_choices(value: Any) -> list[str]:
+    """The names a model wrote in a list argument: a list, one name, or a JSON list in a string."""
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("["):
+            try:
+                value = json.loads(text)
+            except ValueError:
+                return [text]
+        else:
+            return [text] if text else []
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
+
+
+# Each agent's message channel in the graph state.
+_AGENT_MESSAGE_CHANNELS = {
+    "Supervisor": "supervisor_messages",
+    "Generalist": "generalist_messages",
+    "Mythic_Operator": "mythic_operator_messages",
+    "Mythic_Payload": "mythic_payload_messages",
+    "BloodHound": "bloodhound_messages",
+    "MCP_Manager": "mcp_manager_messages",
+    "Sandbox": "sandbox_messages",
+    "Ghostwriter": "ghostwriter_messages",
+}
 
 
 _WORKER_PROMPTS = {
@@ -21261,6 +21581,21 @@ def _answered_step_key(worker: str, title: str, brief: Any) -> str:
 
 # A BloodHound step that names no guarded tool only reads the graph, whatever its title, instruction or scope.
 _BLOODHOUND_ANALYSIS_KEY = json.dumps(["BloodHound", "analysis"])
+
+
+def _conversation_step_key(worker: str, title: str) -> str:
+    """Identity of a Conversation step for repeat detection: its worker and card title, whitespace-normalized and
+    casefolded. Every Conversation step only reads, so the title is what tells one read from another; an untitled
+    step is never compared."""
+    normalized = " ".join(title.split()).casefold()
+    return json.dumps([worker, "conversation", normalized]) if normalized else ""
+
+
+def _delegation_kwargs(worker: str, messages: list[AnyMessage]) -> Mapping[str, Any]:
+    """The additional_kwargs of the latest delegation to `worker` in its channel (title and brief)."""
+    delegated = max((message for message in messages if isinstance(message, HumanMessage)
+                     and message.additional_kwargs.get("_delegated_to") == worker), key=_get_seq, default=None)
+    return getattr(delegated, "additional_kwargs", {}) or {}
 
 
 def _successful_graph_reads(messages: list[AnyMessage]) -> int:

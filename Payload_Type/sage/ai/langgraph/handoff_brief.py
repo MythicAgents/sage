@@ -37,6 +37,8 @@ TARGET_FACING_WORKERS = frozenset({"Mythic_Operator"})
 UNTARGETED_TOOLS = frozenset({"download_tool"})
 # The guarded tool that issues one payload command. A step that may use it names that command (`command`).
 RAW_TASK_TOOL = "issue_task_and_waitfor_task_output"
+# The guarded tool that runs a catalog procedure. Only a worker holding it may be briefed with one.
+PROCEDURE_TOOL = "execute_capability"
 REJECTIONS_BEFORE_STOP = 2
 
 
@@ -491,6 +493,10 @@ def validate_brief(brief: HandoffBrief, *, worker: str, require_scope: bool, sco
                       "guarded tools in allowed_tools for work outside the catalog")
     if brief.allowed_capabilities and brief.allowed_tools:
         errors.append("name either allowed_capabilities or allowed_tools for a step, not both")
+    procedures = [name for name in brief.allowed_capabilities if name in catalog_names()]
+    if procedures and worker_tools is not None and PROCEDURE_TOOL not in set(worker_tools):
+        errors.append(f"allowed_capabilities: {', '.join(procedures)} runs through `{PROCEDURE_TOOL}`, which {worker} "
+                      "cannot run here; send a catalog procedure to the worker that runs it")
     if worker_tools is not None:
         unknown = [name for name in brief.allowed_tools if name not in set(worker_tools)]
         if unknown:

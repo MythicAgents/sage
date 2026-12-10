@@ -294,19 +294,28 @@ def test_ghostwriter_is_offered_only_for_a_requests_own_token_outside_objective_
 @pytest.mark.parametrize("mode", ["conversation", "supervised"])
 def test_without_a_token_the_supervisor_is_exactly_the_one_without_ghostwriter(mode, monkeypatch):
     """Unconfigured, the Supervisor's tools and rendered prompt carry nothing of Ghostwriter: they are the configured
-    ones minus the handoff and its two prompt lines, and the prompt is what `load_prompt` renders with no variables
-    (the `supervisor.md` body with its two placeholders removed)."""
-    from ai.langgraph.prompt_loader import _read, _split_frontmatter, load_prompt
+    ones minus the handoff and its two prompt lines, and the prompt is what `load_prompt` renders with this mode's
+    other per-request lines (the `supervisor.md` body with its Ghostwriter placeholders removed). Supervised renders
+    those other lines as their defaults, so its prompt is what `load_prompt` renders with no variables."""
+    from ai.langgraph.prompt_loader import _read, _split_frontmatter, load_prompt, load_prompt_meta
 
-    _, without = _ghostwriter_build(mode, None, False, monkeypatch)
+    instance, without = _ghostwriter_build(mode, None, False, monkeypatch)
+    # The Sandbox lines and the generated mode-limits block are per mode (the mode-aware Supervisor surface).
+    defaults = {str(item["name"]): str(item["default"]) for item in load_prompt_meta("supervisor")["variables"]}
+    lines = {name: value for name, value in {**defaults, **instance._supervisor_prompt_variables()}.items()
+             if not name.startswith("ghostwriter_")}
     _, with_reads = _ghostwriter_build(mode, None, True, monkeypatch)
     tools, prompt = without["Supervisor"]
     configured_tools, configured_prompt = with_reads["Supervisor"]
     assert [name for name in configured_tools if name != "transfer_to_Ghostwriter"] == tools
     assert configured_tools.index("transfer_to_Ghostwriter") == configured_tools.index("respond_to_user") - 1
     assert "ghostwriter" not in prompt.casefold() and "ghostwriter" not in " ".join(tools).casefold()
-    assert prompt == load_prompt("supervisor")
+    assert prompt == load_prompt("supervisor", **lines)
+    if mode == "supervised":
+        assert prompt == load_prompt("supervisor")
     body = _split_frontmatter(_read("supervisor"))[1]
+    for name, value in lines.items():
+        body = body.replace("{" + name + "}", value)
     assert prompt == body.replace("{ghostwriter_agent}", "").replace("{ghostwriter_route}", "").strip()
     added = [line for line in configured_prompt.splitlines() if line not in prompt.splitlines()]
     assert [line.strip()[:3] for line in added] == ["7. ", "- Q"] and configured_prompt.count("\n") == \

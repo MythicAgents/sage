@@ -231,12 +231,20 @@ def test_conversation_provider_menus_carry_only_executable_tools(harness, autono
     for name in AGENTS:
         offered = _names(conversation[name])
         assert not set(offered) & EXECUTION_TOOLS, (name, sorted(set(offered) & EXECUTION_TOOLS))
-        # Every permitted tool keeps its position and its exact provider schema.
-        assert conversation[name] == [tool for tool in reference[name] if _name(tool) not in EXECUTION_TOOLS], name
+        # Every permitted tool keeps its position and its exact provider schema. The Supervisor's hand-offs are the
+        # exception: they are built from what each worker runs in this mode (the mode-aware Supervisor surface), so
+        # in Conversation they carry no scope fields, say what the mode removes, and Sandbox is not offered.
+        kept = [tool for tool in reference[name] if _name(tool) not in EXECUTION_TOOLS]
+        if name == "Supervisor":
+            assert offered == [_name(tool) for tool in kept if _name(tool) != "transfer_to_Sandbox"], name
+            assert [tool for tool in conversation[name] if not _name(tool).startswith("transfer_to_")] == \
+                [tool for tool in kept if not _name(tool).startswith("transfer_to_")], name
+        else:
+            assert conversation[name] == kept, name
         removed[name] = sorted(set(_names(reference[name])) - set(offered))
 
     assert removed == {
-        "Supervisor": [],
+        "Supervisor": ["transfer_to_Sandbox"],
         "Mythic_Operator": OPERATOR_EXECUTION_TOOLS,
         "Mythic_Payload": ["create_payload", "delete_payload"],
         "Sandbox": ["sandbox_exec"],

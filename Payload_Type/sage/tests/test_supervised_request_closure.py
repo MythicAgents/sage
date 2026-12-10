@@ -233,8 +233,9 @@ def _parent_brief(*targets: str) -> handoff_brief.HandoffBrief:
 
 
 def _errors(scope, *targets):
+    # The Operator holds the procedure executor, as it does in a Supervised graph.
     return handoff_brief.validate_brief(_parent_brief(*targets), worker="Mythic_Operator", require_scope=True,
-                                        scope=scope, worker_tools=())
+                                        scope=scope, worker_tools=(handoff_brief.PROCEDURE_TOOL,))
 
 
 def test_request_3_rejected_the_parent_dc_seen_only_in_task_output():
