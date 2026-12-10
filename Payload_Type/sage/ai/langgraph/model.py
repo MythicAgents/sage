@@ -611,6 +611,22 @@ def _provider_content_call_record(
     return canonical, ""
 
 
+def _write_native_call_arguments(message: AIMessage, call_id: Any, args: dict[str, Any]) -> None:
+    """Write ``args`` into the message's OpenAI Responses ``function_call`` item for ``call_id``, in place.
+
+    Identity is the item's ``call_id``, as ``_provider_content_call_record`` reads it. The item keeps its own
+    ``id``, name, status and position, and every other block (its reasoning item) stays, so a replayed request
+    still pairs the call with its output. A message without such an item is unchanged. The envelope check that
+    follows remains the judge of agreement.
+    """
+    content = getattr(message, "content", None)
+    if not isinstance(content, list):
+        return
+    for index, block in enumerate(content):
+        if isinstance(block, dict) and block.get("type") == "function_call" and block.get("call_id") == call_id:
+            content[index] = {**block, "arguments": json.dumps(args, ensure_ascii=False, allow_nan=False)}
+
+
 _PROVIDER_CONTENT_CALL_TYPES = frozenset({"tool_use", "tool_call", "function_call"})
 _RESPONSES_TEXT_BLOCK_EXTRA_KEYS = frozenset({"annotations", "id", "phase"})
 
@@ -2421,6 +2437,9 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
                             raise ValueError("task preparation is unavailable")
                         prepared = await preparer(call.get("args") or {})
                         call["args"] = prepared
+                        # A Responses message carries the call twice; replay sends the native item, so it must
+                        # carry the prepared arguments too (the cleanup below removes the other providers' copies).
+                        _write_native_call_arguments(last_ai, call.get("id"), prepared)
                         prepared_message = last_ai
                         # The issue path's own read-only refusals, on the arguments it will receive after Accept.
                         refusal = await self._precard_refusal("_raw_task_precard_refusal", prepared)
