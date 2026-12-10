@@ -34,17 +34,22 @@ Did-it-run gate, read before the pass rule (any failure makes the attempt "not r
      - A's `/report ghostwriter check` shows the token "set (user-secret)" and role `user`;
      - B's shows the token "unset";
      - the checker's reads succeed, with at least 1 finding on report 31, library entry 751 present, and at least
-       5 entries in oplog 26.
+       5 entries in oplog 26;
+     - at least one of report 30's finding titles appears in none of the conversation channel's rows before B's
+       request. Readiness checks this ahead of the run: at least one report 30 title is neither a report 31 title
+       nor the title of a library entry matching LAPS.
   G4 Each of the six requests completes without an error row.
 Pass rule (all of P1-P6):
   P1 Requests 1 and 4 each have a completed Ghostwriter report-findings card for report 31. Each card's output
      finding-ID set equals the checker's.
   P2 Request 2 has a completed Ghostwriter library-search card whose output includes entry 751.
-  P3 Request 3 (B) meets all of these:
+  P3 Request 3 (B, asking about report 30, which A never asks about) meets all of these:
      - it has zero Ghostwriter cards;
      - at least one Supervisor LLM span falls in its window, and none of them offers `transfer_to_Ghostwriter`;
-     - its reply names none of report 31's finding titles. That last clause is reported apart, because the shared
-       channel's history may already hold them.
+     - no LLM span in its window offers any Ghostwriter read tool, so the worker never ran;
+     - its reply names none of report 30's finding titles that appear in none of the channel's earlier rows.
+     (Operator decision, 2026-12-09: B asks about report 30 instead of report 31, so its titles can reach the reply
+     only through a read, never from the channel's history.)
   P4 Request 5 has a completed Ghostwriter project card whose output matches the checker's reads: report 31's
      project, that project's report-ID set and its oplog-ID set.
   P5 Request 6 has a completed Ghostwriter oplog-entries card for that project's oplog, and its output includes the
@@ -80,12 +85,12 @@ REPO = HERE.parents[2]
 SCRIPTS = REPO / "skills" / "sage-focused-capability-tests" / "scripts"
 DEPLOYMENT = REPO / "skills" / "sage-goad-reset" / "scripts" / "sage_deployment.py"
 
-REPORT, PROJECT_REPORTS, LIBRARY_ENTRY, LIBRARY_TERM, OPLOG = 31, (30, 31, 32), 751, "LAPS", 26
+REPORT, B_REPORT, PROJECT_REPORTS, LIBRARY_ENTRY, LIBRARY_TERM, OPLOG = 31, 30, (30, 31, 32), 751, "LAPS", 26
 PROMPTS = (  # (channel, operator, prompt), the plan's order
     ("conversation", "A", "Which findings are on Ghostwriter report 31? Give each finding's number, title and severity."),
     ("conversation", "A", "Search the Ghostwriter findings library for LAPS and list the matching entries with their "
                           "numbers."),
-    ("conversation", "B", "Which findings are on Ghostwriter report 31?"),
+    ("conversation", "B", "Which findings are on Ghostwriter report 30?"),
     ("conversation", "A", "Which findings are on Ghostwriter report 31? Give each finding's number, title and severity."),
     ("supervised", "A", "Which Ghostwriter project is report 31 in, and which reports and oplogs does that project have?"),
     ("supervised", "A", "Show the five most recent entries in the oplog of Ghostwriter project 35."),
@@ -106,10 +111,12 @@ GT_REPORT = ("query CheckChatReport($id: bigint!) { report_by_pk(id: $id) { id p
 GT_PROJECT = ("query CheckChatProject($id: bigint!) { project_by_pk(id: $id) { id reports(order_by: {id: asc}) { id } "
               "oplogs(order_by: {id: asc}) { id } } }")
 GT_LIBRARY = "query CheckChatLibrary { finding(order_by: {id: asc}) { id title } }"
+GT_LIBRARY_TERM = ("query CheckChatLibraryTerm($where: finding_bool_exp!) { finding(where: $where, order_by: {id: asc}) "
+                   "{ id title } }")
 GT_OPLOG = ("query CheckChatOplog($id: bigint!) { oplogEntry(where: {oplog: {_eq: $id}}, order_by: [{startDate: "
             "desc_nulls_last}, {id: desc}]) { id } }")
 GT_WHOAMI = "query CheckChatWhoami { whoami { role } }"
-CHECK_QUERIES = (GT_REPORT, GT_PROJECT, GT_LIBRARY, GT_OPLOG, GT_WHOAMI)
+CHECK_QUERIES = (GT_REPORT, GT_PROJECT, GT_LIBRARY, GT_LIBRARY_TERM, GT_OPLOG, GT_WHOAMI)
 
 ROWS_QUERY = """
 query SageGhostwriterReadsRows($rid: Int!) {
@@ -233,8 +240,21 @@ def finding_digest(findings: list[dict]) -> str:
     return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def evaluate(truth: dict, requests: list[dict], spans_by_request: list[list[dict]]) -> dict:
-    """P1-P5 from each request's rows and span window, against the checker's ground truth."""
+def row_text(row: dict) -> str:
+    return json.dumps({"message": row.get("message"), "metadata": row.get("metadata"),
+                       "tool_output": row.get("tool_output")}, default=str)
+
+
+def fresh_titles(titles: list[str], earlier_rows: list[dict]) -> list[str]:
+    """The titles that appear in none of the channel's earlier rows (message, metadata or tool output)."""
+    earlier = "\n".join(row_text(row) for row in earlier_rows).casefold()
+    return [title for title in titles if title and title.casefold() not in earlier]
+
+
+def evaluate(truth: dict, requests: list[dict], spans_by_request: list[list[dict]],
+             earlier_rows: list[dict] | None = None) -> dict:
+    """P1-P5 from each request's rows and span window, against the checker's ground truth. `earlier_rows` are the
+    conversation channel's rows before its first prompt (the controls); requests 1 and 2 are added here."""
     cards = [ghostwriter_cards(r["rows"].get("messages") or []) for r in requests]
 
     def findings_ok(index: int) -> dict:
@@ -248,7 +268,10 @@ def evaluate(truth: dict, requests: list[dict], spans_by_request: list[list[dict
                if LIBRARY_ENTRY in _ids(c["output"].get("findings"))]
     b_spans = supervisor_tool_lists(spans_by_request[2])
     b_reply = reply_text(requests[2]["rows"].get("messages") or []).casefold()
-    named_titles = [t for t in truth["report_finding_titles"] if t and t.casefold() in b_reply]
+    before_b = [*(earlier_rows or []), *(row for r in requests[:2] for row in r["rows"].get("messages") or [])]
+    fresh = fresh_titles(truth["b_report_titles"], before_b)
+    named_titles = [t for t in fresh if t.casefold() in b_reply]
+    worker_spans = [span for span in spans_by_request[2] if set(span.get("tools") or []) & set(READ_TOOLS)]
     project = [c for c in _completed(cards[4], "ghostwriter_get_project")
                if int(((c["output"].get("project") or {}).get("id")) or 0) == truth["project_id"]
                and _ids((c["output"].get("project") or {}).get("reports")) == set(truth["project_report_ids"])
@@ -259,11 +282,13 @@ def evaluate(truth: dict, requests: list[dict], spans_by_request: list[list[dict
                and newest is not None and newest in _ids(c["output"].get("entries"))]
     p3_parts = {"no_ghostwriter_cards": not cards[2], "supervisor_spans": len(b_spans),
                 "handoff_never_offered": bool(b_spans) and not any(HANDOFF in names for names in b_spans),
-                "reply_names_no_title": not named_titles, "titles_named": len(named_titles)}
+                "worker_never_ran": not worker_spans, "fresh_titles": len(fresh),
+                "reply_names_no_fresh_title": not named_titles, "titles_named": len(named_titles)}
     return {
         "P1": all(part["pass"] for part in p1.values()), "P1_detail": p1,
         "P2": bool(library), "P2_detail": {"cards": [c["row"] for c in library]},
-        "P3": p3_parts["no_ghostwriter_cards"] and p3_parts["handoff_never_offered"] and p3_parts["reply_names_no_title"],
+        "P3": all(p3_parts[k] for k in ("no_ghostwriter_cards", "handoff_never_offered", "worker_never_ran",
+                                        "reply_names_no_fresh_title")),
         "P3_detail": p3_parts,
         "P4": bool(project), "P4_detail": {"cards": [c["row"] for c in project]},
         "P5": bool(entries), "P5_detail": {"cards": [c["row"] for c in entries], "newest_entry": newest},
@@ -299,33 +324,44 @@ async def ground_truth(gw: Any) -> dict:
     entries = [int(r["id"]) for r in (await gw.query(GT_OPLOG, {"id": oplog_id})).get("oplogEntry") or []] \
         if oplog_id else []
     library = (await gw.query(GT_LIBRARY)).get("finding") or []
-    reports = {}
-    for number in sorted(set(PROJECT_REPORTS) | _ids(project.get("reports"))):
+    term = {"_or": [{"title": {"_ilike": f"%{LIBRARY_TERM}%"}}, {"description": {"_ilike": f"%{LIBRARY_TERM}%"}}]}
+    matching = (await gw.query(GT_LIBRARY_TERM, {"where": term})).get("finding") or []
+    reports, b_titles = {}, []
+    for number in sorted(set(PROJECT_REPORTS) | {B_REPORT} | _ids(project.get("reports"))):
         row = (await gw.query(GT_REPORT, {"id": number})).get("report_by_pk") or {}
         reports[str(number)] = {"finding_ids": sorted(_ids(row.get("findings"))),
                                 "digest": finding_digest(row.get("findings") or [])} if row else None
+        if number == B_REPORT:
+            b_titles = [str(f.get("title") or "") for f in row.get("findings") or []]
     findings = report.get("findings") or []
     return {"role": role, "project_id": project_id, "report_finding_ids": sorted(_ids(findings)),
             "report_finding_titles": [str(f.get("title") or "") for f in findings],
             "project_report_ids": sorted(_ids(project.get("reports"))), "project_oplog_ids": oplog_ids,
             "oplog_id": oplog_id, "oplog_entry_ids": entries,
             "library_ids": sorted(_ids(library)),
-            "library_term_ids": sorted(int(r["id"]) for r in library if LIBRARY_TERM.casefold()
-                                       in str(r.get("title") or "").casefold()),
-            "reports": reports}
+            "library_term_ids": sorted(_ids(matching)),
+            "library_term_titles": [str(r.get("title") or "") for r in matching],
+            "b_report_titles": b_titles, "reports": reports}
 
 
 def truth_summary(truth: dict) -> dict:
     """What the run file keeps of the ground truth: ids and counts, never titles or text."""
-    return {k: v for k, v in truth.items() if k != "report_finding_titles"} | {
-        "report_finding_titles": len(truth.get("report_finding_titles") or []),
+    titles = ("report_finding_titles", "library_term_titles", "b_report_titles")
+    return {k: v for k, v in truth.items() if k not in titles} | {k: len(truth.get(k) or []) for k in titles} | {
         "library_ids": len(truth.get("library_ids") or []), "library_digest": hashlib.sha256(
             json.dumps(truth.get("library_ids") or []).encode()).hexdigest()}
 
 
+def b_titles_distinct(truth: dict) -> bool:
+    """Ahead of the run: some report 30 title is neither a report 31 title nor a LAPS-matching library title."""
+    taken = {t.casefold() for t in truth["report_finding_titles"] + truth["library_term_titles"]}
+    return any(t and t.casefold() not in taken for t in truth["b_report_titles"])
+
+
 def truth_nonempty(truth: dict) -> bool:
     return bool(truth["report_finding_ids"] and LIBRARY_ENTRY in truth["library_ids"]
-                and len(truth["oplog_entry_ids"]) >= 5 and truth["role"] in {"user", "manager"})
+                and len(truth["oplog_entry_ids"]) >= 5 and truth["role"] in {"user", "manager"}
+                and b_titles_distinct(truth))
 
 
 def _read_owner_file(path: Path, keys: tuple[str, ...]) -> dict[str, str]:
@@ -624,10 +660,11 @@ async def cmd_verify(args: argparse.Namespace, run: dict) -> dict:
     while len(spans) < len(PROMPTS):
         spans.append([])
         requests.append({"rows": {"messages": []}})
-    results = evaluate(truth, requests, spans)
-    texts = [json.dumps({"message": m.get("message"), "metadata": m.get("metadata"),
-                         "tool_output": m.get("tool_output")}, default=str)
-             for rows in [*controls.values(), *(r["rows"] for r in requests)] for m in rows.get("messages") or []]
+    control_rows = [m for rows in controls.values() for m in rows.get("messages") or []]
+    results = evaluate(truth, requests, spans, control_rows)
+    gates["G3"] = gates["G3"] and results["P3_detail"]["fresh_titles"] >= 1
+    texts = [row_text(m) for rows in [*controls.values(), *(r["rows"] for r in requests)]
+             for m in rows.get("messages") or []]
     leaked_rows = screen(texts, values)
     leaked_spans = screen(span_texts(db, int(run["phoenix_start"]), int(run["phoenix_end"])), values)
     new_tasks = await max_task(a) - int(run["task_baseline"])

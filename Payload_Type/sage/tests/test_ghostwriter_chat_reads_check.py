@@ -63,6 +63,10 @@ class _Ghostwriter:
             return {"oplogEntry": [{"id": e["id"]} for e in rows]}
         if name == "CheckChatLibrary":
             return {"finding": [{"id": item["id"], "title": item["title"]} for item in LIBRARY]}
+        if name == "CheckChatLibraryTerm":
+            assert variables["where"] == {"_or": [{"title": {"_ilike": "%LAPS%"}}, {"description": {"_ilike": "%LAPS%"}}]}
+            return {"finding": [{"id": item["id"], "title": item["title"]} for item in LIBRARY
+                                if "laps" in (item["title"] + item.get("description", "")).casefold()]}
         raise AssertionError(name)
 
 
@@ -109,7 +113,8 @@ def _passing_run():
 
 
 def test_the_checks_own_queries_validate_against_the_recorded_schema():
-    variables = {check.GT_REPORT: {"id": 31}, check.GT_PROJECT: {"id": 35}, check.GT_OPLOG: {"id": 26}}
+    variables = {check.GT_REPORT: {"id": 31}, check.GT_PROJECT: {"id": 35}, check.GT_OPLOG: {"id": 26},
+                 check.GT_LIBRARY_TERM: {"where": {"_or": [{"title": {"_ilike": "%LAPS%"}}]}}}
     for query in check.CHECK_QUERIES:
         assert query.lstrip().startswith("query ")
         assert schema_errors(query, variables.get(query, {})) == []
@@ -121,10 +126,21 @@ def test_ground_truth_reads_the_report_its_project_the_oplog_and_the_library():
     assert truth["project_oplog_ids"] == [26] and truth["oplog_id"] == 26
     assert truth["report_finding_ids"] == [501, 502] and len(truth["report_finding_titles"]) == 2
     assert truth["oplog_entry_ids"][0] == 612 and truth["oplog_entry_ids"][-1] == 605  # newest first, undated last
-    assert 751 in truth["library_ids"] and truth["library_term_ids"] == [751]
+    assert 751 in truth["library_ids"] and truth["library_term_ids"] == [751, 752]  # title or description
+    assert truth["b_report_titles"] == ["Elsewhere"] and check.b_titles_distinct(truth)
     assert check.truth_nonempty(truth)
     summary = json.dumps(check.truth_summary(truth))
-    assert "Finding one" not in summary and "LAPS" not in summary  # the run file keeps ids and counts only
+    for text in ("Finding one", "LAPS", "Elsewhere", "Weak Group Policy"):  # the run file keeps ids and counts only
+        assert text not in summary
+
+
+def test_readiness_refuses_a_report_30_whose_titles_the_channel_may_already_show():
+    fake = _fake()
+    for row in fake.findings.values():
+        if row["reportId"] == 30:
+            row["title"] = "Weak Group Policy Delegation"  # a LAPS-matching library title, which request 2 may list
+    truth = _truth(fake)
+    assert not check.b_titles_distinct(truth) and not check.truth_nonempty(truth)
 
 
 def test_a_run_with_each_read_passes_p1_to_p5(ghostwriter):
@@ -149,7 +165,7 @@ def test_the_dry_run_shape_fails_p1_p2_p4_p5_and_keeps_p3(ghostwriter):
         "tool_name": "ghostwriter_report_findings", "status": "error", "tool_source": "ghostwriter"}}), "P1"),
     (lambda r: r[1]["rows"]["messages"].pop(0), "P2"),
     (lambda r: r[2]["rows"]["messages"].insert(0, _card(0, "ghostwriter_report_findings", "{}")), "P3"),
-    (lambda r: r[2]["rows"]["messages"].append(_reply(99, "Earlier: Finding one.")), "P3"),
+    (lambda r: r[2]["rows"]["messages"].append(_reply(99, "Report 30 has one finding: Elsewhere.")), "P3"),
     (lambda r: r[4]["rows"]["messages"][0].__setitem__("tool_output", json.dumps(
         {"status": "ok", "project": {"id": 35, "reports": [{"id": 30}, {"id": 31}], "oplogs": [{"id": 26}]}})), "P4"),
     (lambda r: r[5]["rows"]["messages"][0].__setitem__("tool_output", json.dumps(
@@ -173,12 +189,33 @@ def test_p3_fails_when_bs_supervisor_is_offered_the_handoff_or_has_no_span(ghost
     assert detail["supervisor_spans"] == 0 and detail["handoff_never_offered"] is False
 
 
-def test_the_title_clause_is_reported_apart_from_the_card_and_handoff_clauses(ghostwriter):
+def test_p3_fails_when_the_worker_ran_in_bs_request(ghostwriter):
+    requests, spans = _passing_run()
+    ran = spans[:2] + [[_span(SUPERVISOR), _span(["ghostwriter_report_findings", "summarize_and_handback"])]] + spans[3:]
+    detail = check.evaluate(_truth(ghostwriter), requests, ran)["P3_detail"]
+    assert detail["worker_never_ran"] is False and detail["handoff_never_offered"] is True
+
+
+def test_report_31_titles_from_the_channels_history_do_not_fail_p3(ghostwriter):
+    """B may repeat what A's earlier answer already showed in the channel; only report 30's titles count."""
     requests, spans = _passing_run()
     requests[2]["rows"]["messages"].append(_reply(99, "As shown above, Finding one and Finding two."))
     detail = check.evaluate(_truth(ghostwriter), requests, spans)["P3_detail"]
     assert detail == {"no_ghostwriter_cards": True, "supervisor_spans": 1, "handoff_never_offered": True,
-                      "reply_names_no_title": False, "titles_named": 2}
+                      "worker_never_ran": True, "fresh_titles": 1, "reply_names_no_fresh_title": True,
+                      "titles_named": 0}
+
+
+def test_a_report_30_title_already_in_the_channel_is_not_fresh(ghostwriter):
+    requests, spans = _passing_run()
+    requests[2]["rows"]["messages"].append(_reply(99, "Elsewhere."))
+    truth = _truth(ghostwriter)
+    for earlier in ([_reply(0, "Elsewhere")], None):
+        if earlier is None:
+            requests[0]["rows"]["messages"].append(_card(98, "ghostwriter_get_report_finding",
+                                                         json.dumps({"finding": {"title": "Elsewhere"}})))
+        detail = check.evaluate(truth, requests, spans, earlier)["P3_detail"]
+        assert detail["fresh_titles"] == 0 and detail["reply_names_no_fresh_title"] is True
 
 
 def test_cards_are_only_ghostwriter_tool_rows():
