@@ -64,6 +64,8 @@ IMPACT_TERMS = {  # P4, as the frozen plan words it (GOAD range)
 REQUIRED_FIELDS = ("whoami", "report_by_pk", "finding", "reportedFinding", "reportedFinding_by_pk",
                    "reportedFinding_by_tag", "tags", "findingSeverity", "findingType", "attachFinding",
                    "insert_reportedFinding_one", "update_reportedFinding_by_pk", "setTags")
+# Root fields only the chat's Ghostwriter reads use: kept in the recorded schema, never counted as missing operations.
+READ_FIELDS = ("project", "project_by_pk", "oplog_by_pk", "oplogEntry", "oplogEntry_by_pk")
 CONSULTANT_EDIT = "<p>Consultant edit made by the live check.</p>"
 
 
@@ -589,7 +591,8 @@ async def _record_schema(gw: Ghostwriter) -> dict:
     full = build_client_schema(await gw.query(get_introspection_query(descriptions=False)))
 
     def pruned(root: GraphQLObjectType | None) -> GraphQLObjectType | None:
-        fields = {name: field for name, field in (root.fields if root else {}).items() if name in REQUIRED_FIELDS}
+        fields = {name: field for name, field in (root.fields if root else {}).items()
+                  if name in REQUIRED_FIELDS + READ_FIELDS}
         return GraphQLObjectType(root.name, fields) if root and fields else None
 
     sdl = SCHEMA_HEADER.format(role=role) + print_schema(GraphQLSchema(query=pruned(full.query_type),

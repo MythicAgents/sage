@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import ssl
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
@@ -61,6 +61,35 @@ OPERATIONS: dict[str, str] = {
     "SageSetTags": SET_TAGS,
 }
 WRITE_OPERATIONS = frozenset({"SageAttach", "SageInsert", "SageUpdate", "SageSetTags"})
+
+# Reads the chat's Ghostwriter worker makes. A read-only client sends only these documents, exactly as written here.
+_PROJECT_FIELDS = "id codename startDate endDate complete client { name }"
+_PROJECT_DETAIL = (f"{_PROJECT_FIELDS} reports(order_by: {{id: asc}}) {{ id title complete archived }} "
+                   "oplogs(order_by: {id: asc}) { id name }")
+_ENTRY_FIELDS = ("id oplog entryIdentifier startDate endDate sourceIp destIp tool userContext command description "
+                 "comments operatorName")
+CHAT_READ_OPERATIONS: dict[str, str] = {
+    "SageChatProjects": ("query SageChatProjects($limit: Int!) { project(order_by: {id: desc}, limit: $limit) "
+                         f"{{ {_PROJECT_FIELDS} }} }}"),
+    "SageChatProject": f"query SageChatProject($id: bigint!) {{ project_by_pk(id: $id) {{ {_PROJECT_DETAIL} }} }}",
+    "SageChatReportProject": ("query SageChatReportProject($id: bigint!) { report_by_pk(id: $id) "
+                              f"{{ id title project {{ {_PROJECT_DETAIL} }} }} }}"),
+    "SageChatReportFindings": ("query SageChatReportFindings($id: bigint!) { report_by_pk(id: $id) { id title projectId "
+                               "findings(order_by: {id: asc}) { id title complete severity { severity } "
+                               "findingType { findingType } } } }"),
+    "SageChatReportFinding": ("query SageChatReportFinding($id: bigint!) { reportedFinding_by_pk(id: $id) { id reportId "
+                              "title complete severity { severity } findingType { findingType } description impact "
+                              "mitigation replication_steps affectedEntities references } }"),
+    "SageChatLibrary": ("query SageChatLibrary($where: finding_bool_exp!, $limit: Int!) { finding(where: $where, "
+                        "order_by: {id: asc}, limit: $limit) { id title severity { severity } type { findingType } } }"),
+    "SageChatOplogEntries": ("query SageChatOplogEntries($id: bigint!, $limit: Int!, $offset: Int!) { oplog_by_pk(id: $id) "
+                             "{ id name projectId } oplogEntry(where: {oplog: {_eq: $id}}, order_by: "
+                             "[{startDate: desc_nulls_last}, {id: desc}], limit: $limit, offset: $offset) "
+                             f"{{ {_ENTRY_FIELDS} }} }}"),
+    "SageChatOplogEntry": f"query SageChatOplogEntry($id: bigint!) {{ oplogEntry_by_pk(id: $id) {{ {_ENTRY_FIELDS} output }} }}",
+    "SageSeverities": OPERATIONS["SageSeverities"],
+}
+OPERATIONS.update(CHAT_READ_OPERATIONS)
 # Root fields `/report ghostwriter` needs; `check` proves the server's schema has each one.
 REQUIRED_FIELDS = ("whoami", "report_by_pk", "finding", "reportedFinding", "reportedFinding_by_pk",
                    "reportedFinding_by_tag", "tags", "findingSeverity", "findingType", "attachFinding",
@@ -94,13 +123,18 @@ def sage_ssl_context() -> ssl.SSLContext:
 
 class GhostwriterClient:
     def __init__(self, url: str, token: str, *, transport: httpx.AsyncBaseTransport | None = None,
-                 timeout: float = 20.0) -> None:
+                 timeout: float = 20.0, read_only: bool = False) -> None:
         self._url = str(url).rstrip("/")
         self._token = str(token)
         self._transport = transport
         self._timeout = timeout
+        self._read_only = bool(read_only)
 
     async def _post(self, operation: str, document: str, variables: dict[str, Any]) -> dict:
+        if self._read_only and (operation in WRITE_OPERATIONS
+                                or CHAT_READ_OPERATIONS.get(operation) != document
+                                or not re.match(r"query\s", document)):
+            raise GhostwriterRefused(f"{operation}: refused, this Ghostwriter client only reads")
         if LIBRARY_MUTATION.search(document):
             raise GhostwriterRefused(f"{operation}: refused, Sage never changes the findings library")
         if operation == "SageSetTags" and variables.get("model") != REPORT_FINDING_MODEL:
@@ -196,6 +230,32 @@ class GhostwriterClient:
         return CheckStatus(identity["username"], identity["role"], report is not None, await self.library_count(),
                            tuple(name for name in REQUIRED_FIELDS if name not in fields))
 
+    # --- chat reads (the Ghostwriter worker's tools; raw rows, bounded by the caller) ------------------------------
+    async def projects(self, *, limit: int) -> list[dict]:
+        return list((await self._op("SageChatProjects", limit=int(limit))).get("project") or [])
+
+    async def project(self, project_id: int) -> dict | None:
+        return (await self._op("SageChatProject", id=int(project_id))).get("project_by_pk")
+
+    async def report_project(self, report_id: int) -> dict | None:
+        return (await self._op("SageChatReportProject", id=int(report_id))).get("report_by_pk")
+
+    async def report_findings(self, report_id: int) -> dict | None:
+        return (await self._op("SageChatReportFindings", id=int(report_id))).get("report_by_pk")
+
+    async def chat_report_finding(self, finding_id: int) -> dict | None:
+        return (await self._op("SageChatReportFinding", id=int(finding_id))).get("reportedFinding_by_pk")
+
+    async def library_search(self, where: dict, *, limit: int) -> list[dict]:
+        return list((await self._op("SageChatLibrary", where=where, limit=int(limit))).get("finding") or [])
+
+    async def oplog_entries(self, oplog_id: int, *, limit: int, offset: int) -> tuple[dict | None, list[dict]]:
+        data = await self._op("SageChatOplogEntries", id=int(oplog_id), limit=int(limit), offset=int(offset))
+        return data.get("oplog_by_pk"), list(data.get("oplogEntry") or [])
+
+    async def oplog_entry(self, entry_id: int) -> dict | None:
+        return (await self._op("SageChatOplogEntry", id=int(entry_id))).get("oplogEntry_by_pk")
+
     # --- writes (report findings only) ---------------------------------------------------------------------------
     async def attach_finding(self, finding_id: int, *, report_id: int) -> int:
         result = (await self._op("SageAttach", findingId=int(finding_id), reportId=int(report_id))).get(
@@ -235,6 +295,11 @@ class Settings:
     def ready(self) -> bool:
         return not self.problems
 
+    @property
+    def reads_ready(self) -> bool:
+        """Chat reads need a valid address and the operator's own token; the report only sets the default one."""
+        return bool(self.token) and not any(problem.startswith(SETTING_URL) for problem in self.problems)
+
 
 def resolve_settings(request: Any) -> Settings:
     """Where Ghostwriter is, which report, and the requesting operator's own token (their Mythic user secret)."""
@@ -267,6 +332,23 @@ def resolve_settings(request: Any) -> Settings:
     sources = {SETTING_URL: url_source, SETTING_REPORT: report_source,
                SETTING_TOKEN: "user-secret" if token else "unset"}
     return Settings(url, report_id, token, sources, tuple(problems))
+
+
+@dataclass(frozen=True)
+class ReadsBinding:
+    """One request's Ghostwriter reads: where, the default report, and the requester's token (never shown)."""
+
+    url: str
+    token: str = field(repr=False)
+    report_id: int | None = None
+
+    def __repr__(self) -> str:
+        return f"ReadsBinding(url={self.url!r}, report_id={self.report_id!r}, token=<hidden>)"
+
+
+def binding_from_settings(settings: Settings) -> ReadsBinding | None:
+    """This request's binding when its settings allow reads; None otherwise."""
+    return ReadsBinding(settings.url, settings.token, settings.report_id) if settings.reads_ready else None
 
 
 def render_check(settings: Settings, status: CheckStatus | None, *, error: str = "") -> str:

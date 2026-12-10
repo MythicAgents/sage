@@ -178,8 +178,10 @@ library, and creates no Mythic task. Each step runs only with the operator's liv
   arm each make one model call on the container's own route. The probe saves its model input and raw response for
   recorded fixture rows; the attempt records booleans, counts and ids, never a credential value.
 - `record-schema` saves the schema a user- or manager-role token sees, pruned to the root fields Sage and the check
-  use. The offline Ghostwriter fake validates every request against it, so a query the server would refuse fails
-  the suite. Rerecord it when the Ghostwriter version changes.
+  use, including the chat's read roots (`READ_FIELDS`). The offline Ghostwriter fake validates every request against
+  it, so a query the server would refuse fails the suite; read roots the recording lacks come from
+  `tests/fixtures/ghostwriter_schema_reads_from_source.graphql` until a rerecording holds them. Rerecord it when the
+  Ghostwriter version changes.
 - G1 compares the container's copy of every runtime file the branch changed (`dev...<commit>`) with that commit. A
   local deploy does not stamp `SAGE_GIT_COMMIT`; a stamp, when present, must agree. P4's impact names default to the
   GOAD range's; another range passes `--impact-terms <json>`, and the record names the source.

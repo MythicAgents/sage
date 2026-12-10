@@ -1,0 +1,14 @@
+# Root fields the chat's Ghostwriter reads use that the recorded `user`-role fixture (ghostwriter_schema_user.graphql)
+# does not hold yet. Written by hand from Ghostwriter v7.3.8's Hasura metadata
+# (hasura-docker/metadata/databases/default/tables/public_rolodex_project.yaml, public_oplog_oplog.yaml,
+# public_oplog_oplogentry.yaml: custom names `project`, `oplog`, `oplogEntry`, each with a `user`-role select
+# permission and no aggregations), in Hasura's standard root-field shape. This is weaker evidence than a recording:
+# tests/ghostwriter_fake.py adds only the fields the recorded fixture lacks, so a re-recorded fixture that holds them
+# replaces these lines without an edit here.
+extend type query_root {
+  project(distinct_on: [project_select_column!], limit: Int, offset: Int, order_by: [project_order_by!], where: project_bool_exp): [project!]!
+  project_by_pk(id: bigint!): project
+  oplog_by_pk(id: bigint!): oplog
+  oplogEntry(distinct_on: [oplogEntry_select_column!], limit: Int, offset: Int, order_by: [oplogEntry_order_by!], where: oplogEntry_bool_exp): [oplogEntry!]!
+  oplogEntry_by_pk(id: bigint!): oplogEntry
+}
