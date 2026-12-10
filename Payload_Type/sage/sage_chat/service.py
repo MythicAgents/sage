@@ -620,6 +620,18 @@ def _bloodhound_unavailable_message(reason: str | None = None) -> str:
     return autonomous_unavailable_message(reason)
 
 
+
+def _ghostwriter_reads_for(request: Any, model: Any):
+    """The request's `ReadsBinding` in a conversation or supervised chat when its settings allow reads; else None."""
+    if getattr(model, "mode", None) not in {"conversation", "supervised"}:
+        return None
+    from .ghostwriter_client import binding_from_settings, resolve_settings
+    try:
+        return binding_from_settings(resolve_settings(request))
+    except Exception as exc:  # noqa: BLE001 - unreadable settings offer no reads; the type only, never a value
+        logger.warning(f"Ghostwriter settings unreadable for this request ({type(exc).__name__}); no reads offered")
+        return None
+
 class SageChat(Chat):
     name = "sage"
     description = "Sage — AI red-team operator assistant (native Mythic v4.0.0 chat container)."
@@ -3187,6 +3199,10 @@ class SageChat(Chat):
                 # Compatibility for lightweight test/eval models. Production Model instances install
                 # the contract through the typed method above.
                 model._request_contract = request_contract
+            # This request's Ghostwriter reads: the requester's own user-secret token, or none. Bound on every turn,
+            # a card decision included (Mythic sends the resolver's secrets), because one warm session serves every
+            # operator in the channel. Never kept per session, in graph state or in a checkpoint.
+            model._ghostwriter_reads = _ghostwriter_reads_for(request, model)
             # Bind the operation lifetime before the turn can read any target task output. A lifetime that is
             # unverified, or no longer the session's, makes this turn's collection ineligible.
             if getattr(model, "mode", None) in {"conversation", "supervised"}:

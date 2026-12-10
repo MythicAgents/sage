@@ -52,6 +52,7 @@ FIXTURES = {
         "servers_text": "\n**Currently Connected MCP Servers:** 1\n- bloodhound: 13 tools (graph_analysis, cypher_query)\n"
     },
     "sandbox": {},
+    "ghostwriter": {},
     "supervisor": {},
 }
 
@@ -63,7 +64,9 @@ EXPECTED_META = {
     "mcp_manager": ("MCP_Manager", 1),
     "bloodhound": ("BloodHound", 4),
     "sandbox": ("Sandbox", 2),
-    "supervisor": ("Supervisor", 11),
+    "ghostwriter": ("Ghostwriter", 8),
+    # Ghostwriter's handoff is listed; code offers it only to a request with its own Ghostwriter token.
+    "supervisor": ("Supervisor", 12),
 }
 
 # A distinctive, post-substitution substring per agent. Its presence proves the
@@ -76,6 +79,7 @@ DISTINCTIVE_RENDERED = {
     "mcp_manager": "**Currently Connected MCP Servers:** 1",
     "bloodhound": "You are the **BloodHound Agent**",
     "sandbox": "You are the **Sandbox Agent**",
+    "ghostwriter": "You are the **Ghostwriter Agent**",
     "supervisor": "You are a Supervisor Agent",
 }
 
@@ -85,6 +89,8 @@ PLACEHOLDERS = {
     "mythic_payload": ["{installed_payloads_text}", "{installed_c2_profiles_text}"],
     "mcp_manager": ["{servers_text}"],
     "bloodhound": ["{servers_text}"],
+    # Rendered from their frontmatter `default` (empty) when the caller passes none.
+    "supervisor": ["{ghostwriter_agent}", "{ghostwriter_route}"],
 }
 
 AGENTS = list(FIXTURES.keys())

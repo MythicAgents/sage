@@ -233,6 +233,86 @@ def test_supervisor_offers_the_sandbox_only_while_an_executor_exists(available, 
     assert "transfer_to_MCP_Manager" in offered
 
 
+_GHOSTWRITER_LANES = [
+    ("conversation", None, True),
+    ("supervised", None, True),
+    ("supervised", EACH_PROMPT_GOAL, False),
+    ("auto", None, False),
+]
+
+
+def _ghostwriter_build(mode, goal, configured, monkeypatch):
+    """Build the real graph for one request, the way a chat turn does: its contract and turn authority installed,
+    then this request's Ghostwriter binding (or none). Capture each agent's tools and system prompt."""
+    from ai.langgraph.request_contract import build_request_contract
+    from ai.langgraph.turn_authority import authority_from_request_contract
+    from sage_chat.ghostwriter_client import ReadsBinding
+
+    original = getattr(model_module.create_agent, "_unwrapped", model_module.create_agent)
+    captured = {}
+
+    def capture_agent(*args, **kwargs):
+        captured[kwargs["name"]] = ([tool.name for tool in kwargs["tools"]], kwargs.get("system_prompt"))
+        return original(*args, **kwargs)
+
+    capture_agent._unwrapped = original
+    monkeypatch.setattr(model_module, "create_agent", capture_agent)
+
+    async def body():
+        instance = _hermetic_model(mode=mode, **({"goal": goal} if goal is not None else {}))
+        contract = build_request_contract(request_id="r1", channel_id="5", operation_id="1", mode=mode, goal=goal)
+        instance.install_request_contract(contract)
+        instance._install_turn_authority(authority_from_request_contract(contract))
+        instance._ghostwriter_reads = (ReadsBinding("https://ghostwriter.example.test", "not-a-token", 31)
+                                       if configured else None)
+        instance._rebuild_graph()
+        return instance
+
+    return asyncio.run(body()), captured
+
+
+@pytest.mark.parametrize("configured", [True, False], ids=["token", "no_token"])
+@pytest.mark.parametrize("mode, goal, open_lane", _GHOSTWRITER_LANES,
+                         ids=["conversation", "supervised", "supervised_goal", "auto"])
+def test_ghostwriter_is_offered_only_for_a_requests_own_token_outside_objective_lanes(
+        configured, mode, goal, open_lane, monkeypatch):
+    """Each lane: the handoff is offered only with a token outside objective lanes, and then resolves to a worker that
+    holds the read tools. The node exists in every lane (static breaks need it), unreachable where not offered."""
+    from ai.langgraph.ghostwriter_tools import READ_TOOL_NAMES
+
+    instance, captured = _ghostwriter_build(mode, goal, configured, monkeypatch)
+    offered = configured and open_lane
+    assert "Ghostwriter" in instance.graph.nodes
+    supervisor_tools, supervisor_prompt = captured["Supervisor"]
+    assert ("transfer_to_Ghostwriter" in supervisor_tools) is offered
+    assert ("Ghostwriter" in supervisor_prompt) is offered
+    worker_tools, _ = captured["Ghostwriter"]
+    assert set(worker_tools) == ((READ_TOOL_NAMES if offered else set()) | {"summarize_and_handback"})
+    assert all(not set(tools) & READ_TOOL_NAMES for name, (tools, _) in captured.items() if name != "Ghostwriter")
+
+
+@pytest.mark.parametrize("mode", ["conversation", "supervised"])
+def test_without_a_token_the_supervisor_is_exactly_the_one_without_ghostwriter(mode, monkeypatch):
+    """Unconfigured, the Supervisor's tools and rendered prompt carry nothing of Ghostwriter: they are the configured
+    ones minus the handoff and its two prompt lines, and the prompt is what `load_prompt` renders with no variables
+    (the `supervisor.md` body with its two placeholders removed)."""
+    from ai.langgraph.prompt_loader import _read, _split_frontmatter, load_prompt
+
+    _, without = _ghostwriter_build(mode, None, False, monkeypatch)
+    _, with_reads = _ghostwriter_build(mode, None, True, monkeypatch)
+    tools, prompt = without["Supervisor"]
+    configured_tools, configured_prompt = with_reads["Supervisor"]
+    assert [name for name in configured_tools if name != "transfer_to_Ghostwriter"] == tools
+    assert configured_tools.index("transfer_to_Ghostwriter") == configured_tools.index("respond_to_user") - 1
+    assert "ghostwriter" not in prompt.casefold() and "ghostwriter" not in " ".join(tools).casefold()
+    assert prompt == load_prompt("supervisor")
+    body = _split_frontmatter(_read("supervisor"))[1]
+    assert prompt == body.replace("{ghostwriter_agent}", "").replace("{ghostwriter_route}", "").strip()
+    added = [line for line in configured_prompt.splitlines() if line not in prompt.splitlines()]
+    assert [line.strip()[:3] for line in added] == ["7. ", "- Q"] and configured_prompt.count("\n") == \
+        prompt.count("\n") + 2
+
+
 def test_the_hermetic_fixture_never_reaches_the_network():
     """The control: prove this file is testing Sage, not the operator's connectivity.
 

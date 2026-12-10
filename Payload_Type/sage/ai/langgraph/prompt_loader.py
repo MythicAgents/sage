@@ -79,9 +79,13 @@ def load_prompt(name: str, **subs) -> str:
     :param subs: substitutions for single-braced placeholders in the body.
     :return: the rendered, stripped system prompt.
     """
-    _, body = _split_frontmatter(_read(name))
+    meta, body = _split_frontmatter(_read(name))
+    # A variable the frontmatter gives a `default` renders that default when the caller passes none, so a prompt
+    # with per-turn lines still renders for callers that pass no variables.
+    defaults = {str(item["name"]): str(item["default"]) for item in meta.get("variables") or []
+                if isinstance(item, dict) and "name" in item and "default" in item}
     try:
-        rendered = body.format(**subs)
+        rendered = body.format(**{**defaults, **subs})
     except (KeyError, IndexError, ValueError) as e:
         logger.error(
             f"prompt_loader: template render FAILED for '{name}' ({e}); using RAW body. "

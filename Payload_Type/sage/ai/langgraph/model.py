@@ -145,7 +145,7 @@ _COMPACTION_PROTECTED_TOOLS = frozenset((
     "summarize_and_handback", "request_continuation", "respond_to_user",
     "transfer_to_Supervisor", "transfer_to_Generalist", "transfer_to_Mythic_Operator",
     "transfer_to_Mythic_Payload", "transfer_to_BloodHound", "transfer_to_MCP_Manager",
-    "transfer_to_Sandbox",
+    "transfer_to_Sandbox", "transfer_to_Ghostwriter",
     # Command schema is not chatter — truncating it makes the model guess parameters, which
     # is exactly how `ticket_cache_list` once went out with empty params (75,650 chars head-
     # truncated to 16,000, losing ~79%). These three were already excluded from ContextEditingMiddleware
@@ -1712,7 +1712,7 @@ class _ProviderFilteredResponse(Exception):
 #: The graph's worker nodes. The graph is compiled with a static break before and after each of them, so every
 #: Supervisor selection and every worker execution returns to the request-step driver as its own phase.
 _GRAPH_WORKER_NODES: tuple[str, ...] = (
-    "Generalist", "Mythic_Operator", "Mythic_Payload", "BloodHound", "MCP_Manager", "Sandbox",
+    "Generalist", "Mythic_Operator", "Mythic_Payload", "BloodHound", "MCP_Manager", "Sandbox", "Ghostwriter",
 )
 _NO_GRAPH_INPUT = object()
 #: Request-control flags a graph event may carry into the Model's state mirror.
@@ -4941,6 +4941,7 @@ class SageState(MessagesState):
     mcp_manager_messages: Annotated[list[AnyMessage], operator.add]
     bloodhound_messages: Annotated[list[AnyMessage], operator.add]
     sandbox_messages: Annotated[list[AnyMessage], operator.add]
+    ghostwriter_messages: Annotated[list[AnyMessage], operator.add]
     autonomous_executor_messages: Annotated[list[AnyMessage], operator.add]
     _message_seq: Annotated[int, _max_seq_reducer]  # Global sequence counter with max reducer
 
@@ -7074,6 +7075,9 @@ class Model:
         self._active_approval_claim: dict[str, Any] | None = None
         self._supervised_execution_snapshots: list[dict[str, Any]] = []
         self._graph_signature = None
+        # This request's Ghostwriter reads (`ReadsBinding`), set by the chat service each turn from the requester's
+        # own user secret; None offers no Ghostwriter. Never state, a checkpoint, a tool argument or a log line.
+        self._ghostwriter_reads = None
         try:
             from .policy import resolve_policy_mode
         except ImportError:
@@ -7166,6 +7170,7 @@ class Model:
             "mcp_manager_messages": [],
             "bloodhound_messages": [],
             "sandbox_messages": [],
+            "ghostwriter_messages": [],
             "autonomous_executor_messages": [],
             "recursion_summary_requested": False,
             "recursion_handback": False,
@@ -7408,6 +7413,7 @@ class Model:
         "mcp_manager_messages",
         "bloodhound_messages",
         "sandbox_messages",
+        "ghostwriter_messages",
         "autonomous_executor_messages",
     )
     _RESTORED_SCALARS = (
@@ -10290,12 +10296,19 @@ class Model:
             return ()
         return tuple(rows)
 
+    def _ghostwriter_reads_offered(self) -> bool:
+        """Offer the Ghostwriter worker's reads: this request has its own binding, in a lane with no objective."""
+        return (getattr(self, "_ghostwriter_reads", None) is not None
+                and str(getattr(self, "mode", "") or "") in {"conversation", "supervised"}
+                and not self._autonomous_execution_enabled_for_turn())
+
     def _graph_turn_signature(self) -> tuple[
         str,
         Any,
         bool,
         tuple[str, ...],
         tuple[tuple[str, bool, tuple[tuple[str, int], ...]], ...],
+        bool,
     ]:
         authority = getattr(self, "_turn_authority", TurnAuthority(mode="observe"))
         disabled_tools = tuple(sorted(
@@ -10308,6 +10321,8 @@ class Model:
             self._autonomous_execution_enabled_for_turn(),
             disabled_tools,
             self._mcp_registry_signature(),
+            # One warm channel serves every operator in it; each request brings its own Ghostwriter token or none.
+            self._ghostwriter_reads_offered(),
         )
 
     def _mcp_manager_servers_for_turn(self) -> list[str]:
@@ -10511,12 +10526,14 @@ class Model:
             .add_node("BloodHound", self._bloodhound_agent())
             .add_node("MCP_Manager", self._mcp_manager_agent())
             .add_node("Sandbox", self._sandbox_agent())
+            .add_node("Ghostwriter", self._ghostwriter_agent())
             .add_edge(START, start_node)
             .add_edge("Generalist", "Supervisor")
             .add_edge("Mythic_Payload", "Supervisor")
             .add_edge("BloodHound", "Supervisor")
             .add_edge("MCP_Manager", "Supervisor")
             .add_edge("Sandbox", "Supervisor")
+            .add_edge("Ghostwriter", "Supervisor")
             # Static breaks around every worker return each selection and each execution to the request-step
             # driver (_run_graph_steps). They carry no interrupt value, so they are never read as an approval card.
             .compile(
@@ -10789,7 +10806,10 @@ class Model:
             self._dynamic_data_loaded = True
 
     def _classify_tool_source(self, tool_name: str) -> str:
-        """Classify a tool as MCP-backed or Sage's default Mythic tool source."""
+        """Classify a tool as MCP-backed, a Ghostwriter read, or Sage's default Mythic tool source."""
+        from .ghostwriter_tools import READ_TOOL_NAMES
+        if tool_name in READ_TOOL_NAMES:
+            return "ghostwriter"
         try:
             for server in MCPManager.get_connected_servers():
                 for tool_item in MCPManager.get_tools_by_server(server):
@@ -11117,7 +11137,7 @@ class Model:
             emitter = self._response_emitter
             if emitter is None or not hasattr(emitter, "emit_tool_use"):
                 return False
-            source_label = "MCP" if source == "mcp" else "Mythic"
+            source_label = {"mcp": "MCP", "ghostwriter": "Ghostwriter"}.get(source, "Mythic")
             capability_name = _capability_name_from_tool_arguments(arguments) if raw_name == "execute_capability" else ""
             name = capability_name or raw_name
             args_str = ""
@@ -12258,7 +12278,7 @@ class Model:
             "generalist_messages",
             "mythic_operator_messages",
             "mythic_payload_messages",
-            "mcp_manager_messages", "bloodhound_messages", "sandbox_messages",
+            "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages",
             "autonomous_executor_messages",
         ]:
             if channel_name in state_update:
@@ -13258,7 +13278,7 @@ class Model:
             # Tag new messages with sequence numbers for chronological ordering
             # Compute from max of existing messages to avoid collisions with handoff-created messages
             max_seq = 0
-            for ch_key in ["supervisor_messages", "generalist_messages", "mythic_operator_messages", "mythic_payload_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages"]:
+            for ch_key in ["supervisor_messages", "generalist_messages", "mythic_operator_messages", "mythic_payload_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages"]:
                 for existing_msg in state.get(ch_key, []):
                     seq = _get_seq(existing_msg)
                     if seq > max_seq:
@@ -13815,6 +13835,7 @@ class Model:
                                 "BloodHound": "bloodhound_messages",
                                 "MCP_Manager": "mcp_manager_messages",
                                 "Sandbox": "sandbox_messages",
+                                "Ghostwriter": "ghostwriter_messages",
                             }
                             calling_agent_channel_key = channel_map.get(calling_agent)
                             if calling_agent_channel_key:
@@ -17388,7 +17409,7 @@ class Model:
             "summarize_and_handback", "handback_to_supervisor", "request_continuation", "respond_to_user",
             "transfer_to_Supervisor", "transfer_to_Generalist", "transfer_to_Mythic_Operator",
             "transfer_to_Mythic_Payload", "transfer_to_BloodHound", "transfer_to_MCP_Manager",
-            "transfer_to_Sandbox",
+            "transfer_to_Sandbox", "transfer_to_Ghostwriter",
         )
         # Static, run-constant schema the Mythic_Operator needs constantly — protect its tool output from the
         # DIGEST so it is fetched ONCE per payload type and kept, not elided-and-re-fetched (one run re-fetched it 16×).
@@ -17709,6 +17730,16 @@ class Model:
         )
         return agent if consultation else self._wrap_create_agent(agent, "bloodhound_messages", name)
 
+    def _supervisor_prompt_variables(self) -> dict[str, str]:
+        """The Supervisor prompt's Ghostwriter lines: their `offered` text when this request offers the reads, else
+        empty, which leaves the rendered prompt byte-identical to one without Ghostwriter."""
+        if not self._ghostwriter_reads_offered():
+            return {"ghostwriter_agent": "", "ghostwriter_route": ""}
+        declared = {str(item.get("name")): item for item in load_prompt_meta("supervisor").get("variables") or []
+                    if isinstance(item, dict)}
+        return {name: "\n            " + str(declared[name]["offered"]).strip()
+                for name in ("ghostwriter_agent", "ghostwriter_route")}
+
     def _mcp_manager_agent(self):
         # General-purpose MCP manager: lets users connect ARBITRARY MCP servers to Sage and use their tools.
         # Scoped to every connected MCP server EXCEPT BloodHound (which has its own dedicated agent), so the
@@ -17778,10 +17809,41 @@ class Model:
         )
         return self._wrap_create_agent(agent, "sandbox_messages", name)
 
+    def _ghostwriter_agent(self):
+        """Reads the requesting operator's Ghostwriter: projects, reports, report findings, the library and oplogs.
+
+        Its read tools exist only while this request's reads are offered, and each reads the request's binding when
+        it runs. In an objective lane, or for an operator with no Ghostwriter token, it has the handback only.
+        """
+        from .ghostwriter_tools import build_read_tools
+        name = "Ghostwriter"
+        prompt = load_prompt("ghostwriter")
+        ghostwriter_messages = self.state.setdefault("ghostwriter_messages", [])
+        if not ghostwriter_messages:
+            ghostwriter_messages.append(SystemMessage(content=prompt))
+
+        handback_tool = _create_summarize_handback_tool()
+        read_tools = (build_read_tools(lambda: getattr(self, "_ghostwriter_reads", None))
+                      if self._ghostwriter_reads_offered() else [])
+        tools = filter_tools_by_frontmatter("ghostwriter", read_tools + [handback_tool]) if read_tools else [
+            handback_tool]
+
+        llm = self._get_base_chat_model()
+        if not llm:
+            raise ValueError("Failed to initialize the BaseChatModel for Ghostwriter Agent.")
+
+        agent = create_agent(
+            model=llm,
+            tools=tools,
+            name=name,
+            middleware=self._context_middleware(agent_name=name),
+        )
+        return self._wrap_create_agent(agent, "ghostwriter_messages", name)
+
     def _supervisor_agent(self, *, bloodhound_consultation_tool=None, consultation_middleware=None,
                           consultation_completion_tool=None):
         name = "Supervisor"
-        prompt = load_prompt("supervisor")
+        prompt = load_prompt("supervisor", **self._supervisor_prompt_variables())
         if not self.state["supervisor_messages"]:
             self.state["supervisor_messages"].append(SystemMessage(content=prompt))
 
@@ -17843,6 +17905,14 @@ class Model:
                 assisted_operator_lookup=self._assisted_operator_input_for_handoff,
             )
 
+        assign_to_ghostwriter_agent = _create_handoff_tool(
+                agent_name="Ghostwriter",
+                **handoff_context,
+                description="Assign to the Ghostwriter agent to READ the operator's Ghostwriter reporting platform: projects with their reports and oplogs, the findings on a report, one report finding's text, the findings library, and oplog entries. Reads only; it cannot change Ghostwriter. Do NOT use MCP_Manager for Ghostwriter.",
+                worker_outcome_lookup=self._latest_admitted_worker_handoff,
+                assisted_operator_lookup=self._assisted_operator_input_for_handoff,
+            )
+
         # Completion tool - use when task is done
         respond_to_user_tool = consultation_completion_tool or _create_respond_to_user_tool(source_model=self)
 
@@ -17864,6 +17934,9 @@ class Model:
             if "sandbox_exec" not in (getattr(mythic_client, "disabled_tools", None) or set()):
                 tools.insert(4, assign_to_sandbox_agent)
             tools.insert(4, assign_to_mcp_manager_agent)
+        if self._ghostwriter_reads_offered():
+            # Only this request's own Ghostwriter token offers it; unconfigured, the Supervisor is unchanged.
+            tools.insert(tools.index(respond_to_user_tool), assign_to_ghostwriter_agent)
         if self.mode != "auto" and mythic_client is not None:
             # Read-only callback listing lets the Supervisor answer callback questions and name a step's callback
             # and targets in the delegation brief without first delegating a lookup.
@@ -18081,6 +18154,7 @@ class Model:
             "BloodHound": "bloodhound_messages",
             "MCP_Manager": "mcp_manager_messages",
             "Sandbox": "sandbox_messages",
+            "Ghostwriter": "ghostwriter_messages",
         }
 
         summaries = []
@@ -19155,7 +19229,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                     "generalist_messages",
                     "mythic_operator_messages",
                     "mythic_payload_messages",
-                    "mcp_manager_messages", "bloodhound_messages", "sandbox_messages",
+                    "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages",
                     "autonomous_executor_messages",
                     "_message_seq"
                 ]:
@@ -19293,7 +19367,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
             "generalist_messages",
             "mythic_operator_messages",
             "mythic_payload_messages",
-            "mcp_manager_messages", "bloodhound_messages", "sandbox_messages",
+            "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages",
         ]:
             if ch not in self.state:
                 self.state[ch] = []
@@ -19431,6 +19505,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                     "mcp_manager_messages",
                     "bloodhound_messages",
                     "sandbox_messages",
+                    "ghostwriter_messages",
                     "autonomous_executor_messages",
                 }
                 _graph_input = {
@@ -19475,7 +19550,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
             # Merge all channels, deduplicate by message ID, and sort by sequence
             all_messages = []
             seen_ids = set()
-            for ch in ["supervisor_messages", "generalist_messages", "mythic_operator_messages", "mythic_payload_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "autonomous_executor_messages"]:
+            for ch in ["supervisor_messages", "generalist_messages", "mythic_operator_messages", "mythic_payload_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages", "autonomous_executor_messages"]:
                 ch_msgs = self.state.get(ch, [])
                 logger.info(f"📊 Channel {ch}: {len(ch_msgs)} messages")
                 for idx, msg in enumerate(ch_msgs):
@@ -19574,7 +19649,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
             # DEBUG: Log what's in self.state BEFORE checkpoint recovery
             logger.info(f"DEBUG: In-memory state BEFORE checkpoint recovery:")
             for ch in ["messages", "supervisor_messages", "mythic_operator_messages",
-                      "mythic_payload_messages", "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages"]:
+                      "mythic_payload_messages", "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages"]:
                 ch_msgs = self.state.get(ch, [])
                 logger.info(f"  {ch}: {len(ch_msgs)} messages")
 
@@ -19625,7 +19700,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                         # Look for agent-specific channels
                         for channel_name in ["supervisor_messages", "mythic_operator_messages",
                                             "mythic_payload_messages", "generalist_messages",
-                                            "mcp_manager_messages", "bloodhound_messages", "sandbox_messages"]:
+                                            "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages"]:
                             if channel_name in channel_values:
                                 current_len = len(channel_values[channel_name]) if isinstance(channel_values[channel_name], list) else 0
                                 existing_len = len(best_agent_state.get(channel_name, [])) if isinstance(best_agent_state.get(channel_name), list) else 0
@@ -19644,7 +19719,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                     # If they do, DON'T rebuild from checkpoint - preserve the existing content
                     channels_need_rebuild = False
                     for ch in ["supervisor_messages", "mythic_operator_messages", "mythic_payload_messages",
-                              "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages"]:
+                              "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages"]:
                         existing = self.state.get(ch, [])
                         substantive_count = sum(1 for msg in existing if isinstance(msg, (AIMessage, ToolMessage)))
 
@@ -19661,14 +19736,14 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
 
                         # Initialize channels if not already present
                         for ch in ["supervisor_messages", "mythic_operator_messages", "mythic_payload_messages",
-                                  "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages"]:
+                                  "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages"]:
                             if ch not in self.state:
                                 self.state[ch] = []
                     else:
                         logger.info("Agent channels already have content from previous run - skipping rebuild to preserve state")
                         # Still need to ensure channels exist
                         for ch in ["supervisor_messages", "mythic_operator_messages", "mythic_payload_messages",
-                                  "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages"]:
+                                  "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages"]:
                             if ch not in self.state:
                                 self.state[ch] = []
                         # Skip the message sorting below
@@ -19705,10 +19780,13 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                             elif agent_name == "Sandbox" or delegated_to == "Sandbox":
                                 if msg not in self.state["sandbox_messages"]:
                                     self.state["sandbox_messages"].append(msg)
+                            elif agent_name == "Ghostwriter" or delegated_to == "Ghostwriter":
+                                if msg not in self.state["ghostwriter_messages"]:
+                                    self.state["ghostwriter_messages"].append(msg)
 
                         # Log rebuilt channel sizes
                         for ch in ["supervisor_messages", "mythic_operator_messages", "mythic_payload_messages",
-                                  "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages"]:
+                                  "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages"]:
                             logger.info(f"Rebuilt {ch}: {len(self.state[ch])} messages")
 
                         # Validate and fix message sequences for Bedrock compatibility
@@ -19717,7 +19795,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                         # After rebuilding channels, this requirement might be violated
                         logger.info("Validating message sequences for LLM provider compatibility...")
                         for ch in ["supervisor_messages", "mythic_operator_messages", "mythic_payload_messages",
-                                  "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages"]:
+                                  "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages"]:
                             self.state[ch] = self._fix_message_sequence_for_bedrock(self.state[ch])
 
                 if not latest_messages:
@@ -19733,7 +19811,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
             # DEBUG: Log what's in self.state AFTER checkpoint recovery
             logger.info(f"DEBUG: In-memory state AFTER checkpoint recovery:")
             for ch in ["messages", "supervisor_messages", "mythic_operator_messages",
-                      "mythic_payload_messages", "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages"]:
+                      "mythic_payload_messages", "generalist_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages"]:
                 ch_msgs = self.state.get(ch, [])
                 logger.info(f"  {ch}: {len(ch_msgs)} messages")
 
@@ -19810,7 +19888,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
 
                     # Merge all agent channels
                     for ch in ["messages", "supervisor_messages", "generalist_messages",
-                               "mythic_operator_messages", "mythic_payload_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages"]:
+                               "mythic_operator_messages", "mythic_payload_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages"]:
                         if ch in saved_state:
                             ch_messages = saved_state[ch]
                             for msg in ch_messages:
@@ -20029,7 +20107,7 @@ Continue now.""")
                                 nested_state = checkpoint_tuple.checkpoint.get("channel_values", {})
                                 for channel_name in ["messages", "supervisor_messages", "generalist_messages",
                                                     "mythic_operator_messages", "mythic_payload_messages",
-                                                    "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "_message_seq"]:
+                                                    "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages", "_message_seq"]:
                                     if channel_name in nested_state:
                                         self.state[channel_name] = nested_state[channel_name]
                                         if channel_name != "_message_seq":
@@ -20825,6 +20903,7 @@ def _create_handoff_tool(
         "BloodHound": "bloodhound_messages",
         "MCP_Manager": "mcp_manager_messages",
         "Sandbox": "sandbox_messages",
+        "Ghostwriter": "ghostwriter_messages",
     }
     target_channel_key = channel_map.get(agent_name)
 
@@ -20982,7 +21061,7 @@ def _create_handoff_tool(
         # Compute sequence from max of existing messages in all channels
         # This is more reliable than state._message_seq which may not persist across checkpoints
         max_seq = 0
-        for ch_key in ["supervisor_messages", "generalist_messages", "mythic_operator_messages", "mythic_payload_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "autonomous_executor_messages", "messages"]:
+        for ch_key in ["supervisor_messages", "generalist_messages", "mythic_operator_messages", "mythic_payload_messages", "mcp_manager_messages", "bloodhound_messages", "sandbox_messages", "ghostwriter_messages", "autonomous_executor_messages", "messages"]:
             for msg in runtime.state.get(ch_key, []):
                 seq = _get_seq(msg)
                 if seq > max_seq:
@@ -21142,6 +21221,7 @@ _WORKER_PROMPTS = {
     "BloodHound": "bloodhound",
     "MCP_Manager": "mcp_manager",
     "Sandbox": "sandbox",
+    "Ghostwriter": "ghostwriter",
 }
 
 
