@@ -186,6 +186,30 @@ library, and creates no Mythic task. Each step runs only with the operator's liv
   local deploy does not stamp `SAGE_GIT_COMMIT`; a stamp, when present, must agree. P4's impact names default to the
   GOAD range's; another range passes `--impact-terms <json>`, and the record names the source.
 
+## Ghostwriter chat-reads live check
+
+`scripts/check_ghostwriter_chat_reads.py` checks two things against a container Sage: that a chat question about
+Ghostwriter is answered through the Ghostwriter worker's read tools, and that each request reads with its own
+operator's token. It runs as two Mythic operators in one operation:
+- A is the default login, and holds the user secret `GHOSTWRITER_API_KEY`;
+- B has no user secrets, and its login comes from an owner-only file with `MYTHIC_USER=` and `MYTHIC_PASSWORD=`
+  lines.
+
+It writes nothing to Ghostwriter and creates no Mythic task. Every stage needs the operator's live authority:
+
+```bash
+.venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_chat_reads.py readiness --run-file <run dir>/run.json --route-file <route> --phoenix-db <phoenix.db> --operator-b-file <file> --ghostwriter-url <url> --commit <branch commit>
+.venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_chat_reads.py run --run-file <run dir>/run.json --route-file <route> --phoenix-db <phoenix.db> --operator-b-file <file> --ghostwriter-url <url> --plan <plan> --authorized-by "<authority>"
+.venv/bin/python skills/sage-chat-sessions/scripts/check_ghostwriter_chat_reads.py verify --run-file <run dir>/run.json --phoenix-db <phoenix.db> --operator-b-file <file> --ghostwriter-url <url>
+```
+
+- `--dry-run`, in place of `--commit` and `--plan`, is the plan's dry run on `dev` as deployed. G1 then compares the
+  branch's runtime files with `dev`'s copies.
+- B posts in A's conversation channel, so the checker creates that channel unlocked: Mythic lets only the locking
+  operator post in a locked AI channel.
+- The token sources are the same as for the drafting check. The token screen also takes A's own
+  `GHOSTWRITER_API_KEY` from Mythic. It holds that value in memory only and records counts.
+
 ## Boundaries
 
 - **Approvals stay separate.** A supervised guarded action pauses for HITL. `chat_sessions.py` does not
