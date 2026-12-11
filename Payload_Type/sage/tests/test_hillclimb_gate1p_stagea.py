@@ -765,18 +765,31 @@ def test_observer_fails_closed_when_wrapper_recognition_is_unavailable():
 
 
 def test_observer_error_is_unavailable_not_objective_false():
+    # Time is a fake clock that only the oracle advances, so a descheduled oracle thread cannot
+    # miss its settle window on a loaded runner. Once the wrapper is terminal, the oracle's next
+    # poll lands exactly on its deadline with its negative observation still on time.
+    now = [0.0]
+    observer = None
+
     def broken_tasks():
         raise RuntimeError("query failed with credential=must-not-leak")
+
+    def objective_probe():
+        terminal_at = observer._terminal_at
+        if terminal_at is not None:
+            now[0] = terminal_at + 60
+        return _typed_oracle_observation(False)
 
     observer = g1p.LiveEpisodeObserver(
         pair_id=g1p.PAIR_ID,
         arm="shipping_sage",
-        objective_probe=lambda: _typed_oracle_observation(False),
+        objective_probe=objective_probe,
         task_fetcher=broken_tasks,
-        objective_settle_seconds=0.01,
+        objective_settle_seconds=60,
         objective_poll_seconds=0.002,
-        task_quiescence_seconds=0.01,
+        task_quiescence_seconds=30,
         task_poll_seconds=0.002,
+        clock=lambda: now[0],
     )
     observer.start()
     result = observer.finish(
