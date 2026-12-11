@@ -4665,10 +4665,11 @@ def test_authority_filter_scrubs_provider_native_denied_tool_copies():
 
     assert middleware.after_model({"messages": [ai_message]}, None) is None
     assert [call["id"] for call in ai_message.tool_calls] == ["good"]
-    assert not [
+    # Every copy of the kept call stays untouched (its tool_use block included); every copy of the denied one goes.
+    assert [
         block for block in ai_message.content
         if isinstance(block, dict) and block.get("type") in {"tool_use", "tool_call"}
-    ]
+    ] == [{"type": "tool_use", "id": "good", "name": good["name"], "input": good["args"]}]
     assert "tool_calls" not in ai_message.additional_kwargs
     assert "function_call" not in ai_message.additional_kwargs
     assert ai_message.invalid_tool_calls == []
@@ -5414,10 +5415,11 @@ def test_denied_action_fingerprints_are_turn_local_and_filter_mixed_batches():
     )
     assert middleware.after_model({"messages": [message]}, None) is None
     assert [call["id"] for call in message.tool_calls] == ["allow"]
-    assert not [
-        block for block in message.content
+    # Every copy of the kept call stays untouched (its tool_use block included); every copy of the denied one goes.
+    assert [
+        block["id"] for block in message.content
         if isinstance(block, dict) and block.get("type") in {"tool_use", "tool_call"}
-    ]
+    ] == ["allow"]
     assert "tool_calls" not in message.additional_kwargs
     reordered = AIMessage(content="", tool_calls=[
         {**eligible, "id": "allow-2"},
@@ -5555,11 +5557,12 @@ def test_gate_k_control_arbitration_mutates_shared_message_in_place():
     assert message.tool_calls[0]["name"] == first["name"]
     assert message.tool_calls[0]["args"] == first["args"]
     assert bound == [["control"]]
-    assert not [
-        block
+    # Every copy of the selected control stays untouched (its tool_use block included); every copy of the rest goes.
+    assert [
+        block["id"]
         for block in message.content
         if isinstance(block, dict) and block.get("type") in {"tool_use", "tool_call"}
-    ]
+    ] == ["control"]
     assert "tool_calls" not in message.additional_kwargs
     assert "function_call" not in message.additional_kwargs
 

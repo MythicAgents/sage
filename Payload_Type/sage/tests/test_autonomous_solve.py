@@ -1653,10 +1653,11 @@ def test_gate_k_in_place_arbiter_reaches_only_first_control_handler(
         None,
     ) is None
     assert callback_reference.tool_calls == [calls[0]]
-    assert not [
-        block for block in message.content
+    # Every copy of the first control stays untouched (its tool_use block included); every copy of the rest goes.
+    assert [
+        block["id"] for block in message.content
         if isinstance(block, dict) and block.get("type") in {"tool_use", "tool_call"}
-    ]
+    ] == [calls[0]["id"]]
     assert "tool_calls" not in message.additional_kwargs
     assert "function_call" not in message.additional_kwargs
 

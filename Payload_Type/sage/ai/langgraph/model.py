@@ -403,20 +403,12 @@ def _tool_call_ids_from_ai_message(message: AIMessage) -> list[str]:
             )
         ]
 
+    # Provider content blocks, including OpenAI Responses ``function_call`` items (identity ``call_id``): a stored
+    # message may carry its calls only there, and its results must still pair with them.
     content = getattr(message, "content", None)
     if not isinstance(content, list):
         return []
-    return [
-        tool_call_id
-        for block in content
-        if isinstance(block, dict)
-        and block.get("type") in {"tool_use", "tool_call"}
-        and (
-            tool_call_id := str(
-                block.get("id") or block.get("tool_use_id") or ""
-            ).strip()
-        )
-    ]
+    return [tool_call_id for block in content if (tool_call_id := _content_call_id(block))]
 
 
 def _tool_call_batch_error(tool_calls: Any) -> str:
@@ -629,6 +621,77 @@ def _write_native_call_arguments(message: AIMessage, call_id: Any, args: dict[st
 
 _PROVIDER_CONTENT_CALL_TYPES = frozenset({"tool_use", "tool_call", "function_call"})
 _RESPONSES_TEXT_BLOCK_EXTRA_KEYS = frozenset({"annotations", "id", "phase"})
+
+
+def _content_call_id(block: Any) -> str | None:
+    """The call identity a provider content block carries, or None when the block is not a tool call.
+
+    An OpenAI Responses ``function_call`` item is identified by ``call_id`` (its ``id`` is the item's own id); a
+    ``tool_use`` or ``tool_call`` block by ``id``, else ``tool_use_id``. Which blocks are calls is the envelope check's
+    rule (`_PROVIDER_CONTENT_CALL_TYPES`, exact type). The envelope check itself reads the raw values, so a
+    non-string identity is still rejected there; this helper serves only editors and the history reader.
+    """
+    if not isinstance(block, dict) or block.get("type") not in _PROVIDER_CONTENT_CALL_TYPES:
+        return None
+    if block.get("type") == "function_call":
+        return str(block.get("call_id") or "").strip()
+    return str(block.get("id") or block.get("tool_use_id") or "").strip()
+
+
+def _keep_tool_calls(message: AIMessage, keep_ids: set[str], note: str = "") -> None:
+    """Keep only the tool calls named in ``keep_ids`` in every copy of ``message``, in place, and add ``note``.
+
+    The one owner of removing calls from a message. A call can appear as the normalized ``tool_calls`` entry, the
+    raw ``additional_kwargs`` copy, a ``tool_use``/``tool_call`` block and an OpenAI Responses ``function_call``
+    item, each identified by its own key (`_content_call_id`). Kept items are not touched (a Responses item keeps
+    its item id, status and position), so the provider still pairs each with its output. The raw copies are popped,
+    as every writer has done: serializers rebuild them from the normalized list. When the edit leaves no call,
+    Responses ``reasoning`` items go too, as `_strip_tool_call_payload` does: replayed without the call that followed
+    them they are an incomplete provider item. The note goes just before the first call block a message still
+    carries (the order providers emit: reasoning, text, calls; it is also where a serializer that rebuilds calls
+    from the normalized list puts them), otherwise at the end. Edited in place because LangChain hands callbacks the
+    same generation message.
+    """
+    content = message.content
+    had_calls = bool(message.tool_calls) or (
+        isinstance(content, list) and any(_content_call_id(block) is not None for block in content))
+    message.tool_calls[:] = [call for call in message.tool_calls if str(call.get("id") or "") in keep_ids]
+    message.invalid_tool_calls[:] = []
+    message.additional_kwargs.pop("tool_calls", None)
+    message.additional_kwargs.pop("function_call", None)
+    if not isinstance(content, list):
+        if note:
+            message.content = f"{str(content or '').strip()}\n{note}".strip()
+        return
+    kept = [block for block in content if (call_id := _content_call_id(block)) is None or call_id in keep_ids]
+    if had_calls and not message.tool_calls and not any(_content_call_id(block) is not None for block in kept):
+        kept = [block for block in kept if not (isinstance(block, dict) and block.get("type") == "reasoning")]
+    if note:
+        first_call = next((index for index, block in enumerate(kept) if _content_call_id(block) is not None),
+                          len(kept))
+        kept.insert(first_call, {"type": "text", "text": note})
+    content[:] = kept
+
+
+def _rewrite_tool_call_args(message: AIMessage, call_id: Any, args: dict[str, Any]) -> None:
+    """Give the call ``call_id`` the arguments ``args`` in every copy of ``message`` that can carry them, in place.
+
+    The normalized entry and the Responses ``function_call`` item (`_write_native_call_arguments`) are rewritten.
+    The ``tool_use``/``tool_call`` copy and the raw copies are dropped whole, as the preparation cleanup always did:
+    the envelope check compares each copy as a complete sequence, so a copy missing one call would diverge, and
+    serializers rebuild those copies from the normalized list. The envelope check that follows remains the judge.
+    """
+    for call in message.tool_calls:
+        if call.get("id") == call_id:
+            call["args"] = args
+    _write_native_call_arguments(message, call_id, args)
+    if isinstance(message.content, list):
+        message.content[:] = [
+            block for block in message.content
+            if _content_call_id(block) is None or block.get("type") == "function_call"
+        ]
+    message.additional_kwargs.pop("tool_calls", None)
+    message.additional_kwargs.pop("function_call", None)
 
 
 def _sole_provider_text(content: Any) -> str | None:
@@ -2223,9 +2286,10 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
                         name=name,
                         tool_call_id=str(tc.get("id") or ""),
                     ))
-                last_ai.tool_calls = [
-                    tc for i, tc in enumerate(original_calls) if i not in guarded_indices[1:]
-                ]
+                # Every copy: a Responses message also carries the deferred calls as function_call items.
+                _keep_tool_calls(last_ai, {
+                    str(tc.get("id") or "") for i, tc in enumerate(original_calls) if i not in guarded_indices[1:]
+                })
                 original_calls = list(last_ai.tool_calls)
         if not original_calls and not batch_error:
             return None
@@ -2353,26 +2417,8 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
             if blocked_reasons
             else ""
         )
-        if isinstance(last_ai.content, list):
-            last_ai.content[:] = [
-                block
-                for block in last_ai.content
-                if not (
-                    isinstance(block, dict)
-                    and str(block.get("type") or "").casefold()
-                    in {"tool_use", "tool_call"}
-                )
-            ]
-            if denial_text:
-                last_ai.content.append({"type": "text", "text": denial_text})
-        else:
-            existing = str(last_ai.content or "").strip()
-            if denial_text:
-                last_ai.content = f"{existing}\n{denial_text}".strip()
-        last_ai.tool_calls[:] = allowed_calls
-        last_ai.invalid_tool_calls[:] = []
-        last_ai.additional_kwargs.pop("tool_calls", None)
-        last_ai.additional_kwargs.pop("function_call", None)
+        # Every copy of each kept call stays (with its Responses reasoning); every copy of the others goes.
+        _keep_tool_calls(last_ai, {str(call.get("id") or "") for call in allowed_calls}, denial_text)
         # LangChain invokes callbacks with the same generation message object later
         # consumed by agent middleware. Mutating that object prevents a pre-authority
         # callback snapshot from restoring removed calls.
@@ -2436,10 +2482,9 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
                         if not callable(preparer):
                             raise ValueError("task preparation is unavailable")
                         prepared = await preparer(call.get("args") or {})
-                        call["args"] = prepared
                         # A Responses message carries the call twice; replay sends the native item, so it must
-                        # carry the prepared arguments too (the cleanup below removes the other providers' copies).
-                        _write_native_call_arguments(last_ai, call.get("id"), prepared)
+                        # carry the prepared arguments too. The other providers' copies of this call are dropped.
+                        _rewrite_tool_call_args(last_ai, call.get("id"), prepared)
                         prepared_message = last_ai
                         # The issue path's own read-only refusals, on the arguments it will receive after Accept.
                         refusal = await self._precard_refusal("_raw_task_precard_refusal", prepared)
@@ -2484,17 +2529,7 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
                         and str(call.get("name") or "") in GUARDED_TOOLS
                     )]
                 if len(kept) != len(last_ai.tool_calls):
-                    last_ai.tool_calls[:] = kept
-                    last_ai.additional_kwargs.pop("tool_calls", None)
-                    last_ai.additional_kwargs.pop("function_call", None)
-                if prepared_message is not None:
-                    if isinstance(last_ai.content, list):
-                        last_ai.content[:] = [block for block in last_ai.content if not (
-                            isinstance(block, dict)
-                            and str(block.get("type") or "").casefold() in {"tool_use", "tool_call"}
-                        )]
-                    last_ai.additional_kwargs.pop("tool_calls", None)
-                    last_ai.additional_kwargs.pop("function_call", None)
+                    _keep_tool_calls(last_ai, {str(call.get("id") or "") for call in kept})
         result = self._after_model_update(state)
         if prepared_message is not None:
             output = list((result or {}).get("messages") or [])
@@ -4102,33 +4137,20 @@ class _ExplicitCollectionRouteMiddleware(AgentMiddleware):
 
 
 def _remove_tool_calls(message: AIMessage, call_ids: set[str], note: str) -> None:
-    """Drop the named tool calls from a generation message in place and say why, as the authority filter does."""
-    message.tool_calls[:] = [call for call in message.tool_calls if str(call.get("id") or "") not in call_ids]
-    if isinstance(message.content, list):
-        message.content[:] = [
-            block for block in message.content
-            if not (isinstance(block, dict) and str(block.get("type") or "").casefold() in {"tool_use", "tool_call"}
-                    and str(block.get("id") or "") in call_ids)
-        ]
-        message.content.append({"type": "text", "text": note})
-    else:
-        message.content = f"{str(message.content or '').strip()}\n{note}".strip()
-    message.invalid_tool_calls[:] = []
-    message.additional_kwargs.pop("tool_calls", None)
-    message.additional_kwargs.pop("function_call", None)
+    """Drop the named tool calls from a generation message in place, in every copy, and say why.
+
+    The step bound edits a response before turn authority's strict envelope check. A malformed or divergent
+    response is left whole for that check, which refuses its entire batch: removing calls first could take the
+    divergent copy away with them and let the rest run.
+    """
+    if _tool_call_envelope_error(message):
+        return
+    _keep_tool_calls(message, {str(call.get("id") or "") for call in message.tool_calls} - call_ids, note)
 
 
 def _strip_tool_calls(message: AIMessage) -> None:
-    """Drop every tool call from a generation message in place, leaving its text exactly as written."""
-    message.tool_calls[:] = []
-    if isinstance(message.content, list):
-        message.content[:] = [
-            block for block in message.content
-            if not (isinstance(block, dict) and str(block.get("type") or "").casefold() in {"tool_use", "tool_call"})
-        ]
-    message.invalid_tool_calls[:] = []
-    message.additional_kwargs.pop("tool_calls", None)
-    message.additional_kwargs.pop("function_call", None)
+    """Drop every tool call from a generation message in place, in every copy, leaving its text exactly as written."""
+    _keep_tool_calls(message, set())
 
 
 def _turn_ending(message: Any, *, completed: bool = False) -> tuple[str, str, str] | None:

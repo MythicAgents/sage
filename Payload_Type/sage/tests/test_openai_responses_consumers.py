@@ -294,8 +294,9 @@ def _completion(model: str, message: dict) -> dict:
 class _Wire:
     """The provider: answers by which agent is asking, and records every request body."""
 
-    def __init__(self, api: str, worker: list[dict]):
+    def __init__(self, api: str, worker: list[dict], supervisor_extra: tuple[dict, ...] = ()):
         self.api, self.worker = api, list(worker)
+        self.supervisor_extra = supervisor_extra  # synthetic Responses items added to the transfer reply
         self.model = (R01 if api == "responses" else R17)["model"]
         self.sent: list[dict] = []
         self.worker_requests: list[dict] = []
@@ -322,21 +323,25 @@ class _Wire:
 
     def _transfer(self) -> dict:
         if self.api == "responses":
-            return responses_body(self.model, [call_item("transfer_to_Mythic_Operator", TRANSFER, "call_transfer")],
-                                  len(self.sent))
+            return responses_body(self.model, [call_item("transfer_to_Mythic_Operator", TRANSFER, "call_transfer"),
+                                               *self.supervisor_extra], len(self.sent))
         return _completion(self.model, {"content": None, "tool_calls": [{
             "id": "call_transfer", "type": "function",
             "function": {"name": "transfer_to_Mythic_Operator", "arguments": json.dumps(TRANSFER)}}]})
 
 
 def _supervised_proposal(monkeypatch, *, api: str = "responses", worker: list[dict] | None = None,
-                         mutate=None, schema=None, decision: str = "reject", channel: int = 302):
-    """One ordinary supervised step on the real graph; the card, if any, is answered once through the native handler."""
+                         mutate=None, schema=None, decision: str = "reject", channel: int = 302,
+                         supervisor_extra: tuple[dict, ...] = (), supervisor_mutate=None):
+    """One ordinary supervised step on the real graph; the card, if any, is answered once through the native handler.
+
+    ``supervisor_extra`` adds items to the Supervisor's transfer reply; ``supervisor_mutate`` edits the adapter's
+    parse of that reply, as ``mutate`` does for the worker's proposal (both synthetic)."""
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         monkeypatch.delenv(name, raising=False)
     row = R01 if api == "responses" else R17
     wire = _Wire(api, worker if worker is not None else
-                 [_proposal() if api == "responses" else R17["body"]])
+                 [_proposal() if api == "responses" else R17["body"]], supervisor_extra)
     original_factory = langchain.chat_models.init_chat_model
     monkeypatch.setattr(model_module, "init_chat_model", lambda **kwargs: original_factory(
         **kwargs, http_client=httpx.Client(transport=httpx.MockTransport(wire.handle)),
@@ -351,10 +356,14 @@ def _supervised_proposal(monkeypatch, *, api: str = "responses", worker: list[di
             incoming.append(copy.deepcopy(message))
             if mutate is not None:
                 mutate(message)  # synthetic near-match, applied after the adapter's own parse
+        elif supervisor_mutate is not None and any(
+                call["name"] == "transfer_to_Mythic_Operator" for call in message.tool_calls):
+            supervisor_mutate(message)
         return result
 
     monkeypatch.setattr(adapter, "_construct_lc_result_from_responses_api", parse)
     effects: list[dict] = []
+    reads: list[str] = []
     preparer_inputs: list[dict] = []
     prepared: list[dict] = []
 
@@ -363,6 +372,12 @@ def _supervised_proposal(monkeypatch, *, api: str = "responses", worker: list[di
         """Issue one callback task and wait for its output."""
         effects.append({"command": command, "parameters": parameters, "callback_display_id": callback_display_id})
         return "offline effect"
+
+    @tool
+    async def list_callbacks() -> str:
+        """List the operation's callbacks (offline rows)."""
+        reads.append("list_callbacks")
+        return json.dumps([{"display_id": 2, "host": "WORKSTATION-A"}])
 
     async def run():
         model = Model(provider="openai", model=row["model"], system_prompt="offline prepared approval",
@@ -389,7 +404,8 @@ def _supervised_proposal(monkeypatch, *, api: str = "responses", worker: list[di
 
         sink = MagicMock()
         sink._prepare_supervised_issue_action = prepare
-        sink.get_tools.side_effect = lambda names: [issue_task_and_waitfor_task_output] if ISSUE in names else []
+        offered = (issue_task_and_waitfor_task_output, *((list_callbacks,) if supervisor_extra else ()))
+        sink.get_tools.side_effect = lambda names: [t for t in offered if t.name in names]
         sink._recon_snapshot_cache = {("list_callbacks", "all"): [{"id": 2, "host": "WORKSTATION-A"}]}
         model.mythic_client = sink
         model._payload_names = []
@@ -422,7 +438,7 @@ def _supervised_proposal(monkeypatch, *, api: str = "responses", worker: list[di
         outcome = asyncio.run(run())
     finally:
         chat_service._CHANNEL_TURN_LOCKS.clear()
-    return SimpleNamespace(**vars(outcome), wire=wire, effects=effects, incoming=incoming,
+    return SimpleNamespace(**vars(outcome), wire=wire, effects=effects, reads=reads, incoming=incoming,
                            preparer_inputs=preparer_inputs, prepared=prepared)
 
 
