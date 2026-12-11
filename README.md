@@ -116,9 +116,9 @@ The split of LLM judgment from deterministic execution and verification draws on
 
 ### Agents
 
-The agent graph routes requests through a **Supervisor** and six specialists. Configured autonomous objectives
-can instead use the native capability controller, which owns the policy-selection/execution/verification loop
-and bypasses Supervisor/worker negotiation. A result from that controller path does not measure the specialist
+The agent graph routes requests through a **Supervisor** and up to seven specialists. Configured autonomous
+objectives can instead use the native capability controller, which owns the
+policy-selection/execution/verification loop and bypasses Supervisor/worker negotiation. A result from that controller path does not measure the specialist
 graph. Each agent's system prompt is a plain
 markdown file under `Payload_Type/sage/prompts/` — edit the body, start a new chat, and that agent's behavior
 changes with no Python edit and no restart. This is how you ship your own playbook with an engagement.
@@ -132,6 +132,7 @@ changes with no Python edit and no restart. This is how you ship your own playbo
 | MCP_Manager | Bridges arbitrary third-party MCP servers |
 | Generalist | General Q&A with no Mythic, TTP, or tool access |
 | Sandbox | Local-only isolated shell/Python snippets for scratch computation, offered only where a [Sandbox executor](#sandbox-executors) exists |
+| Ghostwriter | Read-only questions about your Ghostwriter projects, reports, report findings, findings library and oplogs, with your own token; offered only when you have the `GHOSTWRITER_API_KEY` user secret, in Conversation and in Supervised without a goal — see [Ghostwriter](#ghostwriter) |
 
 See [`prompts/README.md`](Payload_Type/sage/prompts/README.md) for the prompt format and the editing workflow.
 
@@ -457,6 +458,7 @@ the token has no read scope for.
 | `/tools` | List Sage's public Mythic tool functions, descriptions, and access requirements |
 | `/tools staged` | List the binaries in Sage's `tools/` drop zone: type, architecture, matching TTPs, and whether Mythic already holds them |
 | `/report [identity]` | Show retained identity/membership observations shared across assisted chats in this operation engagement, unknown access prerequisites, and next checks; one identity metadata check, no model call or new task |
+| `/report ghostwriter [check]` | Draft one Ghostwriter report finding per weakness Sage proved in this operation; `check` shows the Ghostwriter settings and what the server allows without writing anything — see [Ghostwriter](#ghostwriter) |
 | `/stop` | Cooperatively stop the running agent on this channel |
 | `/bloodhound [force] [dir]` | Connect, report, or rebind the BloodHound MCP — see [BloodHound](#bloodhound) |
 | `/mcp <list\|tools\|call\|connect\|disconnect\|policy>` | Manage MCP servers — see [Connecting other MCP servers](#connecting-other-mcp-servers) |
@@ -471,11 +473,12 @@ reading `/state` does not add rows.
 `/report` defaults to the identity report; `/report identity` remains supported.
 It is available in conversation and supervised chat, including a fresh chat
 without model initialization. It uses matched task observations Sage has collected in the same
-Mythic operation engagement, shared across chats and retained across Sage restarts. It performs
-a bounded read-only operation-marker check before reading local evidence; it does not scan
-Mythic task history. Original collection provenance remains visible, and missing or changed
-engagement identity makes sharing unavailable. Observations may be historical or incomplete. A reported identity
-or host membership does not prove current authentication or access. The report has authored
+Mythic operation engagement, shared across chats and retained across Sage restarts. It first
+confirms the chat's Mythic operation by its operation UUID, a bounded read-only check, before
+reading local evidence; it does not scan Mythic task history. Original collection provenance remains
+visible, and missing or changed engagement identity makes sharing unavailable. Observations may be
+historical or incomplete. A reported identity or host membership does not prove current authentication
+or access. The report has authored
 next checks; general chat remains exploratory model prose. See the
 [bounded report contract](docs/architecture/SPECIALIST_HANDBACKS.md#bounded-identityaccess-report).
 
@@ -483,6 +486,28 @@ next checks; general chat remains exploratory model prose. See the
 model call. The inventory distinguishes read-only tools from guarded actions and reports known session
 restrictions. Before a session is initialized, live token availability is unverified. Use `/mcp tools` for
 connected MCP tools; payload callback commands are a separate inventory retrieved from Mythic.
+
+### Ghostwriter
+
+Ghostwriter is optional; without its settings Sage behaves as before. Set **Ghostwriter URL** (a bare `https`
+address with no path) and **Ghostwriter Report ID** in the chat, as user secrets or in the container environment
+(`GHOSTWRITER_URL`, `GHOSTWRITER_REPORT_ID`), and add your own Ghostwriter API token in Mythic under Settings,
+My Settings, Secrets as `GHOSTWRITER_API_KEY`. Sage reads the token only from the requesting operator's user secret,
+never from the chat or the environment, so each operator works in Ghostwriter as themselves.
+
+- `/report ghostwriter` drafts one finding in the report for each weakness this operation's engagement ledger
+  proves. So far it drafts two weakness classes: a Group Policy Object a non-administrative principal can modify,
+  and a LAPS password a non-administrative account can read; other proofs are listed as proved, not drafted. One
+  tool-free model call picks a findings-library entry for each new weakness or writes the finding when none fits;
+  the model never sees task output or credential values. Sage adds the root cause, the impact with short redacted
+  quotes of the proving tasks' output, the affected entities and, in the consultant-only Finding Guidance, the
+  Mythic tasks behind each proof. Drafts stay incomplete for consultant review, and running the command again adds
+  only what is new and leaves your edits alone. Drafting a new finding needs the OpenAI, LiteLLM Gateway or Custom
+  provider.
+- `/report ghostwriter check` changes nothing: it shows each setting and where it came from, your Ghostwriter role,
+  whether the report is visible, and whether the server allows what drafting needs. Neither command shows the token.
+- With the user secret set, you can ask about Ghostwriter in chat. The read-only Ghostwriter specialist reads with
+  the token of the operator who sent the request and cannot add, edit, complete or delete anything.
 
 ## Tools and capabilities
 
@@ -1195,7 +1220,7 @@ a legacy override, an operator-configured channel ID that is never derived from 
 
 ## Limitations
 
-Sage 0.4 is deliberately narrow, and its live validation lags its code:
+Sage 0.5 is deliberately narrow, and its live validation lags its code:
 
 - **Live validation.** Each release is validated by the offline suite, the repository-boundary guards, the
   repo-hygiene checks, and scripted tests of the assembled chat path. Any live run a release receives is reported in
@@ -1206,8 +1231,8 @@ Sage 0.4 is deliberately narrow, and its live validation lags its code:
   foothold and one model route. Sage proposes and you approve each guarded action, but the quality of its
   proposals on another engagement is not established. The Supervisor does not yet plan bounded steps: it can hand
   a specialist the whole objective, so a step runs until one of its limits or an error. A catalog step runs only an
-  action that current evidence supports; when the Supervisor selects one Sage cannot bind, the request ends blocked
-  before any card instead of re-scoping.
+  action that current evidence supports; when a specialist proposes one Sage cannot bind, the proposal goes back
+  to it with the reason before any card, and a step that keeps proposing it ends.
 - **Auto mode** is experimental and has been exercised only against GOAD; each release's GitHub release notes say
   whether that release ran it live. That does not establish reliability or generalization on another range or a
   production network.
@@ -1219,15 +1244,15 @@ Sage 0.4 is deliberately narrow, and its live validation lags its code:
   assignments. One tool-free model call may propose `credential-material`; deterministic admission binds the
   operation, task, callback, and file identity before background delivery. It does not show that a consultant
   would have missed the finding, acted on it, or received independent value.
-- **Known issues.** See the [CHANGELOG](CHANGELOG.md) for each release's known issues. As of 0.4.0 these include
+- **Known issues.** See the [CHANGELOG](CHANGELOG.md) for each release's known issues. As of 0.5.0 these include
   SQLite locking on the bind-mounted service directory under macOS Docker Desktop and OrbStack (see [SQLite on macOS
-  Docker Desktop / OrbStack](#sqlite-on-macos-docker-desktop--orbstack)), dependency advisories in six packages (two
-  pinned by upstream projects; the other four are cleared after 0.4.0, see the CHANGELOG's Unreleased section),
-  supervised closings that claim a result in plain prose with no step behind it (only Sage's own report forms are
-  withheld), repeated collection proposals and empty delegations that end in the no-progress stop, request endings
-  reported as "not terminal" or as errors when a task's completion function failed or a delegation was interrupted,
-  the internal delegation envelope appearing in the transcript, a ledger that records only verifier-proven gains, and
-  an experimental coding-agent connection whose worker settings a Sage reinstall deletes.
+  Docker Desktop / OrbStack](#sqlite-on-macos-docker-desktop--orbstack)), dependency advisories in `orjson` with no
+  fixed release yet, Ghostwriter drafting only on the OpenAI, LiteLLM Gateway and Custom providers, supervised
+  closings that claim a result in plain prose with no step behind it (only Sage's own report forms are withheld),
+  repeated collection proposals and empty delegations that end in the no-progress stop, request endings reported as
+  "not terminal" or as errors when a task's output arrives only at handback or a delegation was interrupted, the
+  internal delegation envelope appearing in the transcript, a ledger that records only verifier-proven gains, and an
+  experimental coding-agent connection whose worker settings a Sage reinstall deletes.
 - **Sandbox.** When Sage runs as Mythic's container, the Sandbox uses the confined `local` executor, which needs
   Linux 6.12 or later on the Docker host and shares its kernel. On older kernels, including the general-availability
   kernels of Ubuntu 22.04 and 24.04 and of Debian 12, the Sandbox is unavailable there. See
