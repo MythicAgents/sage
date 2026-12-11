@@ -255,7 +255,8 @@ between minor releases.
   `{ghostwriter_route}` (empty unless the request offers Ghostwriter reads), `{sandbox_agent}` and `{sandbox_route}`
   (empty where the Sandbox cannot run in the request's mode) and `{mode_limits}` (what each specialist cannot run in
   this mode). A prompt variable may now give a `default:` in its front matter, rendered when Sage passes no value.
-  If you keep an edited `supervisor.md`, merge these into it.
+  If you keep an edited `supervisor.md`, merge these into it, and add `transfer_to_Ghostwriter` to its `tools`
+  list: Sage offers the Supervisor only the tools that list names.
 
 ### Fixed
 
@@ -400,7 +401,8 @@ between minor releases.
   The engagement ledger table gains an operation UUID column, added by rebuilding the table on first use.
 - An approval card waiting in a channel that had Autonomous Solve on when you upgrade is closed on the first start
   and is not resent.
-- If you keep an edited `supervisor.md`, merge in its new variables (see Changed).
+- If you keep an edited `supervisor.md`, merge in its new variables and its `transfer_to_Ghostwriter` tool (see
+  Changed).
 
 ## [0.4.0] - 2026-11-23
 
