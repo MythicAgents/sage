@@ -15,7 +15,10 @@ between minor releases.
   as they are. On the first request after the upgrade, Sage moves the current operation's ledger, retained report
   observations and saved chats to its operation UUID in one database transaction, using the operation's earliest
   engagement-marker entry as evidence once; after that, deleting the entry changes nothing. A Mythic reset still
-  starts a fresh ledger and report scope even when the operation and channel numbers repeat. When Sage cannot
+  starts a fresh ledger and report scope even when the operation and channel numbers repeat, and a new chat never
+  resumes the conversation, mode, scope or waiting approval an earlier operation saved under the same channel
+  number: Sage sets that state aside in `sage.db` and treats the channel as new. When Mythic cannot confirm which
+  operation a channel belongs to, Sage opens nothing saved and asks you to send the message again. When Sage cannot
   verify the operation UUID (an older Mythic, missing read access, the wrong operation), the ledger reports
   unavailable and `/report` refuses, without opening or changing saved data. When the operation's marker entry was
   deleted before the upgrade, `/state` and `/report` start fresh and say that earlier saved data could not be
@@ -25,9 +28,11 @@ between minor releases.
   need approval. Set a goal with `/goal <text>`, show it with `/goal` and remove it with `/goal clear`; goals are kept
   per channel with their history. A supervised request with a goal pursues it through the controller until objective
   evidence proves it, each action still behind an approval card; without a goal it stops when its requested actions
-  finish. Conversation ignores a goal, and in Autonomous the prompt that starts the run is the goal. A channel that
-  had Autonomous Solve on in Supervised or Autonomous mode is migrated on its first request to an "each prompt is the
-  goal" entry and keeps its behaviour; Sage says so once. Headless supervised runs take an explicit `goal` argument.
+  finish (a message that states an objective is pursued within that request; see Changed). Conversation ignores a
+  goal, and in Autonomous the prompt that starts the run is the goal. A channel that had Autonomous Solve on in
+  Supervised or Autonomous mode, including an Autonomous channel later switched with `/mode supervised`, is migrated
+  on its first request to an "each prompt is the goal" entry and keeps its behaviour; Sage says so once. A migration
+  interrupted by a failed restore finishes on the next one. Headless supervised runs take an explicit `goal` argument.
   The channel header's **Autonomous** chip is now **Goal**.
 - **The OpenAI provider now uses the Responses API by default on OpenAI's own API.** With **OpenAI API** blank in the
   chat, the `SAGE_OPENAI_API` user secret and the environment, a chat whose provider is **OpenAI** and whose endpoint
@@ -73,21 +78,58 @@ between minor releases.
   executor exists, Sage withholds the Sandbox and `/sandbox` says why. Each result names its `executor`. See
   "Sandbox executors" in the README.
 
+- **Draft Ghostwriter report findings from what Sage proved (`/report ghostwriter`).** In a Conversation or
+  Supervised channel, `/report ghostwriter` drafts one finding in a Ghostwriter report for each weakness this
+  operation's engagement ledger proves. Two weakness classes are drafted so far: a Group Policy Object that a
+  non-administrative principal can modify, and a LAPS password that a non-administrative account can read; the reply
+  lists every other proved row as proved, not drafted. Set **Ghostwriter URL** (a bare `https` address with no path)
+  and **Ghostwriter Report ID** in the chat, as user secrets or in the environment (`GHOSTWRITER_URL`,
+  `GHOSTWRITER_REPORT_ID`), and add your own Ghostwriter API token in Mythic under Settings, My Settings, Secrets as
+  `GHOSTWRITER_API_KEY`. Sage reads the token only from the requesting operator's user secret, never from the chat or
+  the environment, so each operator drafts as themselves. When a setting is missing or invalid, Sage names it and
+  calls nothing, so a deployment without Ghostwriter behaves as before. `/report ghostwriter check` changes nothing:
+  it shows each setting and where it came from, your Ghostwriter role, whether the report is visible, the size of the
+  findings library and whether the server has every operation drafting needs. Neither command shows the token.
+- **What `/report ghostwriter` writes.** One call to the chat's model, with no tools, picks for each new weakness the
+  findings-library entry a consultant would report, or none; with none, the model writes the description, impact,
+  mitigation and replication steps, and Sage adds the finding with its own title, rated High with the Network type.
+  The model sees the weakness class, the entities involved, the BloodHound facts behind it and up to 40 library
+  candidates, never task output, task numbers or credential values. Sage then adds what this engagement showed: the
+  root cause to the description, the impact chain with short redacted quotes of the proving tasks' output to the
+  impact, the affected entities, and, in the consultant-only Finding Guidance, the Mythic task, callback, command,
+  operator and time behind each proof. Every quote and field passes a secret screen that fails closed: a quote that
+  fails is left out, a field that fails is not sent, and the reply counts both; when Mythic's credential store cannot
+  be read, no output is quoted. Sage never changes the findings library and never marks a finding complete. Running
+  the command again adds only proofs and entities not drafted yet, leaves your edits alone, does not recreate a
+  finding a consultant deleted, and asks the model only about weaknesses it has not decided. Sage records each draft
+  in a new `sage.db` table (`ghostwriter_drafts`) and tags the finding `sage-weakness:<class>` in Ghostwriter. A model
+  answer that is refused, cut short, filtered or invalid drafts nothing for that weakness and is reported with a
+  fixed reason; Sage does not ask the model again. Drafting a new finding needs the OpenAI, LiteLLM Gateway or Custom
+  provider (see Known issues).
+- **Ask about Ghostwriter in chat.** In Conversation, and in Supervised without a goal, a request from an operator
+  who has the `GHOSTWRITER_API_KEY` user secret (and a valid Ghostwriter URL) can ask about their Ghostwriter
+  projects, reports, report findings, findings library and oplogs. A new read-only Ghostwriter specialist lists
+  projects, shows a project's reports and oplogs or the project a report belongs to, lists a report's findings (the
+  chat's Ghostwriter Report ID when none is named), reads one report finding's text, searches the findings library,
+  and pages through an oplog's entries newest first or reads one entry. It reads with the token of the operator who
+  sent that request, so two operators in one channel each see only what Ghostwriter shows them, and it cannot add,
+  edit, complete or delete anything. Its tool cards say Ghostwriter. Without the user secret, in a channel with a
+  goal and in `auto`, it is not offered and the Supervisor's tools and prompt are as before.
+
 ### Changed
 
 - Provider-rejection notices and the model debug log name the API a request used and where it came from, for example
   `Responses (default) for OpenAI's API` or `Chat Completions (default) for LiteLLM Gateway`. A request that was already
   on Responses is never advised to set OpenAI API to Responses.
 
-- **Sage now requires Mythic's `Mythic-v4.0.0` branch at commit `d8a94943` or later.** Sage moves to
-  mythic-container 0.7.0rc11, which leaves the channel out of a channel-metadata update; Mythic takes it from the
-  request being answered. An older Mythic server cannot place those updates, so Sage's channel chips and the Sage
-  Watcher's applied profile would not be saved. This minimum stands until a Mythic release tag contains that commit.
+- Sage moves to mythic-container 0.7.0rc11, which leaves the channel out of a channel-metadata update; Mythic takes
+  it from the request being answered. Mythic servers older than the 4.0.15 minimum under Breaking changes cannot
+  place those updates, so Sage's channel chips and the Sage Watcher's applied profile would not be saved there.
 - Sage is tested on Mythic 4.0.15 (`Mythic-v4.0.0` at `fbc0e4bb`), upgraded in place from 4.0.12 with its data kept:
   chat requests and slash commands, restarts, supervised approval cards and their tasks, Apollo's command catalog,
-  task classification and the Sage Watcher behave as on 4.0.12. The minimum above is unchanged. Both `@link`
-  task-reference grammars are recognised: 4.0.12's (`@link:edge=145`) and 4.0.13's (`@link:callback=3,c2=smb`,
-  `@link:filename="agent.exe",host=WS01`).
+  task classification and the Sage Watcher behave as on 4.0.12. 4.0.15 is also the minimum (see Breaking changes).
+  Both `@link` task-reference grammars are recognised: 4.0.12's (`@link:edge=145`) and 4.0.13's
+  (`@link:callback=3,c2=smb`, `@link:filename="agent.exe",host=WS01`).
 - The Sage Watcher records its applied profile as a **Watcher** chip in its owner channel, because Mythic now keeps
   only chip items from a metadata update. A Watcher applied before this upgrade keeps running after a restart, and
   the next `/watcher apply` moves it to the chip.
@@ -140,11 +182,144 @@ between minor releases.
   its finish reason, and Sage keeps that value with the model and provider it records for each decision. No Sage
   behaviour depends on it.
 
+- **Supervised requests that state an objective step toward it.** In Supervised without a channel goal, a message
+  that states one objective in one domain (control of a domain, an account's credentials or remote execution on a
+  host) now has Sage choose each guarded catalog step from current evidence: BloodHound collection for the
+  objective's domain while it has no collected graph, then the first current candidate that meets the objective or
+  leads into its domain, including a step another one needs first (for example the child domain's krbtgt that a
+  parent-domain forge needs). Each step still waits for its own approval card. When the Supervisor would end the turn
+  to ask before any step ran ("Shall I proceed?"), Sage shows its answer and then the next step's card. When your
+  message orders a step and also states a goal, Sage collects the goal domain's graph before that step if it acts in
+  that domain; any other ordered step runs as written. A question, a message that says not to act ("Don't run
+  anything", "Do nothing; describe how ..."), or one that names several domains arms nothing; a bare continuation
+  keeps the previous request's objective. Answering a card with Respond re-reads your words: a new objective
+  re-arms, a bare continuation keeps it, and any other guidance stops Sage choosing steps for the rest of the
+  request. When you reject Sage's step or no route exists, the request comes back to you saying what evidence would
+  open one, and for a domain in another forest, that the forest trust stands in the way. Conversation, Supervised
+  with a goal and `auto` are unchanged.
+- **Control of the foothold's own domain needs more than a Domain Admins listing.** In those requests, an objective
+  to take control of the domain a live Sage foothold sits in now also needs, from tasks the request issues, exercised
+  administrative access on a live callback and, when BloodHound shows a trust within the forest from that domain,
+  the domain's krbtgt. Until both are proved, Sage proposes the next step (a Kerberos context refresh, then the
+  krbtgt DCSync) instead of closing as completed, and a completed closing without them ends as a checkpoint, led by
+  a line naming what is still needed. Proof from an earlier, unrelated request is named but not counted.
+- **Supervised actions that cannot run are refused before their approval card.** Before showing a card, Sage now
+  runs, read-only, the refusals that used to stop the action only after Accept: for example a forge with no domain
+  controller to prove against, a DCSync the engagement gate blocks for missing replication rights, a hand-built
+  ticket forge, a SharpHound collection already running or already ingested, a registered file the command's schema
+  does not offer, or a tool download with no pinned source. The proposal is removed with the reason it would have
+  met after Accept and goes back to the specialist, so you no longer spend an approval on an action that cannot run.
+  When a capability lacks an input, the specialist gets one observation naming each missing input and what would
+  supply it (the proposal, an earlier proved step or you) and may re-pick up to three times in the step; proposing
+  the same thing again ends the step, and the step outcome carries the observation. Every check still runs again
+  after Accept, and an error in the early check leaves the action to its card.
+- A step the Supervisor sends again, whose bound action already completed in the same supervised request (Sage's
+  verdict achieved, nothing unconfirmed, and every task completed successfully in Mythic), now gets Sage's record of
+  that step instead of a second card; sending it once more ends the request at a checkpoint. A reworded step for the
+  same action counts as the same; a step that only shares a procedure, callback or domain does not.
+- **A supervised raw task step names its one command.** When the Supervisor hands over a step that issues a raw
+  payload task, it now names the command. Sage refuses a step that names none, names a tool or catalog procedure
+  instead, or names a command the step's callback has not loaded, and the refusal lists the commands that callback
+  has loaded, so the Supervisor no longer guesses names until the request stops. A proposal that would issue any
+  other command is removed before its card, and the step may try once more. After a Respond the step keeps its
+  command; a different command needs a new step.
+- **Accept, Reject and Respond mean the same in every supervised request, with or without a goal.** Accept runs only
+  the action shown, once. Reject runs nothing and denies that action, and any equivalent one, for the rest of the
+  request: the same tool, command and callback for a raw task; the same capability, target, callback and domain for a
+  capability; the same callback and scope for a collection. Respond runs nothing, passes your text on as guidance and
+  denies only the action shown, so whatever is proposed next gets its own card. Actions left unselected on a pick-one
+  card are neither run nor denied. A step outcome no longer counts a Respond as an executed action; it reports the
+  call as not run on your guidance. In a channel with a goal, a card still waiting when Sage restarts now stays open
+  for your decision after the restart; such a card saved by an earlier release is closed with the "not restored ...
+  will not be resent" notice.
+- **In Conversation, the Supervisor is offered only what its specialists can run there.** Its hand-offs carry no
+  scope fields and say what the mode removes, the Sandbox is not offered, and its prompt lists what each specialist
+  cannot run in this mode. A hand-off that still names a guarded tool or catalog procedure is refused before any
+  specialist runs, with one message that names it and says to switch to Supervised mode (`/mode supervised`); before,
+  a request could take several refused hand-offs to say so. A Conversation step that already answered is not handed
+  over again under the same title. In every mode, the BloodHound and MCP Manager hand-offs describe the tools those
+  specialists hold, and the Mythic Payload hand-off no longer offers procedure fields its specialist cannot run.
+- When the Supervisor runs a tool itself, such as listing callbacks, the chat now shows a tool card for it, as it
+  does for a specialist's call. The card opens when the tool runs and closes with its result or error; a call Sage
+  refuses before it runs leaves no card.
+- In a Supervised channel with a goal, "Collect BloodHound data for <domain>." (optionally naming the callback) now
+  gets one collection approval card for that domain even when a verified collection already covers it; the card says
+  you asked for it and names the existing collection. Accept runs one fresh collection; Reject runs nothing, and the
+  card is not offered again in that request. When a goal request ends without proposing anything because verified
+  collections already cover the data, its closing names each one and the wording that gets a fresh card.
+- The `SAGE_AUTONOMOUS_CONTROLLER` and `SAGE_CONTROLLER_HITL` environment variables are no longer read. `auto` and
+  Supervised goal pursuit always run Sage's controller, and the older executor those variables could select is
+  removed. Setting either to an off value logs one warning in the container log and changes nothing.
+- `supervisor.md` gains five variables that Sage fills for each request: `{ghostwriter_agent}` and
+  `{ghostwriter_route}` (empty unless the request offers Ghostwriter reads), `{sandbox_agent}` and `{sandbox_route}`
+  (empty where the Sandbox cannot run in the request's mode) and `{mode_limits}` (what each specialist cannot run in
+  this mode). A prompt variable may now give a `default:` in its front matter, rendered when Sage passes no value.
+  If you keep an edited `supervisor.md`, merge these into it.
+
 ### Fixed
 
 - Sage's container log (`./mythic-cli logs sage`) writes each line once. Every Mythic login added another copy of
   the log's output, so after a container start and a few chats each line appeared five or six times in a row. Log
   content, format and level are unchanged.
+
+- On OpenAI's Responses API, now the default on OpenAI's own API, and on Anthropic, a catalog capability whose
+  inputs Sage bound now reaches its approval card, and on Responses so does a guarded Mythic task whose arguments
+  Sage prepared; both were refused as a divergent provider reply. On Responses, a valid batch of parallel calls at
+  the step's limit no longer runs none of them, a carded call keeps its result after Accept or Reject when a call
+  beside it was deferred, the calls kept after a partial denial still run, and a call with no result is no longer
+  replayed in the next request. Chat Completions requests are unchanged.
+- Some OpenAI-compatible gateways return a reply's text and its tool call as separate Chat Completions choices. Sage
+  kept only the first, so a supervised step showed no card and ran no task, and a Conversation turn could end on the
+  sentence written before the call. Sage now joins such a reply into one before reading it; any other reply with
+  several choices is read as before.
+- A Bedrock chat on the Converse API no longer fails when two step outcomes meet in one conversation. Sage now keeps
+  its own bookkeeping out of the messages Converse merges; the stored history and what other providers receive are
+  unchanged.
+- A model provider Sage cannot reach, or one that accepts a request and never answers, is now reported as such ("The
+  model provider's endpoint could not be reached" or "The model provider gave no answer within N seconds"), with the
+  provider, model and endpoint and what to check, instead of a rejection notice that advised changing the model. A
+  TLS or DNS failure reads as "could not be reached". The OpenAI, LiteLLM Gateway and Custom clients, for chats and
+  the Sage Watcher, now stop trying to connect after 10 seconds; how long an answer may take is still decided only by
+  Sage's own timeout.
+- An approved supervised task that Apollo renames while creating it (for example `dcsync`, which it runs as
+  `execute_pe`; also `mimikatz`, `printspoofer`, `pth`, `register_coff` and `powershell_import`) no longer shows a
+  failed tool card and a failed tool event when it succeeded. Sage now finds the task by the command Mythic recorded
+  it was requested for and reports Mythic's status unchanged.
+- On Mythic 4.0.11 and later, a completion handler (such as a credential parser) no longer changes a task's status,
+  so a task whose handler had failed or not finished read as a plain success. Sage now reads the handler's own
+  state: a task whose handler has not finished is still settling and proves nothing yet, and a handler that failed
+  after the agent succeeded is reported as a post-processing error with output, naming the failed handler.
+- A supervised task that had not confirmed its result by the wait deadline no longer blocks every later task in the
+  same request once Mythic shows it finished, successfully or not. Sage reads its outcome from Mythic before the next
+  card and before issuing; a task still running or whose completion handler is still settling keeps the block. In a
+  channel with a goal, one such task used to end the pursuit at the next approved step. Sage logs a warning in the
+  container log naming the task whose outcome lifted the block.
+- A supervised request such as "DCSync the Administrator account for <domain>" keeps the account paired with the
+  domain you named. It used to be read as a bare name and offered in whichever single domain had proven replication
+  rights. When the named domain has neither proven replication rights nor Domain Admin, the request now ends before
+  any model call with one Blocked answer that names the account and domain and lists the eligible domains; no card or
+  task is created. An account named with an ineligible domain in any form (`account@domain`, `DOMAIN\account`) is
+  reported as rejected instead of being dropped or resolved elsewhere.
+- A supervised request to download a tool into Sage's `tools/` drop zone no longer ends Blocked because the step
+  named no callback or target, which a download does not use. It still gets its approval card and its pinned-source
+  check.
+- `/stop` while Sage waits on a Mythic task's output now stops the run. It used to come back as "Error observing
+  output for issued task ..." and count toward the failure breaker, and a collection whose wait was interrupted was
+  reported as a failed collection.
+- A BloodHound collection whose archive has not appeared now finishes its four directory listings and ends as "no
+  collection artifact", so an autonomous run uses its collection retry. Sage's repeat guard used to refuse the fourth
+  listing and stop the run for operator repair. An archive that first appears at the fourth listing is downloaded and
+  ingested.
+- A message sent while Sage restarts is answered once. It used to get both the "Sage restarted while this request
+  was being handled" notice and a real answer. Sage now records which process received each request (new `sage.db`
+  table `sage_chat_request_receipts`); at startup, a request no process received is left open for Mythic's delivery
+  window (75 seconds) and closed only if it is still unanswered then. Requests in one channel are still handled in
+  the order Mythic delivered them.
+- Sage no longer freezes for five seconds and then fails an engagement-ledger write with "database is locked" while
+  another `sage.db` write is waiting on Mythic. Each write transaction now runs whole outside Sage's event loop.
+- Sage's combined certificate bundle (`certs/combined-bundle.pem`) is now replaced in one step, so a client that
+  loads it while Sage refreshes it no longer fails TLS setup on a partly written file; a failed refresh keeps the
+  previous bundle.
 
 ### Security
 
@@ -160,6 +335,71 @@ between minor releases.
   through mythic-container 0.7.0rc11 (from 0.7.0rc9).
 - Phoenix moves from 20.21.0 to 22.1.0 and strawberry-graphql from 0.327.7 to 0.341.2, bringing every Phoenix and
   Strawberry fix since. Phoenix 22 needs pydantic-ai-slim 2.75.0 (from 2.67.0).
+- **`/model <name>` is authorized as the operator who sent it.** Sage used to save the Model setting with the
+  channel's API token, so Mythic checked that token's owner: a channel's creator could be refused on their own chat,
+  and any member could change the model of a chat whose token belonged to an admin. Sage now saves it within the
+  sender's own request, so Mythic's settings rule (the channel's creator, an operation lead or an admin) applies to
+  the person who typed the command. Only the model changes; every other setting is kept.
+- Ghostwriter is a new data flow. `/report ghostwriter` sends the configured Ghostwriter, with the operator's own
+  token, the drafted text, entity names (accounts, computers, Group Policy Objects, domains), redacted quotes of task
+  output and, in Finding Guidance, the Mythic task and callback numbers, commands, operator names and times behind
+  each proof; values in Mythic's credential store are screened out. Its model call sends the weakness classes, entity
+  names, BloodHound facts and library candidate titles to the chat's model provider. In chat, what the Ghostwriter
+  specialist reads (finding text, library entries, oplog commands, comments and output) enters the model's context
+  and goes to the chat's model provider, marked as data, not instructions. The token is resolved for each request
+  and is never stored in chat settings, conversation state, checkpoints, tool arguments or logs. Sage verifies
+  Ghostwriter's certificate with its usual TLS trust (`certs/bundle.pem` or `SSL_CERT_FILE`).
+
+### Known issues
+
+- **Ghostwriter drafting needs an OpenAI-family provider.** Drafting a new finding needs a chat whose provider is
+  OpenAI, LiteLLM Gateway or Custom, served by a model that accepts a strict JSON response schema. With AWS Bedrock,
+  Anthropic or Ollama, `/report ghostwriter` reports each new weakness as failed ("the configured model route cannot
+  carry the response schema") without calling the model, though it still updates findings it drafted earlier. A
+  gateway or server that refuses the schema reports "the model route refused the request (HTTP 400)". Drafts belong
+  to the operation and report, so run `/report ghostwriter` from a channel of the same operation that uses one of
+  those three providers. Ghostwriter questions in chat work with every provider.
+- **Dependency vulnerabilities.** `orjson` 3.13.0, which Phoenix, LangSmith and the LangGraph SDK install, has
+  four published advisories (a hash collision in `orjson.loads()` that can substitute one JSON object key for
+  another, a use-after-free in `orjson.loads()` on a released `memoryview`, and two heap buffer overflows in
+  `orjson.dumps()`) and no fixed release yet. Sage does not call `orjson` itself; it moves to a fixed release when
+  one is published.
+- **macOS Docker Desktop and OrbStack.** Unchanged from 0.2.0: SQLite cannot lock files on the bind-mounted
+  service directory there. Set `PHOENIX_WORKING_DIR` and `SAGE_DATABASE_PATH` as described in the README section
+  "SQLite on macOS Docker Desktop / OrbStack"; with that setting the databases do not survive a container rebuild
+  or reinstall.
+- **Plain-prose claims are not withheld.** Unchanged from 0.4.0: Sage withholds a supervised closing with no step
+  behind it only when it carries one of Sage's own step-report forms. A closing that claims a result in plain prose
+  still reaches you, so check the tasks in Mythic before relying on a reported result.
+- **The Supervisor does not yet plan supervised steps.** Except where Sage chooses the catalog steps toward an
+  objective your message states (see Changed), it can hand a specialist the whole objective instead of a bounded
+  subgoal, so a step runs until one of its limits or an error, and the Supervisor's next choice can rest on an
+  incomplete handback.
+- **Repeated and empty work.** A request can propose a BloodHound collection again after a successful ingest on
+  the same callback and scope; reject the repeat. An "already achieved" capability verdict can be followed by
+  empty delegations that end in the no-progress stop.
+- **Request endings.** A task whose output arrives only at handback can end the request as "not terminal", and so
+  can a task whose Mythic completion handler has not finished. A delegation interrupted between its start and its
+  end can end the request in error even when its work is usable. In each case the tasks and their output in Mythic
+  are the record of what ran.
+- **Chat display.** The internal `<untrusted_delegated_assignment>` delegation envelope can appear in the visible
+  transcript.
+- **The ledger does not record every effect.** It records gains that a verifier or a rule in code proves. Work done
+  through generic commands, such as `powershell`, `shell` or an assembly no verifier models, leaves no row unless a
+  verifier recognises its effect, so a short ledger does not mean nothing was gained.
+- **The coding-agent connection is experimental.** `/acp` connects and selects a model only; no coding happens.
+  Chats show `disconnected` after a Sage or worker restart until someone reconnects, and reinstalling Sage deletes
+  the worker's `.env` and socket directory (see `container/codex/SETUP.md`, "Before you reinstall Sage").
+- **Auto mode** remains experimental.
+
+### Upgrade
+
+- New `sage.db` tables are created on first start, with no migration step: goals per channel, request receipts,
+  channel owners, set-aside channels of earlier operations, operation lifetimes and Ghostwriter drafts. The
+  engagement ledger table gains an operation UUID column, added by rebuilding the table on first use.
+- An approval card waiting in a channel that had Autonomous Solve on when you upgrade is closed on the first start
+  and is not resent.
+- If you keep an edited `supervisor.md`, merge in its new variables (see Changed).
 
 ## [0.4.0] - 2026-11-23
 
