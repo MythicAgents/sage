@@ -21,10 +21,12 @@ Evidence, labelled:
 from __future__ import annotations
 
 import ast
+import asyncio
 import copy
 import json
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -38,7 +40,10 @@ from tests.test_openai_responses_consumers import (
     ISSUE, PROPOSED, R01, R01_CALL, R01_REASONING, R17, TRANSFER, _assert_ran, _issue_messages, _native_calls,
     _proposal, _replayed, _response, _strict, _supervised_proposal, _wire_items,
 )
-from tests.test_step_bounds import READ_BRIEF, _handoff, _outcomes, _probe_step, _run_probe, _wrap, probe  # noqa: F401
+from tests.test_precard_capability_refusals import CHILD_FORGE, _child_forge_client
+from tests.test_step_bounds import (  # noqa: F401
+    READ_BRIEF, _GroundRecord, _ground_middleware, _handoff, _outcomes, _probe_step, _run_probe, _wrap, probe,
+)
 
 PROBE = "baseline_probe_step"
 SIBLING = call_item(ISSUE, {"command": "getprivs", "parameters": "", "callback_display_id": 2}, "call_sibling")
@@ -419,6 +424,85 @@ def test_e_assembled_arbitration_matches_its_control(monkeypatch):
         _assert_paired(supervisor[1]["input"])
         requests[native] = _projection(supervisor[1]["input"])
     assert requests[True] == requests[False]
+
+
+# --------------------------------------------------------------------------------------------------
+# G. Capability grounding: grounded arguments reach every copy; an unplannable call leaves every copy
+# --------------------------------------------------------------------------------------------------
+#
+# Real: the step bound's `_ground_and_limit_capability` with MythicTools grounding on the synthetic child-forest
+# forge state of `test_precard_capability_refusals`, then `_TurnAuthorityToolMiddleware.aafter_model` on the partial
+# supervised Model. The forge is plannable when `proof_unc` is given, and refused before its card otherwise.
+
+PLANNABLE = {"proof_unc": "\\\\dc01.lab.local\\C$"}
+
+
+def _capability_message(arm: str, inputs: dict, *, sibling: bool = True) -> AIMessage:
+    items = [call_item("execute_capability", {"action": dict(CHILD_FORGE), "inputs": dict(inputs)}, "c1")]
+    if sibling:
+        items.append(call_item("list_callbacks", {}, "c2"))
+    return _arm(_response([R01_REASONING, *items]), arm)
+
+
+def _ground_then_authorize(monkeypatch, tmp_path, message: AIMessage, *, repick_budget: bool = False):
+    client, _ = _child_forge_client(monkeypatch, tmp_path)
+    _ground_middleware.record = _GroundRecord()
+    asyncio.run(_ground_middleware(client)._ground_and_limit_capability(SimpleNamespace(state={"messages": []}),
+                                                                        message))
+    grounded = copy.deepcopy(message)
+    model = repair._model(client)
+    if repick_budget:  # stand-ins: the request-scoped repair budget has room
+        model._supervised_repair_retry_request_id = lambda: "inert-request"
+        model._claim_unsupported_verb_repair_retry = lambda request_id, kind="": True
+    middleware = model_module._TurnAuthorityToolMiddleware(model, agent_name="Mythic_Operator")
+    update = asyncio.run(middleware.aafter_model({"messages": [HumanMessage("Do it."), message]}, None)) or {}
+    return grounded, update
+
+
+@pytest.mark.parametrize("arm", ["control", "tool_use", "responses"])
+def test_g_a_grounded_plannable_capability_reaches_its_card_in_every_copy(monkeypatch, tmp_path, arm):
+    message = _capability_message(arm, PLANNABLE)
+    grounded, _ = _ground_then_authorize(monkeypatch, tmp_path, message)
+    proposed = {"action": dict(CHILD_FORGE), "inputs": dict(PLANNABLE)}
+    assert grounded.tool_calls[0]["args"] != proposed  # did it run: grounding bound inputs
+    assert [c["id"] for c in message.tool_calls] == ["c1", "c2"]
+    assert _tool_call_envelope_error(message) == ""
+    assert "invalid provider tool-call batch" not in model_module._message_content_as_text(message.content)
+    if arm == "responses":
+        assert _native_ids(message) == ["c1", "c2"]
+        native = next(b for b in _native_calls(message) if b["call_id"] == "c1")
+        assert model_module._type_exact_json_equal(_strict(native["arguments"]), message.tool_calls[0]["args"])
+        assert native["id"] == "fc_c1" and message.content[0]["type"] == "reasoning"
+    _replay(_with_results(message))
+
+
+@pytest.mark.parametrize("arm", ["control", "tool_use", "responses"])
+def test_g_an_unplannable_capability_leaves_every_copy_and_its_sibling_read_survives(monkeypatch, tmp_path, arm):
+    message = _capability_message(arm, {})
+    _ground_then_authorize(monkeypatch, tmp_path, message)
+    assert _ground_middleware.record.pending_refusal  # did it run: grounding refused the forge before its card
+    assert [c["id"] for c in message.tool_calls] == ["c2"]
+    assert _tool_call_envelope_error(message) == ""
+    text = model_module._message_content_as_text(message.content)
+    assert "[step-boundary]" in text and "invalid provider tool-call batch" not in text
+    if arm == "responses":
+        assert _native_ids(message) == ["c2"] and message.content[0]["type"] == "reasoning"
+    items = _replay(_with_results(message))
+    assert _call_ids(items) == ["c2"]
+
+
+@pytest.mark.parametrize("arm", ["control", "tool_use", "responses"])
+def test_g_a_lone_unplannable_capability_gets_its_re_pick(monkeypatch, tmp_path, arm):
+    message = _capability_message(arm, {}, sibling=False)
+    _, update = _ground_then_authorize(monkeypatch, tmp_path, message, repick_budget=True)
+    assert _ground_middleware.record.pending_refusal
+    assert update.get("jump_to") == "model"
+    assert message.tool_calls == [] and _native_ids(message) == []
+    assert "[step-boundary]" in model_module._message_content_as_text(message.content)
+    items = _replay(_with_results(message))
+    assert not [i for i in items if i.get("type") == "function_call"]
+    if arm == "responses":  # the control keeps its reasoning by construction; this arm must not replay it
+        assert not [i for i in items if i.get("type") == "reasoning"]
 
 
 # --------------------------------------------------------------------------------------------------

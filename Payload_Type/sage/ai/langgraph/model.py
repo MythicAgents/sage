@@ -3848,9 +3848,9 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
                         inputs, args.get("action") if isinstance(args.get("action"), dict) else None,
                     )
                 # Persist the grounded inputs so the approval card and the executor see the same bound values the
-                # plan was built from.
+                # plan was built from, in every copy of the call (a Responses message replays its native item).
                 args["inputs"] = inputs
-                call["args"] = args
+                _rewrite_tool_call_args(message, call.get("id"), args)
                 plan = capabilities_mod.build_capability_execution_plan(action_obj, plan_inputs)
                 record = self._record(request)
                 if getattr(plan, "ok", False):
@@ -4032,6 +4032,8 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
             response = handler(request)
         finally:
             self._add_time(request, started, guarded=False)
+        if _provider_envelope_left_whole(response):
+            return response
         self._limit_response(request, response)
         self._bound_to_slots(request, response)
         return response
@@ -4060,6 +4062,8 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
             response = await handler(request)
         finally:
             self._add_time(request, started, guarded=False)
+        if _provider_envelope_left_whole(response):
+            return response
         self._limit_response(request, response)
         await self._ground_and_limit_capability(request, response)
         self._bound_to_slots(request, response)
@@ -4137,15 +4141,19 @@ class _ExplicitCollectionRouteMiddleware(AgentMiddleware):
 
 
 def _remove_tool_calls(message: AIMessage, call_ids: set[str], note: str) -> None:
-    """Drop the named tool calls from a generation message in place, in every copy, and say why.
-
-    The step bound edits a response before turn authority's strict envelope check. A malformed or divergent
-    response is left whole for that check, which refuses its entire batch: removing calls first could take the
-    divergent copy away with them and let the rest run.
-    """
-    if _tool_call_envelope_error(message):
-        return
+    """Drop the named tool calls from a generation message in place, in every copy, and say why."""
     _keep_tool_calls(message, {str(call.get("id") or "") for call in message.tool_calls} - call_ids, note)
+
+
+def _provider_envelope_left_whole(response: Any) -> bool:
+    """Whether the step bound must leave a model response untouched for turn authority's strict envelope check.
+
+    The step bound edits a response (removes calls, writes grounded arguments) before turn authority reads it. A
+    malformed or divergent provider envelope is left whole, so that check refuses its entire batch: an edit first
+    could rewrite or remove the divergent copy and let the rest run. Sage's own later edits keep every copy in step.
+    """
+    message = _response_message(response)
+    return message is not None and bool(_tool_call_envelope_error(message))
 
 
 def _strip_tool_calls(message: AIMessage) -> None:
