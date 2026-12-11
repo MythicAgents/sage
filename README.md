@@ -605,9 +605,11 @@ a `.env.example` you copy — under Mythic that would mean getting a shell insid
 real file means you edit it from the **Mythic web UI**: open the Sage chat container's files (Installed
 Services → Chat → `sage` → View Files), where `.env` is in the top folder, edit it, and save. Editing needs no
 shell, no `docker cp`, and no `sudo`. The change applies after a container restart, and Mythic's web UI has no
-restart control as of v4.0.8, so run `sudo ./mythic-cli restart sage` on the Mythic host.
+restart control as of v4.0.15, so run `sudo ./mythic-cli restart sage` on the Mythic host.
 
-It ships with every line commented out, so cloning Sage sets nothing.
+It ships with every line commented out except three: Phoenix's bind address and first sign-in password, which are
+also Sage's defaults when unset, and `LANGGRAPH_STRICT_MSGPACK=true`, a security default. Cloning Sage sets
+nothing else.
 
 Two rules govern how it loads, both enforced in `dotenv_bootstrap.py`:
 
@@ -776,8 +778,8 @@ set them without a shell inside the container:
    installed-services page (View Files on the `sage` row; `.env` is in the top folder), fill it in,
    and save. Editing needs no shell, `docker cp`, or sudo. Then restart the container with
    `sudo ./mythic-cli restart sage` on the Mythic host, since Mythic's web UI has no restart control
-   as of v4.0.8. Shared by every chat in that container. This is why that file ships tracked and
-   fully commented out rather than as a `.env.example` you would need a shell to copy.
+   as of v4.0.15. Shared by every chat in that container. This is why that file ships tracked, with
+   all but three defaults commented out, rather than as a `.env.example` you would need a shell to copy.
 
 Full order, highest first: chat config → user secret → container env → `.env.local` → `.env`.
 
@@ -966,11 +968,12 @@ A missing or malformed file falls back to all-guarded. Use `/mcp policy` to view
 
 ## Custom TLS certificates
 
-If BloodHound CE, Mythic, or a model endpoint presents a certificate signed by a private CA, put the CA
-bundle at `certs/bundle.pem` inside Sage's directory. At startup Sage concatenates it with the system CA
-store, writes `certs/combined-bundle.pem`, and points `SSL_CERT_FILE` at the result — so private CAs are
-trusted *in addition to* the public roots, not instead of them. Without a `bundle.pem` Sage logs that it is
-using system defaults and carries on.
+If BloodHound CE, Ghostwriter, an MCP server or a model endpoint presents a certificate signed by a private CA, put
+the CA bundle at `certs/bundle.pem` inside Sage's directory. (Sage's Mythic API client does not verify Mythic's
+certificate; the bundle matters for Mythic only when Sage downloads a registered file.) At startup Sage concatenates
+it with the system CA store, writes `certs/combined-bundle.pem`, and points `SSL_CERT_FILE` at the result — so
+private CAs are trusted *in addition to* the public roots, not instead of them. Without a `bundle.pem` Sage logs
+that it is using system defaults and carries on.
 
 Under a Mythic install the file goes in the mounted service directory, and **`mythic-cli install` creates
 that tree owned by root**, so writing to it needs elevation:
@@ -1013,22 +1016,26 @@ and secrets are resolved fresh. A pending approval card still resolves only by a
 
 A restart leaves the request Sage was answering open in Mythic, and Mythic accepts no new prompt in that channel
 until it ends. When Mythic sends the container's startup message, Sage settles each such request without a model
-call or a task: a card still waiting stays open for your decision. For a card that already shows your decision
-(made while Sage was down, or while it was starting), Sage cannot tell whether Mythic will still deliver it, so
-it adds one **Continue saved decision / Stop** card to the same request and applies nothing yet. If Mythic
-delivers your original decision, Sage applies it once and retires the Continue/Stop card; otherwise choose
-Continue to apply the saved decision exactly as you made it (an approval runs the action once, a rejection runs
-nothing), or Stop to discard it. Continue never changes the decision, and Cancel on the request also discards
-it. Sage first re-checks the saved decision against the card, the session's identity and configuration, and the
-paused action; if any of them changed, nothing runs and the request closes with the reason. The same holds when
-the chat's mode or tool access no longer matches the card (for example, a later `/mode` change), and an approved
-action that still did not run after the restart ends its request as an error instead of a completion. A card saved by a
-Sage version from before this request state was kept is closed with a notice instead. Any other request is closed
-with a notice. The resumed request keeps its original tool and sub-agent cards, step budget and in-request
-denials, and ends normally. An approved action interrupted by the restart is never resent: your next message gets
-the exact Mythic task it produced, or says its outcome is unknown, and the chat continues. Mythic sends the startup message only to an operation with an active bot account assigned to it;
-without one, use Cancel on the open request in Mythic to free the channel. A restart never restarts autonomous
-work, and a controller-owned autonomous approval is not resumed.
+call or a task: a card still waiting stays open for your decision. For a card that already shows your decision (made
+while Sage was down, or while it was starting), Sage cannot tell whether Mythic will still deliver it, so it adds
+one **Continue saved decision / Stop** card to the same request and applies nothing yet. If Mythic delivers your
+original decision, Sage applies it once and retires the Continue/Stop card; otherwise choose Continue to apply the
+saved decision exactly as you made it (an approval runs the action once, a rejection runs nothing), or Stop to
+discard it. Continue never changes the decision, and Cancel on the request also discards it. Sage first re-checks
+the saved decision against the card, the session's identity and configuration, and the paused action; if any of them
+changed, nothing runs and the request closes with the reason. The same holds when the chat's mode or tool access no
+longer matches the card (for example, a later `/mode` change), and an approved action that still did not run after
+the restart ends its request as an error instead of a completion. A card saved by a Sage version from before this
+request state was kept is closed with a notice instead. A request that no Sage process received is left open until
+Mythic's delivery window (75 seconds after it was sent) has passed, then closed with a notice, so a message sent
+during the restart is answered once. Any other request is closed with a notice. The resumed request keeps its
+original tool and sub-agent cards, step budget and in-request denials, and ends normally. An approved action
+interrupted by the restart is never resent: your next message gets the exact Mythic task it produced, or says its
+outcome is unknown, and the chat continues. Mythic sends the startup message only to an operation with an active bot
+account assigned to it; without one, use Cancel on the open request in Mythic to free the channel. A restart never
+restarts autonomous work. In a goal channel, a step card still waiting for your decision stays open; a goal step
+whose approval was already being carried out is not run again, and Sage reports its outcome from the Mythic tasks it
+produced.
 
 A channel still needs a fresh chat when its session ended on purpose (stop, cancel, an error, or a changed
 configuration or token), when its saved state cannot be read, or when a chat from before restorable sessions

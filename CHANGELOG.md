@@ -140,13 +140,14 @@ between minor releases.
   Watcher's authority is unchanged.
 - **Reissue the Watcher's bot token with `payload.read` added.** Mythic now checks every table a token's request
   reads, and the Watcher's scan reads each callback's payload type, so a token without `payload.read` stopped every
-  scan as `degraded` with a transport error. Sage now names the missing scope and stops the scan as `unconfigured`
-  instead. The scan no longer reads the operator who issued each task (that would need `operator.read`, which is not
-  limited to the operation); task records stored earlier keep it. The token is created with ten scopes and its
-  effective scopes must equal all twelve exactly.
+  scan as `degraded` with a transport error. Sage now stops the scan as `unconfigured` instead. The scan no longer
+  reads the operator who issued each task (that would need `operator.read`, which is not limited to the operation);
+  task records stored earlier keep it. The token is created with ten scopes and its effective scopes must equal all
+  twelve exactly.
 - The OpenAI and Anthropic SDKs now connect to providers through httpx2. Provider TLS trust is unchanged when
   Sage's `certs/bundle.pem` or `SSL_CERT_FILE` is set. With neither, the default provider connection trusts the
-  operating system's certificate store instead of the `certifi` bundle.
+  operating system's certificate store instead of the `certifi` bundle; a chat with a **Provider Retry Policy** set
+  still trusts the `certifi` bundle.
 - A provider error that Sage does not explain itself (it does for configuration rejections, an unusable model and a
   context overflow) changes in two ways. For OpenAI it shows the status and the provider's message without the
   error code and parameter, because the OpenAI SDK changed how it words its errors. For OpenAI and Anthropic its
@@ -159,9 +160,9 @@ between minor releases.
 - Sage's MCP client moves from the retired `langchain-mcp-adapters` to `langchain.mcp` on MCP 2 and FastMCP, for
   BloodHound and for servers added with `/mcp connect`. Tools, results and the BloodHound ingest-status read behave
   as before. HTTP MCP servers now connect through httpx2 with the same TLS trust (`certs/bundle.pem` or
-  `SSL_CERT_FILE`). `/mcp connect` now refuses three settings the new client cannot honor, instead of accepting
-  them: `session_kwargs` other than `read_timeout_seconds`, a stdio `encoding` other than UTF-8, and
-  `terminate_on_close: false`.
+  `SSL_CERT_FILE`). `/mcp connect` now refuses two settings the new client cannot honor, instead of accepting
+  them: `session_kwargs` other than `read_timeout_seconds` on an `sse` or `http` server, and
+  `terminate_on_close: false` on an `http` server.
 - In supervised mode, the result the agent receives for an action you reject now starts with LangChain's
   ``User rejected the tool call for `<tool>` with reason:`` before Sage's own message, which is unchanged. Sage
   still records the action as rejected, not executed, and ends the step. A conversation paused on an approval card
@@ -210,7 +211,7 @@ between minor releases.
   does not offer, or a tool download with no pinned source. The proposal is removed with the reason it would have
   met after Accept and goes back to the specialist, so you no longer spend an approval on an action that cannot run.
   When a capability lacks an input, the specialist gets one observation naming each missing input and what would
-  supply it (the proposal, an earlier proved step or you) and may re-pick up to three times in the step; proposing
+  supply it (the proposal, an earlier proved step or you) and may re-pick up to three times in the request; proposing
   the same thing again ends the step, and the step outcome carries the observation. Every check still runs again
   after Accept, and an error in the early check leaves the action to its card.
 - A step the Supervisor sends again, whose bound action already completed in the same supervised request (Sage's
@@ -394,9 +395,9 @@ between minor releases.
 
 ### Upgrade
 
-- New `sage.db` tables are created on first start, with no migration step: goals per channel, request receipts,
-  channel owners, set-aside channels of earlier operations, operation lifetimes and Ghostwriter drafts. The
-  engagement ledger table gains an operation UUID column, added by rebuilding the table on first use.
+- New `sage.db` tables are created when Sage first uses them, with no migration step: goals per channel, request
+  receipts, channel owners, set-aside channels of earlier operations, operation lifetimes and Ghostwriter drafts.
+  The engagement ledger table gains an operation UUID column, added by rebuilding the table on first use.
 - An approval card waiting in a channel that had Autonomous Solve on when you upgrade is closed on the first start
   and is not resent.
 - If you keep an edited `supervisor.md`, merge in its new variables (see Changed).

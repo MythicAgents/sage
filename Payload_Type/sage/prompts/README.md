@@ -68,7 +68,7 @@ The body is rendered with Python's `str.format()`. That means:
 
 | File | Variables available |
 |------|--------------------|
-| `supervisor.md` | `{ghostwriter_agent}`, `{ghostwriter_route}` — empty unless the request offers Ghostwriter reads; then the `offered` line from the frontmatter |
+| `supervisor.md` | `{ghostwriter_agent}`, `{ghostwriter_route}` — empty unless the request offers Ghostwriter reads; then the `offered` line from the frontmatter. `{sandbox_agent}`, `{sandbox_route}` — the frontmatter `default`, or empty when the Sandbox cannot run code in the request's mode. `{mode_limits}` — what each specialist cannot run in this mode |
 | `mythic_operator.md` | `{commands_text}` — installed-payload command reference, auto-injected |
 | `mythic_payload.md` | `{installed_payloads_text}`, `{installed_c2_profiles_text}` |
 | `bloodhound.md` | `{servers_text}` — connected MCP servers + tool preview |
