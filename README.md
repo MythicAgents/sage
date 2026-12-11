@@ -1236,8 +1236,9 @@ Sage 0.5 is deliberately narrow, and its live validation lags its code:
   lab during development; those checks are not a release qualification.
 - **Supervised mode.** Live evidence for objective-led supervised mode comes only from GOAD with an Apollo
   foothold and one model route. Sage proposes and you approve each guarded action, but the quality of its
-  proposals on another engagement is not established. The Supervisor does not yet plan bounded steps: it can hand
-  a specialist the whole objective, so a step runs until one of its limits or an error. A catalog step runs only an
+  proposals on another engagement is not established. Except where Sage chooses the catalog steps toward an objective
+  your message states, the Supervisor does not yet plan bounded steps: it can hand a specialist the whole objective,
+  so a step runs until one of its limits or an error. A catalog step runs only an
   action that current evidence supports; when a specialist proposes one Sage cannot bind, the proposal goes back
   to it with the reason before any card, and a step that keeps proposing it ends.
 - **Auto mode** is experimental and has been exercised only against GOAD; each release's GitHub release notes say
