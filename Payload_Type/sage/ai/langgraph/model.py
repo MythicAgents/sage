@@ -4117,17 +4117,6 @@ class _ExplicitCollectionRouteMiddleware(AgentMiddleware):
         super().__init__()
         self._model = model
 
-    async def _announce(self, message: AIMessage) -> None:
-        """Give Sage's call to the Supervisor's capture callback, as a model's response would be. It carries no usage;
-        like every Supervisor call, its tool card opens when the tool runs."""
-        capture = getattr(self._model, "_capture_callbacks", {}).get("Supervisor")
-        if capture is None:
-            return
-        try:
-            await capture.on_llm_end(LLMResult(generations=[[ChatGeneration(message=message)]]), run_id=uuid4())
-        except Exception as exc:
-            logger.warning(f"explicit-collection route call not captured: {type(exc).__name__}: {exc}")
-
     def wrap_model_call(self, request, handler):
         # Native chat runs the async path; the sync path keeps the Supervisor's own routing.
         return handler(request)
@@ -4143,7 +4132,7 @@ class _ExplicitCollectionRouteMiddleware(AgentMiddleware):
                 return response
             message, answer = converted
             await self._model._show_turn_end_answer(answer)
-        await self._announce(message)
+        await self._model._announce_supervisor_route_call(message)
         return message
 
 
@@ -9025,7 +9014,7 @@ class Model:
         request_id = str(getattr(self._request_contract, "request_id", "") or "")
         inventory = str(plan.get("route_inventory") or "")
         if not inventory:
-            reason = self._explicit_collection_route_tool_refusal("list_callbacks", {}, offered)
+            reason = self._route_tool_refusal("list_callbacks", {}, offered)
             if reason:
                 return self._end_explicit_collection_route(plan, reason)
             plan["route_inventory"] = _route_call_id(request_id, "inventory")
@@ -9049,7 +9038,7 @@ class Model:
             "expected_result": brief.expected_result,
         }
         handoff = "transfer_to_Mythic_Operator"
-        reason = self._explicit_collection_route_tool_refusal(handoff, args, offered)
+        reason = self._route_tool_refusal(handoff, args, offered)
         if reason:
             return self._end_explicit_collection_route(plan, reason)
         plan["route_done"] = True
@@ -9092,7 +9081,7 @@ class Model:
         handoff = "transfer_to_Mythic_Operator"
         args = {"handoff_title": f"Run {substitute.allowed_capabilities[0]}", "handoff_instruction": assignment,
                 **substitute.as_metadata()}
-        if self._explicit_collection_route_tool_refusal(handoff, args, offered):
+        if self._route_tool_refusal(handoff, args, offered):
             return None
         kind, outcome, text = ending
         self._record_foreign_route("turn_end", ("Supervisor", _handoff_brief.HandoffBrief(), "", ""), what,
@@ -9123,8 +9112,101 @@ class Model:
             and not self._autonomous_execution_enabled_for_turn()
         )
 
-    def _explicit_collection_route_tool_refusal(self, name: str, args: dict[str, Any], offered: set[str]) -> str:
-        """Why the Supervisor may not make this call now: not offered to it, or refused by the request contract."""
+    async def _announce_supervisor_route_call(self, message: AIMessage) -> None:
+        """Give a Supervisor call Sage wrote itself to the Supervisor's capture callback, as a model's response would
+        be. It carries no usage; like every Supervisor call, its tool card opens when the tool runs."""
+        capture = getattr(self, "_capture_callbacks", {}).get("Supervisor")
+        if capture is None:
+            return
+        try:
+            await capture.on_llm_end(LLMResult(generations=[[ChatGeneration(message=message)]]), run_id=uuid4())
+        except Exception as exc:
+            logger.warning(f"Sage's Supervisor route call not captured: {type(exc).__name__}: {exc}")
+
+    # --- `/skill <name> <request>` -------------------------------------------------------------------------------
+
+    def _request_skill_pin(self) -> "SkillPin | None":
+        """The skill the installed request contract names (`/skill`), or None."""
+        return getattr(getattr(self, "_request_contract", None), "skill", None)
+
+    def skill_command_package(self, name: Any) -> "_skill_packages.SkillPackage | None":
+        """The package a `/skill` name resolves to in this session's catalog, or None: not listed, or the Supervisor
+        is not offered `activate_skill` (so Sage could not load it the way a model's activation does)."""
+        package = self._skill_catalog_for_session().resolve(name)
+        if package is None or self._skill_activation_middleware("Supervisor") is None:
+            return None
+        return package
+
+    def _pinned_skill_activation(self) -> tuple[str, str, dict[str, Any]] | None:
+        """(name argument, framed text, receipt) for the installed contract's pinned skill, or None when unpinned.
+
+        The name argument is the form that resolves to exactly the pinned package. Raises when the session's
+        verified catalog no longer has that package (a restored or recovered session whose package changed)."""
+        pin = self._request_skill_pin()
+        if pin is None:
+            return None
+        catalog = self._skill_catalog_for_session()
+        for name in (pin.name, f"{pin.source}/{pin.name}"):
+            package = catalog.resolve(name)
+            if package is not None and (package.source, package.name, package.digest) == (
+                    pin.source, pin.name, pin.digest):
+                text, receipt = _skill_activation.activate(catalog, name)
+                return name, text, receipt
+        raise RuntimeError(f"the skill this request named (`{pin.name}`) is no longer the verified package")
+
+    async def _skill_command_opening_call(self, request: Any) -> AIMessage | None:
+        """Sage's own `activate_skill` call for a `/skill` request, at the Supervisor's first model call; else None.
+
+        Once per request: none when this request's call is already in the Supervisor's messages (an approval resume,
+        a restored checkpoint) or was already made. It runs through the real tool node, turn authority and the
+        receipt card, exactly as a model's activation does."""
+        pin = self._request_skill_pin()
+        contract = getattr(self, "_request_contract", None)
+        if pin is None or contract is None:
+            return None
+        request_id = str(contract.request_id)
+        call_id = _route_call_id(request_id, "skill")
+        if getattr(self, "_skill_command_activated", "") == request_id:
+            return None
+        self._skill_command_activated = request_id
+        messages = _agent_state_messages(getattr(request, "state", None))
+        if any(isinstance(message, AIMessage) and any(str(call.get("id") or "") == call_id
+                                                      for call in message.tool_calls or [])
+               for message in messages):
+            return None
+        name, _text, _receipt = self._pinned_skill_activation()
+        args = {"name": name}
+        offered = {_offered_tool_name(tool) for tool in getattr(request, "tools", None) or []}
+        reason = self._route_tool_refusal(_skill_activation.SKILL_TOOL_NAME, args, offered)
+        if reason:
+            logger.warning(f"🧩 [skills] /skill {pin.name} not loaded by Sage: {reason}")
+            return None
+        logger.info(f"🧩 [skills] /skill {pin.name}: Sage loads the skill before the Supervisor's first model call")
+        message = _route_message(_skill_activation.SKILL_TOOL_NAME, args, call_id, "skill", source="skill_command")
+        await self._announce_supervisor_route_call(message)
+        return message
+
+    async def _emit_skill_command_card(self) -> None:
+        """For a `/skill` request the controller runs: show the activation's receipt card once, as the Supervisor's
+        activation does. The text itself travels in each frontier policy request (`_controller_llm_policy_decide`)."""
+        activation = self._pinned_skill_activation()
+        contract = getattr(self, "_request_contract", None)
+        if activation is None or contract is None:
+            return
+        name, _text, receipt = activation
+        await self._emit_tool_use_card(
+            tool_call_id=_route_call_id(str(contract.request_id), "skill"),
+            tool_name=_skill_activation.SKILL_TOOL_NAME,
+            status="completed",
+            complete=True,
+            arguments_present=True,
+            arguments={"name": name},
+            result_preview=_skill_activation.card_preview(receipt),
+        )
+
+    def _route_tool_refusal(self, name: str, args: dict[str, Any], offered: set[str]) -> str:
+        """Why the Supervisor may not make this Sage-written call now: not offered to it, or refused by the request
+        contract. Shared by the explicit-collection route and the `/skill` activation."""
         if name not in offered:
             return f"{name} is not offered to the Supervisor"
         refused = self._request_contract_block_reason(name, args)
@@ -15323,6 +15405,10 @@ class Model:
         steer = str(getattr(self, "_controller_hitl_operator_steer", "") or "").strip()
         if steer and self._controller_hitl_enabled():
             request = {**request, "operator_steering": steer}
+        # A `/skill` request: the named skill's framed text, on every policy call of the request, in every lane.
+        activation = self._pinned_skill_activation()
+        if activation is not None:
+            request = {**request, "operator_skill": activation[1]}
         # Descriptive context only, from one snapshot read now: the candidate schema, normalized executable state and
         # deterministic frontier stay authoritative. The controller has no tool loop, so no tool is advertised.
         try:
@@ -15821,6 +15907,7 @@ class Model:
         authority = authority_from_request_contract(contract)
         if not authority.is_autonomous_objective or self.mode != "auto":
             raise RuntimeError("controller recovery requires autonomous request authority")
+        self._pinned_skill_activation()  # a `/skill` run resumes only with the exact package it named
         self._install_turn_authority(authority)
         objective = str(saved["objective"])
         self._seed_autonomous_objective(objective)
@@ -17742,11 +17829,10 @@ class Model:
         chat stays on the snapshot it started with. A new or restored chat verifies the packages again."""
         catalog = getattr(self, "_skill_catalog", None)
         if catalog is None:
-            try:
-                catalog = _skill_packages.load_catalog_from_env(include_first_party=False)
-            except Exception as exc:  # never break a graph build; an unusable configuration admits nothing
-                logger.warning(f"🧩 [skills] catalog unavailable ({type(exc).__name__}); no skills this session")
-                catalog = _skill_packages.SkillCatalog(config_error=type(exc).__name__)
+            # Never breaks a graph build; an unusable configuration admits nothing.
+            catalog = _skill_packages.load_session_catalog()
+            if catalog.config_error and not catalog.packages:
+                logger.warning(f"🧩 [skills] catalog unavailable ({catalog.config_error}); no skills this session")
             self._skill_catalog = catalog
             if catalog.packages or catalog.rejected:
                 logger.info(
@@ -17763,7 +17849,8 @@ class Model:
         catalog = self._skill_catalog_for_session()
         if not catalog.listed:
             return None
-        return _skill_activation.SkillActivationMiddleware(catalog)
+        opening = self._skill_command_opening_call if agent_name == "Supervisor" else None
+        return _skill_activation.SkillActivationMiddleware(catalog, opening_call=opening)
 
     # Agent definitions
     def _generalist_agent(self):
@@ -19748,8 +19835,12 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         if await self._run_requested_account_refusal_turn():
             return ""
 
+        # A `/skill` request always runs its turn with the skill loaded: the two shortcuts below answer without it.
+        skill_pinned = self._request_skill_pin() is not None
+
         if (
-            _looks_like_scoped_callback_inventory_prompt(prompt)
+            not skill_pinned
+            and _looks_like_scoped_callback_inventory_prompt(prompt)
             and not self._request_contract_block_reason("list_callbacks")
         ):
             logger.info("Scoped callback inventory prompt routed to one deterministic list_callbacks read")
@@ -19765,7 +19856,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         ):
             return ""
 
-        if self._looks_like_casual_greeting(prompt):
+        if not skill_pinned and self._looks_like_casual_greeting(prompt):
             logger.info("Casual greeting routed to one tool-free Generalist turn")
             return await self._run_generalist_only_turn(prompt)
 
@@ -19779,6 +19870,7 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         # Interactive approval replies are handled above before a fresh solve is seeded.
         if self._should_use_controller(is_interactive, prompt):
             try:
+                await self._emit_skill_command_card()
                 return await self._run_autonomous_controller(effective_objective)
             except asyncio.CancelledError:
                 # A cancel is usually `request_stop()` cancelling the task, which labels the reason.

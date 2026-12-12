@@ -30,6 +30,17 @@ between minor releases.
   `skills/sage-skill-packages/scripts/skill_package.py` in the repository inspects, signs and verifies a package
   offline. A Mythic reinstall of Sage replaces the service directory, so keep a copy of your skills, `trust.yaml` and
   `reviews.yaml`.
+- **`/skill <name> <request>`.** Runs the request with one available skill already loaded, in Conversation,
+  Supervised, a supervised channel with a goal, and auto. Name the skill exactly as `/skills` lists it, or as
+  `<source>/<name>`; the request is what follows the name and is handled as if you had typed it alone, except that it
+  always runs a model turn (a greeting or a callback-list question is not answered by a shortcut). Sage loads the
+  skill itself before the model's first step, and shows the same activation card. In Conversation and Supervised the
+  Supervisor starts with the skill's instructions; with a goal and in auto the step-choosing model reads them on every
+  step of that request. Workers do not inherit it. Later requests do not load it again; in Conversation and Supervised
+  what was loaded stays in the chat's history like any earlier tool result. A name that is not an available skill
+  (unknown, waiting for review, refused, a different case or a path) ends the request with a message listing the
+  available skills, without any model call; `/skill` without a request shows its usage. The command adds no tool,
+  approval or scope.
 
 ## [0.5.0] - 2026-12-12
 

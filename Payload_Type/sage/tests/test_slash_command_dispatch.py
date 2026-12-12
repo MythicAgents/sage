@@ -64,8 +64,13 @@ _DECLARED_DISPATCH_SCENARIOS = [
 ]
 
 
+# `/skill <name> <request>` is declared but never dispatched here: it runs the request as a model turn with the skill
+# loaded (tests/test_skill_command.py covers its refusals, which also end without a model).
+_TURN_COMMANDS = {"skill"}
+
+
 def test_dispatch_scenarios_cover_every_declared_slash():
-    assert {name for name, _handler in _DECLARED_DISPATCH_SCENARIOS} == {
+    assert {name for name, _handler in _DECLARED_DISPATCH_SCENARIOS} | _TURN_COMMANDS == {
         command.Name for command in slash.SAGE_SLASH_COMMANDS
     }
 

@@ -12,7 +12,7 @@ digest, provenance, review) with no body. The tool-use card in Mythic shows only
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.tools import StructuredTool
@@ -116,6 +116,19 @@ def build_activate_skill_tool(catalog: SkillCatalog) -> StructuredTool:
     )
 
 
+SKILL_COMMAND_USAGE = (
+    "Usage: `/skill <name> <request>` runs the request with one operator-added skill already loaded; `/skills` lists "
+    "them. No request was run."
+)
+
+
+def skill_command_refusal(catalog: SkillCatalog, name: Any) -> str:
+    """The fixed answer to `/skill` naming anything the session catalog does not resolve: no model call follows."""
+    available = ", ".join(f"`{package.name}`" for package in catalog.listed) or "none"
+    return (f'`/skill` refused: "{_echo(name)}" is not an available skill. Available skills: {available}. '
+            "No request was run.")
+
+
 def card_preview(artifact: Any) -> str:
     """The tool-use card's text for an activation: the receipt only, never the body."""
     if isinstance(artifact, dict):
@@ -124,11 +137,33 @@ def card_preview(artifact: Any) -> str:
     return json.dumps({"skill_activation": "no receipt"})
 
 
-class SkillActivationMiddleware(AgentMiddleware):
-    """Registers ``activate_skill`` for one agent over one session's verified catalog. No model-call hooks: the
-    catalog travels in the tool's description, and authority checks stay where they are."""
+# Given one model call's request (its offered tools and agent state), return Sage's own activation call for a request
+# that named a skill with `/skill`, or None to let the provider answer.
+OpeningCall = Callable[[Any], Awaitable[Any]]
 
-    def __init__(self, catalog: SkillCatalog):
+
+class SkillActivationMiddleware(AgentMiddleware):
+    """Registers ``activate_skill`` for one agent over one session's verified catalog. The catalog travels in the
+    tool's description, and authority checks stay where they are.
+
+    ``opening_call`` is set for the Supervisor only. For a request the operator started with `/skill <name>`, it
+    answers the Supervisor's model call with Sage's own ``activate_skill`` call for that exact name, once per request,
+    so the skill is loaded through the real tool, authority and card path before the provider's first call. Every
+    other model call, and every call of an agent without the hook, goes to the provider untouched."""
+
+    def __init__(self, catalog: SkillCatalog, *, opening_call: OpeningCall | None = None):
         super().__init__()
         self.catalog = catalog
         self.tools = [build_activate_skill_tool(catalog)]
+        self._opening_call = opening_call
+
+    def wrap_model_call(self, request, handler):
+        # Native chat runs the async path; the sync path never makes Sage's call.
+        return handler(request)
+
+    async def awrap_model_call(self, request, handler):
+        if self._opening_call is not None:
+            message = await self._opening_call(request)
+            if message is not None:
+                return message
+        return await handler(request)

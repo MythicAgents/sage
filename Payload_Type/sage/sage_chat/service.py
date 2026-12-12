@@ -141,6 +141,7 @@ from .session import (
     stamp_request_receipt,
     update_channel_session_record,
 )
+from .skill_command import is_skill_command, resolve_skill_command
 from .slash import handle_slash, looks_like_tool_inventory_prompt, render_tool_inventory
 from .streaming import ChatStreamEmitter
 from .watcher_control import WatcherControlBoundaryError
@@ -536,8 +537,10 @@ def _build_request_contract(
     model: Any,
     *,
     has_input_response: bool,
+    skill: Any = None,
 ):
-    """Compile the request contract from typed native transport/session fields only."""
+    """Compile the request contract from typed native transport/session fields only. ``skill`` is the package pin a
+    `/skill` request resolved; an approval response keeps the paused request's contract, pin included."""
     try:
         from ai.langgraph.request_contract import (
             RequestContract,
@@ -576,7 +579,20 @@ def _build_request_contract(
         goal=getattr(model, "_request_goal", None),
         intent=RequestIntent.CONTINUE if has_input_response else None,
         parent_request_id=parent_request_id,
+        skill=skill,
     )
+
+
+def _saved_skill_pin(binding: Any) -> Any:
+    """The `/skill` pin of a saved controller run's contract payload, or None. A malformed pin raises ValueError."""
+    try:
+        from ai.langgraph.request_contract import SkillPin
+    except ImportError:  # pragma: no cover
+        from ..ai.langgraph.request_contract import SkillPin  # type: ignore
+    payload = binding.get("request_contract_payload") if isinstance(binding, dict) else None
+    if not isinstance(payload, dict) or "skill" not in payload:
+        return None
+    return SkillPin.from_payload(payload["skill"])
 
 
 def _unrun_approved_tools(model: Any, event_ids: tuple[str, ...], call_ids: set[str]) -> list[str]:
@@ -1870,6 +1886,10 @@ class SageChat(Chat):
         """Construct and initialize one channel Model; a restore passes its stored generation, and a settings
         change passes the running chat's verified skill catalog, bound before the graph is built."""
         model = await self._construct_model(kwargs)
+        if skill_catalog is None:
+            # A `/skill` request on a channel with no session resolved its name against this catalog: the new chat
+            # starts on that same verified snapshot.
+            skill_catalog = getattr(request, "_sage_skill_catalog", None)
         if skill_catalog is not None:
             model._skill_catalog = skill_catalog
         model._chat_request_config_signature = config_signature
@@ -2829,8 +2849,12 @@ class SageChat(Chat):
         assessment_finding_id = assess_finding_id(prompt)
 
         async def _serialized_handler(turn) -> dict[str, Any] | None:
+            nonlocal prompt
             model: Any | None = None
             native_response_text = ""
+            # `/skill <name> <request>`: the command resolved below, and the pin its contract carries.
+            skill_command = None
+            skill_pin = None
             # Before any saved channel state is read: which Mythic operation lifetime owns it. Model-free commands
             # that never restore a session (below) still run in a channel whose saved chat cannot be linked.
             entry_slash = str(getattr(getattr(request, "SlashCommand", None), "Name", "") or "").lower().lstrip("/")
@@ -2883,6 +2907,11 @@ class SageChat(Chat):
                         except ImportError:  # pragma: no cover
                             from ..ai.langgraph.controller_recovery import binding_digest
                         saved_binding = recovery_state.get("binding") or {}
+                        try:
+                            skill_pin = _saved_skill_pin(saved_binding)
+                        except ValueError:
+                            skill_pin = None
+                            saved_binding = {}
                         resolved_kwargs = build_model_kwargs(request)
                         resolved_signature = _model_config_signature(
                             resolved_kwargs, build_bloodhound_env(request)
@@ -2893,6 +2922,7 @@ class SageChat(Chat):
                                 # Auto's contract carries no goal: its prompt is the objective.
                                 SimpleNamespace(mode=resolved_kwargs["mode"], _request_goal=None),
                                 has_input_response=False,
+                                skill=skill_pin,
                             ),
                             request_id=str(recovery_state["original_request_id"]),
                         )
@@ -3032,7 +3062,30 @@ class SageChat(Chat):
                 existing = await self._rotate_auth_changed_session(request, existing)
                 if existing is not None:
                     await self._refresh_auth_context(existing, request)
-                if await handle_slash(self, request, existing, f"slash:{request.RequestID}"):
+                if is_skill_command(slash):
+                    # Not a model-free command: it runs the request as a turn with the named skill loaded. The name
+                    # resolves against the catalog the turn's chat uses: the running session's, or, for a channel with
+                    # no session, one catalog loaded now that the new chat starts with (`_build_model`).
+                    if existing is not None and callable(getattr(existing, "skill_command_package", None)):
+                        catalog = existing._skill_catalog_for_session()
+                        skill_command = resolve_skill_command(slash, catalog, resolve=existing.skill_command_package)
+                    else:
+                        try:
+                            from ai.langgraph.skill_packages import load_session_catalog
+                        except ImportError:  # pragma: no cover
+                            from ..ai.langgraph.skill_packages import load_session_catalog  # type: ignore
+                        catalog = load_session_catalog()
+                        request._sage_skill_catalog = catalog
+                        skill_command = resolve_skill_command(slash, catalog)
+                    if skill_command.refusal:
+                        await self.send_complete(request, turn.response_key, content=skill_command.refusal,
+                                                 complete_request=True)
+                        if first_channel_claim and existing_at_entry is None:
+                            await self._mark_if_never_built(request)
+                        return None
+                    # Every consumer from here on reads the request as if it had been typed plainly.
+                    prompt = skill_command.request
+                elif await handle_slash(self, request, existing, f"slash:{request.RequestID}"):
                     if existing is not None:
                         # `/mode` changes routing outside Mythic's stored config; keep it restorable.
                         await self._persist_session_settings(request, existing)
@@ -3048,6 +3101,21 @@ class SageChat(Chat):
                 if existing_at_entry is None:
                     await self._mark_if_never_built(request)
                 raise
+            if skill_command is not None:
+                bound = (model.skill_command_package(skill_command.name)
+                         if callable(getattr(model, "skill_command_package", None)) else None)
+                wanted = skill_command.package
+                if bound is None or (bound.source, bound.name, bound.digest) != (
+                        wanted.source, wanted.name, wanted.digest):
+                    from ai.langgraph.skill_activation import skill_command_refusal
+                    await self.send_complete(
+                        request, turn.response_key,
+                        content=skill_command_refusal(model._skill_catalog_for_session(), skill_command.name),
+                        complete_request=True,
+                    )
+                    return None
+                from ai.langgraph.request_contract import SkillPin
+                skill_pin = SkillPin(name=bound.name, source=bound.source, digest=bound.digest)
             held_model = str(getattr(model, "_held_change_model", "") or "")
             if held_model:
                 model._held_change_model = ""
@@ -3160,6 +3228,7 @@ class SageChat(Chat):
                 request,
                 model,
                 has_input_response=has_input_response,
+                skill=skill_pin,
             )
             if recovery_state is not None:
                 try:

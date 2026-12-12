@@ -68,6 +68,10 @@ SAGE_SLASH_COMMANDS = [
         Description="Show the operator-added skills a new chat would load, with source, digest, provenance and review: /skills.",
     ),
     ChatSlashCommandDefinition(
+        Name="skill",
+        Description="Run a request with one operator-added skill already loaded: /skill <name> <request>.",
+    ),
+    ChatSlashCommandDefinition(
         Name="mode",
         Description="Show or set whether actions need approval: /mode [conversation|supervised|auto].",
     ),
@@ -1229,7 +1233,7 @@ async def handle_slash(chat: Any, request: ChatRequest, model: Any, response_key
     else:
         text = (
             "Unknown Sage slash command. Available commands: `/findings`, `/watcher`, `/state`, "
-            "`/report [identity|ghostwriter [check]]`, `/list`, `/tools`, `/skills`, `/mode`, `/goal`, `/model`, `/stop`, `/mcp`, `/bloodhound`, "
+            "`/report [identity|ghostwriter [check]]`, `/list`, `/tools`, `/skills`, `/skill <name> <request>`, `/mode`, `/goal`, `/model`, `/stop`, `/mcp`, `/bloodhound`, "
             "`/sandbox`, and `/acp`."
         )
     await chat.send_complete(request, response_key, content=text, complete_request=True)

@@ -836,6 +836,15 @@ def load_catalog_from_env(environ: Mapping[str, str] | None = None, *,
     return load_catalog(config, include_first_party=include_first_party)
 
 
+def load_session_catalog() -> SkillCatalog:
+    """The catalog one chat session verifies when it starts: operator packages only. Never raises: an unusable
+    configuration admits nothing, and ``config_error`` names the exception type."""
+    try:
+        return load_catalog_from_env(include_first_party=False)
+    except Exception as exc:
+        return SkillCatalog(config_error=type(exc).__name__)
+
+
 # --- first-party knowledge in the same view --------------------------------------------------------------------------
 
 

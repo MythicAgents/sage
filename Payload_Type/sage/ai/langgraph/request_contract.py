@@ -646,6 +646,33 @@ class StopCondition:
 
 
 @dataclass(frozen=True)
+class SkillPin:
+    """The operator skill a `/skill <name> <request>` request runs with: the exact package identity Sage resolved.
+
+    Identity only, never the skill's text. The digest binds the request to the verified snapshot the operator named,
+    so an approval, a restore or a recovery of the same request can only continue with that exact package."""
+
+    name: str
+    source: str
+    digest: str
+
+    def __post_init__(self) -> None:
+        for field_name in ("name", "source", "digest"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value or value != value.strip():
+                raise ValueError(f"skill {field_name} must be a non-empty string without surrounding whitespace")
+
+    def to_payload(self) -> dict[str, str]:
+        return {"name": self.name, "source": self.source, "digest": self.digest}
+
+    @classmethod
+    def from_payload(cls, payload: Any) -> "SkillPin":
+        if not isinstance(payload, Mapping) or set(payload) != {"name", "source", "digest"}:
+            raise ValueError("skill pin payload has an invalid schema")
+        return cls(name=payload["name"], source=payload["source"], digest=payload["digest"])
+
+
+@dataclass(frozen=True)
 class RequestContract:
     request_id: str
     revision: int
@@ -657,8 +684,12 @@ class RequestContract:
     prohibited_actions: tuple[ActionSelector, ...] = ()
     parent_request_id: str = ""
     schema_version: int = SCHEMA_VERSION
+    # Set only by `/skill <name> <request>`; absent from the payload otherwise, so no other contract's digest changes.
+    skill: SkillPin | None = None
 
     def __post_init__(self) -> None:
+        if self.skill is not None and not isinstance(self.skill, SkillPin):
+            raise ValueError("skill must be a SkillPin")
         object.__setattr__(
             self,
             "request_id",
@@ -704,7 +735,7 @@ class RequestContract:
         return self.intent == RequestIntent.STOP
 
     def to_payload(self) -> dict[str, Any]:
-        return {
+        payload = {
             "schema_version": self.schema_version,
             "request_id": self.request_id,
             "revision": self.revision,
@@ -720,6 +751,9 @@ class RequestContract:
             ],
             "parent_request_id": self.parent_request_id,
         }
+        if self.skill is not None:
+            payload["skill"] = self.skill.to_payload()
+        return payload
 
     @classmethod
     def from_payload(cls, payload: Any) -> "RequestContract":
@@ -735,7 +769,7 @@ class RequestContract:
             "schema_version", "request_id", "revision", "lane", "intent", "scope",
             "stop_condition", "requested_actions", "prohibited_actions", "parent_request_id",
         }
-        if set(payload) != expected_keys:
+        if set(payload) not in (expected_keys, expected_keys | {"skill"}):
             raise ValueError("request contract payload has an invalid schema")
         scope = payload["scope"]
         stop = payload["stop_condition"]
@@ -768,6 +802,7 @@ class RequestContract:
             prohibited_actions=tuple(ActionSelector(**dict(item)) for item in prohibited),
             parent_request_id=payload["parent_request_id"],
             schema_version=payload["schema_version"],
+            skill=SkillPin.from_payload(payload["skill"]) if "skill" in payload else None,
         )
         if _canonical_json(contract.to_payload()) != _canonical_json(payload):
             raise ValueError("request contract payload does not round-trip")
@@ -953,10 +988,12 @@ def build_request_contract(
     callback_ids: tuple[str, ...] = (),
     targets: tuple[str, ...] = (),
     parent_request_id: Any = "",
+    skill: SkillPin | None = None,
 ) -> RequestContract:
     """Build authority from typed transport/session fields only.
 
-    There is intentionally no ``prompt`` or classifier parameter.
+    There is intentionally no ``prompt`` or classifier parameter. ``skill`` is the package a `/skill` request named,
+    resolved by Sage before the contract exists; it grants nothing.
     """
     normalized_mode = _required_text(str(mode), "mode").casefold()
     goal = _coerce_request_goal(goal)
@@ -1002,6 +1039,7 @@ def build_request_contract(
             str(parent_request_id) if parent_request_id is not None else "",
             "parent_request_id",
         ),
+        skill=skill,
     )
 
 
