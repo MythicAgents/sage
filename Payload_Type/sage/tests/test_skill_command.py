@@ -248,10 +248,15 @@ def _sage_skill_calls(messages) -> list[AIMessage]:
                     for call in m.tool_calls or [])]
 
 
+# SYNTHETIC: Mythic e59fb177 re-parses the line after `@alias` expansion (`chat_webhook.go:362-369`), so an
+# expanded body reaches Sage inside the argument, inner newlines kept.
+ALIAS_BODY = "Scope: the file server only.\nReport the mount points you find."
+
 _FORMS = {
     "exact": f"{SKILL_NAME} {QUESTION}",
     "qualified": f"skills/{SKILL_NAME} {QUESTION}",
     "newline": f"{SKILL_NAME}\n{QUESTION}",
+    "alias-expanded": f"{SKILL_NAME} {QUESTION}\n{ALIAS_BODY}",
 }
 
 
@@ -268,7 +273,7 @@ def test_sage_loads_the_skill_before_the_first_provider_call(skills_dir, monkeyp
     results = _activation_results(first)
     assert len(results) == 1 and MARKER in results[0].content, "the skill text was not in the first provider input"
     operator = _operator_inputs(first)
-    assert [m.content for m in operator] == [QUESTION], [m.content for m in operator]
+    assert [m.content for m in operator] == [_FORMS[form].split(None, 1)[1]], [m.content for m in operator]
     assert "/skill" not in _all_text(first), "the /skill prefix reached the model"
     calls = _sage_skill_calls(first)
     assert len(calls) == 1 and calls[0].additional_kwargs.get("_sage_generated"), "the activation was not Sage's"
