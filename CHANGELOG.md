@@ -361,6 +361,12 @@ between minor releases.
   gateway or server that refuses the schema reports "the model route refused the request (HTTP 400)". Drafts belong
   to the operation and report, so run `/report ghostwriter` from a channel of the same operation that uses one of
   those three providers. Ghostwriter questions in chat work with every provider.
+- **Mythic service agents in Sage's operation.** A Mythic service agent, such as Mythic's own Ghostwriter agent,
+  builds no payload and creates a callback that stands for an outside service rather than a compromised host. Sage
+  lists an operation's callbacks without checking their agent type, so it may treat such a callback as a target
+  foothold and record its integrity level as access. Install service agents in a different Mythic operation from
+  the one Sage works in; Sage reads only its own operation's callbacks. Sage's Ghostwriter features do not use that
+  agent.
 - **Dependency vulnerabilities.** `orjson` 3.13.0, which Phoenix, LangSmith and the LangGraph SDK install, has
   four published advisories (a hash collision in `orjson.loads()` that can substitute one JSON object key for
   another, a use-after-free in `orjson.loads()` on a released `memoryview`, and two heap buffer overflows in

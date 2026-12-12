@@ -1255,7 +1255,8 @@ Sage 0.5 is deliberately narrow, and its live validation lags its code:
 - **Known issues.** See the [CHANGELOG](CHANGELOG.md) for each release's known issues. As of 0.5.0 these include
   SQLite locking on the bind-mounted service directory under macOS Docker Desktop and OrbStack (see [SQLite on macOS
   Docker Desktop / OrbStack](#sqlite-on-macos-docker-desktop--orbstack)), dependency advisories in `orjson` with no
-  fixed release yet, Ghostwriter drafting only on the OpenAI, LiteLLM Gateway and Custom providers, supervised
+  fixed release yet, Ghostwriter drafting only on the OpenAI, LiteLLM Gateway and Custom providers, Mythic service
+  agents (such as Mythic's Ghostwriter agent) whose callbacks Sage may treat as target footholds, supervised
   closings that claim a result in plain prose with no step behind it (only Sage's own report forms are withheld),
   repeated collection proposals and empty delegations that end in the no-progress stop, request endings reported as
   "not terminal" or as errors when a task's output arrives only at handback or a delegation was interrupted, the
