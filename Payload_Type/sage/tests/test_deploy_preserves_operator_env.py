@@ -115,3 +115,34 @@ def test_shipped_codex_worker_env_is_credential_free_and_never_in_an_image():
     worker_ignore = (REPO_ROOT / "Payload_Type" / "sage" / "container" / "codex" / ".dockerignore").read_text(
         encoding="utf-8").splitlines()
     assert "**/.env" in sage_ignore and ".env" in worker_ignore
+
+
+def test_a_code_sync_keeps_the_operators_skills_and_refreshes_the_shipped_readme(deployment, tmp_path: Path):
+    """Operator skills are operator-owned like `.env`: a real `rsync -a --delete` with the sync's own excludes keeps
+    every package, signature, trust list and review record in the installed `skills/` folder."""
+    import shutil
+    import subprocess
+
+    if shutil.which("rsync") is None:
+        pytest.skip("rsync is not installed")
+    source, destination = tmp_path / "source", tmp_path / "installed"
+    (source / "skills").mkdir(parents=True)
+    (source / "skills" / "README.md").write_text("the new shipped readme")
+    kept = {
+        "skills/team-notes/SKILL.md": "---\nname: team-notes\ndescription: d\n---\nbody\n",
+        "skills/team-notes/references/r.md": "reference",
+        "skills/team-notes.sig": "{}",
+        "skills/trust.yaml": "keys: []\n",
+        "skills/reviews.yaml": "reviews: []\n",
+    }
+    for relative, text in {**kept, "skills/README.md": "old readme"}.items():
+        path = destination / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    command = ["rsync", "-a", "--delete"]
+    for pattern in deployment._SYNC_EXCLUDES:
+        command += ["--exclude", pattern]
+    subprocess.run([*command, f"{source}/", f"{destination}/"], check=True, capture_output=True)
+    for relative, text in kept.items():
+        assert (destination / relative).read_text() == text, relative
+    assert (destination / "skills" / "README.md").read_text() == "the new shipped readme"

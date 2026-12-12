@@ -120,6 +120,10 @@ _SYNC_EXCLUDES = (
     # `.sage_engagement_<stamp>`, and `--delete` would try to unlink those sealed files too, which
     # fails the sync just as hard as overwriting them.
     ".sage_engagement*",
+    # Operator skills are OPERATOR-OWNED like `.env`: the packages, their detached signatures, the trust list and the
+    # review records an operator put in the installed `skills/` folder survive a code sync. Only the shipped
+    # README is synced.
+    "/skills/*/", "/skills/*.sig", "/skills/trust.yaml", "/skills/reviews.yaml",
     # The optional coding-agent worker's live socket directory (`/acp`). The worker container bind-mounts
     # it, so deleting it on a deploy would leave the worker listening on an unlinked directory.
     ".sage_acp",
