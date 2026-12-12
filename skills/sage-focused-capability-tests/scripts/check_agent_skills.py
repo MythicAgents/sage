@@ -27,6 +27,9 @@ Any approval card is rejected at once. Every file the check staged is removed at
   run --run-file F --plan PLAN --phoenix-db P --route-file R [--dry-run]
       Once. Budgets: 10 model calls, 150,000 tokens, 15 minutes, no retry. Captures Mythic's requests with their rows,
       tasks, payloads and every Phoenix span after the baselines into the run file, then removes what it staged.
+  operation --run-file F (--prepare NAME | --restore)
+      Creates the operation NAME if it does not exist (it must hold no callback) and makes it this Mythic account's
+      current operation, recording the previous one; --restore switches the account back.
   verify --run-file F
       Reads the capture once, from the run file alone.
   export-fixture --run-file F --out PATH
@@ -118,6 +121,13 @@ query SageSkillsTasks($after: Int!) {
 }
 """
 PAYLOADS_QUERY = "query SageSkillsPayloads($after: Int!) { payload(where: {id: {_gt: $after}}) { id } }"
+OPERATION_BY_NAME = ("query SageSkillsOperationByName($name: String!) { operation(where: {name: {_eq: $name}, "
+                     "deleted: {_eq: false}}) { id } }")
+OPERATOR_BY_NAME = "query SageSkillsOperator($name: String!) { operator(where: {username: {_eq: $name}}) { id } }"
+CREATE_OPERATION = ("mutation SageSkillsCreateOperation($name: String!) { createOperation(name: $name) "
+                    "{ status error operation_id } }")
+SWITCH_OPERATION = ("mutation SageSkillsSwitchOperation($uid: Int!, $op: Int!) { updateCurrentOperation(user_id: $uid, "
+                    "operation_id: $op) { status error } }")
 CALLBACKS_QUERY = "query SageSkillsCallbacks($op: Int!) { callback(where: {operation_id: {_eq: $op}}) { id } }"
 
 
@@ -787,12 +797,12 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
     try:
         run["staged"] = stage(skills)
         _save(run_path, run)
-        metadata = nc.canary_ai_metadata(max_steps=20, session_mode="conversation")
-        config = metadata["config"]
-        if config.get("model") != route["MODEL"] or hashlib.sha256(
-                str(config.get("API_ENDPOINT") or "").encode()).digest() != hashlib.sha256(
-                route["API_ENDPOINT"].encode()).digest():
-            raise RuntimeError("channel route differs from the plan's route file")
+        # The plan's route only: provider, model and endpoint from the route file, and no API_KEY in the channel, so the
+        # installed .env.local key is the credential the container sends.
+        metadata = _dep().channel_config(route, "conversation")
+        metadata["config"]["max_steps"] = 20
+        if any(key.upper().endswith("API_KEY") for key in metadata["config"]):
+            raise RuntimeError("the channel config would carry a key")
         created = await nc.create_locked_channel(client, name=f"agent-skills-{time.strftime('%Y%m%d%H%M%S')}",
                                                  description="Agent skills live check", metadata=metadata)
         run["ids"].update(channel_id=int(created["chat_channel_id"]), channel_created=True)
@@ -827,6 +837,45 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
         _save(run_path, run)
     return {"stopped": run["run"]["stopped"], "spent": run["run"].get("spent"), "ids": run["ids"],
             "cleanup": run.get("cleanup")}
+
+
+async def cmd_operation(client: Any, run: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    """Make the check's own operation (no callback) current for this Mythic account, or switch the account back."""
+    base = _base()
+    username = str(getattr(client, "username", "") or "")
+    operators = (await base._query(client, OPERATOR_BY_NAME, name=username)).get("operator") or []
+    if len(operators) != 1:
+        raise SystemExit("cannot resolve this Mythic account's operator id")
+    user_id = int(operators[0]["id"])
+    record = run.setdefault("operation", {})
+    if args.restore:
+        previous = record.get("previous")
+        if not previous:
+            raise SystemExit("this run file has no previous operation to restore")
+        switched = (await base._query(client, SWITCH_OPERATION, uid=user_id, op=int(previous))).get(
+            "updateCurrentOperation") or {}
+        record["restored"] = {"to": int(previous), "status": switched.get("status"), "at": time.time()}
+        return record
+    current = int(client.current_operation_id)
+    found = (await base._query(client, OPERATION_BY_NAME, name=args.prepare)).get("operation") or []
+    if found:
+        operation_id, created = int(found[0]["id"]), False
+    else:
+        made = (await base._query(client, CREATE_OPERATION, name=args.prepare)).get("createOperation") or {}
+        if made.get("status") != "success":
+            raise SystemExit(f"createOperation failed: {made.get('error')}")
+        operation_id, created = int(made["operation_id"]), True
+    callbacks = (await base._query(client, CALLBACKS_QUERY, op=operation_id)).get("callback") or []
+    if callbacks:
+        raise SystemExit("the check's operation has a callback; name a new one")
+    if current != operation_id:
+        record.setdefault("previous", current)
+        switched = (await base._query(client, SWITCH_OPERATION, uid=user_id, op=operation_id)).get(
+            "updateCurrentOperation") or {}
+        if switched.get("status") != "success":
+            raise SystemExit(f"updateCurrentOperation failed: {switched.get('error')}")
+    record.update(name=args.prepare, id=operation_id, created=created, prepared_at=time.time())
+    return record
 
 
 def cmd_verify(run: dict[str, Any]) -> dict[str, Any]:
@@ -880,11 +929,11 @@ async def _main(args: argparse.Namespace) -> int:
         print(json.dumps(cmd_export_fixture(run, Path(args.out))))
         return 0
     client = await _base().nc.login()
-    handler = {"readiness": cmd_readiness, "run": cmd_run}[args.command]
+    handler = {"readiness": cmd_readiness, "run": cmd_run, "operation": cmd_operation}[args.command]
     try:
         result = await handler(client, run, args)
     finally:
-        if args.command == "readiness":
+        if args.command in ("readiness", "operation"):
             _save(run_path, run)
     print(json.dumps(result, indent=2, sort_keys=True, default=str))
     return 0
@@ -894,6 +943,11 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("self-test", help="run the verifier self-tests only (no Mythic, no Phoenix)")
+    operation = sub.add_parser("operation", help="make the check's own operation current, or switch back")
+    operation.add_argument("--run-file", required=True)
+    choice = operation.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--prepare", metavar="NAME", help="create this operation if missing and make it current")
+    choice.add_argument("--restore", action="store_true", help="switch the account back to its previous operation")
     for name in ("readiness", "run", "verify", "export-fixture"):
         command = sub.add_parser(name)
         command.add_argument("--run-file", required=True, help="private owner-only attempt record (JSON)")
