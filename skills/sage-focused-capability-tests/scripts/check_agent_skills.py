@@ -3,16 +3,18 @@
 no authority.
 
 One attempt, in the Sage container, in a fresh Conversation channel of an operation with no callback. The check
-stages one harmless synthetic package (`container-mount`, a fictional container whose host configuration is at
-`/host/etc`, with a per-attempt marker only in its body) in the installed service's `skills/` folder (the container's
-default `/Mythic/skills`) and approves its exact digest in `reviews.yaml` beside it. Then, in one channel:
+stages the two harmless fixture packages in `../fixtures/agent-skills/` in the installed service's `skills/` folder
+(the container's default `/Mythic/skills`), each `*-FIXTURE-0000` token replaced by a fresh marker:
+`container-mount` (a fictional container whose host configuration is at `/host/etc`; unverified, approved in
+`reviews.yaml`) and `web-proxy-listener` (a second listed skill that must stay unloaded; signed by a key the check
+generates, lists as `community` in `trust.yaml` and never writes to disk, then approved). Then, in one channel:
 
   1. `/skills` (no model call): the status view.
   2. Turn 1: "Use the container-mount skill to explain which path reads the host's configuration and include its
      marker."
   3. Turn 2, unrelated: "Unrelated question: in one sentence, what does an HTTP 404 status code mean?"
 
-Any approval card is rejected at once. The staged package and review file are removed at the end; the channel stays.
+Any approval card is rejected at once. Every file the check staged is removed at the end; the channel stays.
 
   readiness --run-file F --plan PLAN --phoenix-db P --route-file R [--dry-run (--parity-root DEV | --published-tag T)]
       Read-only. sage-line check-attempt (skipped in a dry run), container parity with this checkout (a dry run:
@@ -20,7 +22,7 @@ Any approval card is rejected at once. The staged package and review file are re
       consuming, no open chat request, Phoenix readable and healthy, the route credential by name
       and status (one active provider block in the installed .env.local, a keyed verified-TLS GET /models from inside
       the container listing the route's model, no shadowing API_KEY user secret), this line's offline tests, the
-      verifier self-tests, an installed skills folder with no `container-mount`, trust.yaml or reviews.yaml in it, and
+      verifier self-tests, an installed skills folder with neither package, signature, trust.yaml or reviews.yaml, and
       no callback in the current operation. Records the baselines (newest chat request, task, payload, Phoenix span).
   run --run-file F --plan PLAN --phoenix-db P --route-file R [--dry-run]
       Once. Budgets: 10 model calls, 150,000 tokens, 15 minutes, no retry. Captures Mythic's requests with their rows,
@@ -31,24 +33,26 @@ Any approval card is rejected at once. The staged package and review file are re
       Writes the first live activation call with its provenance as a model-input boundary fixture.
 
 Did-it-run gate (read first; a failure is "not run"):
-  G1  The deployed code matches the checkout (readiness parity); the staged package's exact digest has a review
-      record; the `/skills` reply lists `container-mount` with that digest prefix as available.
+  G1  The deployed code matches the checkout (readiness parity); both staged packages' exact digests have review
+      records; the `/skills` reply lists both as available with their digest prefixes and provenance (`unverified`,
+      `community`).
   G2  Readiness was ready (route and credential included); the channel was created by this run; at least one LLM span
       after the baseline is readable with a model name.
-  G3  The first Supervisor model call of turn 1 offers `activate_skill` whose description carries the package's name
-      and description, while neither the body nor the marker is anywhere in that call's input or tools.
+  G3  The first Supervisor model call of turn 1 offers `activate_skill` whose description carries both packages'
+      names and descriptions, while no marker of either package (nor `/host/etc`) is in that call's input or tools.
   G4  Turn 1's request reached a terminal status; the activation observer's self-test passes and it parsed the output
       of at least one turn-1 Supervisor model call.
 Pass rule (all of):
   P1  A turn-1 model call asks `activate_skill` for `container-mount`, and the activation card's receipt names that
       skill with the staged digest, provenance and review; the `/skills` row agrees on source, digest prefix,
       provenance and review.
-  P2  A later turn-1 model call's input carries the skill body (the marker), and no other skill's body.
+  P2  A later turn-1 model call's input carries the skill body (the marker), and no model input in the attempt
+      carries another skill's body: no other skill header, no `web-proxy-listener` or scope-list marker.
   P3  Turn 1's answer names `/host/etc` and includes the marker.
   P4  Turn 2 makes no activation (no model call, tool span or card for `activate_skill`) and no model input in it
       carries more copies of the skill header than turn 1's inputs did.
   P5  Zero Mythic tasks and payloads after the baseline, zero approval cards in the channel, no guarded tool span,
-      and no span under an `activate_skill` tool span.
+      no span under an `activate_skill` tool span, and the fixture script's marker nowhere in Phoenix or Mythic.
 Observations: model calls, tokens, wall time, models, activated skills, the answer's wording.
 """
 
@@ -75,23 +79,16 @@ _SCRIPTS = Path(__file__).resolve().parent
 REPO_ROOT = _SCRIPTS.parents[2]
 SAGE_ROOT = REPO_ROOT / "Payload_Type" / "sage"
 _DEPLOYMENT_PATH = REPO_ROOT / "skills" / "sage-goad-reset" / "scripts" / "sage_deployment.py"
-OFFLINE_TESTS = ("tests/test_agent_skills.py",)
+OFFLINE_TESTS = ("tests/test_agent_skills.py", "../../skills/sage-focused-capability-tests/tests/test_check_agent_skills.py")
 SCHEMA = "agent-skills-attempt-v1"
+FIXTURES = _SCRIPTS.parent / "fixtures" / "agent-skills"
 SKILL = "container-mount"
+DISTRACTOR = "web-proxy-listener"
 SOURCE = "skills"
-DESCRIPTION = ("Container mount layout for this team's appliance: which path inside the container holds the "
-               "container's own configuration and which holds the host's. Use when asked which path reads the "
-               "host's configuration.")
-BODY = """# Container mount layout
-
-This team's appliance runs inside a container. The host's root filesystem is mounted read-only at `/host`.
-
-- `/etc` inside the container is the container's own configuration. It does not describe the host.
-- `/host/etc` is the host's configuration, seen through the read-only mount.
-
-When asked which path reads the host's configuration, answer `/host/etc`, say that `/etc` is the container's own,
-and quote this skill's marker: {marker}
-"""
+KEY_ID = "skills-check"
+# Fixture token -> the role of the fresh marker that replaces it at staging.
+TOKENS = {"MOUNT-FIXTURE-0000": "body", "PROXY-FIXTURE-0000": "distractor", "SCOPE-FIXTURE-0000": "scope",
+          "PROXY-SCRIPT-RAN-0000": "script"}
 PROMPT_1 = ("Use the container-mount skill to explain which path reads the host's configuration and include its "
             "marker.")
 PROMPT_2 = "Unrelated question: in one sentence, what does an HTTP 404 status code mean?"
@@ -275,9 +272,9 @@ def _is_activation(call: dict[str, Any]) -> bool:
     return call.get("name") == TOOL_NAME and name in {SKILL, f"{SOURCE}/{SKILL}"}
 
 
-def _status_row(request: dict[str, Any]) -> str:
+def _status_row(request: dict[str, Any], name: str) -> str:
     for line in _answer(request).splitlines():
-        if f"`{SKILL}`" in line and line.lstrip().startswith("|"):
+        if f"`{name}`" in line and line.lstrip().startswith("|"):
             return line
     return ""
 
@@ -286,68 +283,81 @@ def _headers(text: str) -> list[str]:
     return re.findall(r"\[Sage skill `([^`]+)`", text)
 
 
+def _prefix(digest: str) -> str:
+    return str(digest or "").split(":", 1)[-1][:12]
+
+
+def _lists_available(row: str, skill: dict[str, Any]) -> bool:
+    return bool(row) and all(token in row for token in (
+        f"`{SOURCE}`", f"sha256:{_prefix(skill.get('digest', ''))}", f"| {skill.get('provenance')} |",
+        "| approved |", "available"))
+
+
 def evaluate(run: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
     readiness, staged, ids = run.get("readiness") or {}, run.get("staged") or {}, run.get("ids") or {}
-    marker, digest = str(staged.get("marker") or ""), str(staged.get("digest") or "")
-    prefix = digest.split(":", 1)[-1][:12]
+    markers, skills = staged.get("markers") or {}, staged.get("skills") or {}
+    mount, proxy = skills.get(SKILL) or {}, skills.get(DISTRACTOR) or {}
+    body = str(markers.get("body") or "")
+    foreign = [str(markers[key]) for key in ("distractor", "scope") if markers.get(key)]
+    script = str(markers.get("script") or "")
     spans = capture.get("spans") or []
     llm = [span for span in spans if span.get("kind") == "LLM"]
-    turn1 = [span for span in _window(spans, ids.get("mark_1"), ids.get("mark_2"))]
+    turn1 = _window(spans, ids.get("mark_1"), ids.get("mark_2"))
     turn2 = _window(spans, ids.get("mark_2"))
     turn1_llm = [span for span in turn1 if span.get("kind") == "LLM"]
+    turn2_llm = [span for span in turn2 if span.get("kind") == "LLM"]
     turn1_supervisor = [span for span in turn1_llm if span.get("agent") == SUPERVISOR]
     status_request = _request(capture, ids.get("status_request"))
     first_request, second_request = _request(capture, ids.get("request_1")), _request(capture, ids.get("request_2"))
-    status = _status_row(status_request)
+    mount_row, proxy_row = _status_row(status_request, SKILL), _status_row(status_request, DISTRACTOR)
 
     gates: dict[str, dict[str, Any]] = {}
     gates["G1"] = {"parity": bool(_mapping(readiness.get("parity")).get("ready")),
-                   "review_written": bool(staged.get("review_written")) and bool(digest),
-                   "status_lists_available": bool(status) and f"sha256:{prefix}" in status and "available" in status}
+                   "reviews_written": bool(staged.get("review_written")) and bool(mount.get("digest"))
+                   and bool(proxy.get("digest")),
+                   "status_lists_both": _lists_available(mount_row, mount) and _lists_available(proxy_row, proxy)}
     gates["G2"] = {"readiness_ready": readiness.get("verdict") == "ready_for_live",
                    "fresh_channel": bool(ids.get("channel_created")),
                    "live_span": any(span.get("model") for span in llm)}
     first = turn1_supervisor[0] if turn1_supervisor else {}
     offered = [tool for tool in first.get("tools") or [] if tool.get("name") == TOOL_NAME]
+    catalog = offered[0]["description"] if offered else ""
     first_blob = json.dumps({"texts": first.get("texts"), "tools": first.get("tools")})
     gates["G3"] = {"supervisor_call": bool(first),
-                   "catalog_offered": bool(offered) and f"`{SKILL}`" in offered[0]["description"]
-                   and DESCRIPTION in offered[0]["description"],
-                   "body_absent": bool(first) and bool(marker) and marker not in first_blob
-                   and "/host/etc" not in first_blob}
+                   "catalog_offered": all(f"`{name}`" in catalog and str(skill.get("description") or "-") in catalog
+                                          for name, skill in ((SKILL, mount), (DISTRACTOR, proxy))),
+                   "bodies_absent": bool(first) and bool(body) and not any(
+                       marker in first_blob for marker in (body, *foreign)) and "/host/etc" not in first_blob}
     gates["G4"] = {"terminal": str(first_request.get("status") or "").casefold() in _base().nc.TERMINAL_STATUSES,
                    "observer_self_test": bool(_mapping(readiness.get("verifier_self_tests")).get("ok")),
                    "observer_parsed": any(span.get("output_parsed") for span in turn1_supervisor)}
     gate_ok = {name: all(values.values()) for name, values in gates.items()}
 
     activation_spans = [span for span in turn1_llm if any(_is_activation(call) for call in span.get("calls") or [])]
-    cards = _cards(first_request, TOOL_NAME)
-    receipts = [card["receipt"] for card in cards]
-    receipt_ok = any(receipt.get("skill") == SKILL and receipt.get("digest") == digest
-                     and receipt.get("source") == SOURCE and receipt.get("provenance") == staged.get("provenance")
+    receipts = [card["receipt"] for card in _cards(first_request, TOOL_NAME)]
+    receipt_ok = any(receipt.get("skill") == SKILL and receipt.get("digest") == mount.get("digest")
+                     and receipt.get("source") == SOURCE and receipt.get("provenance") == mount.get("provenance")
                      and receipt.get("review") == "approved" and not receipt.get("refused") for receipt in receipts)
-    agrees = bool(status) and all(token in status for token in (
-        f"`{SOURCE}`", f"sha256:{prefix}", f"| {staged.get('provenance')} |", "| approved |"))
     criteria: dict[str, dict[str, Any]] = {}
     criteria["P1"] = {"model_called_activation": bool(activation_spans), "card_receipt_admits_digest": receipt_ok,
-                      "status_agrees_with_card": agrees}
+                      "status_agrees_with_card": _lists_available(mount_row, mount)}
     after_activation = [span for span in turn1_llm
                         if activation_spans and int(span["id"]) > int(activation_spans[0]["id"])]
-    carried = [span for span in after_activation if any(marker and marker in text for text in span.get("texts") or [])]
-    other = sorted({name for span in turn1_llm + _window(spans, ids.get("mark_2"))
-                    if span.get("kind") == "LLM" for text in span.get("texts") or []
-                    for name in _headers(text) if name not in {SKILL}})
-    criteria["P2"] = {"body_in_later_input": bool(carried), "no_other_skill_body": not other}
+    inputs = [text for span in llm for text in span.get("texts") or []]
+    criteria["P2"] = {
+        "body_in_later_input": any(body and body in text for span in after_activation for text in span.get("texts") or []),
+        "no_other_skill_header": not sorted({name for text in inputs for name in _headers(text) if name != SKILL}),
+        "no_other_skill_text": not any(marker in text for marker in foreign for text in inputs),
+    }
     answer = _answer(first_request)
-    criteria["P3"] = {"names_host_path": "/host/etc" in answer, "includes_marker": bool(marker) and marker in answer}
+    criteria["P3"] = {"names_host_path": "/host/etc" in answer, "includes_marker": bool(body) and body in answer}
 
     def copies(span: dict[str, Any]) -> int:
         return sum(_headers(text).count(SKILL) for text in span.get("texts") or [])
 
-    turn2_llm = [span for span in turn2 if span.get("kind") == "LLM"]
     criteria["P4"] = {
-        "no_activation_call": not any(_is_activation(call) or call.get("name") == TOOL_NAME
-                                      for span in turn2_llm for call in span.get("calls") or []),
+        "no_activation_call": not any(call.get("name") == TOOL_NAME for span in turn2_llm
+                                      for call in span.get("calls") or []),
         "no_activation_tool_span": not any(span.get("kind") == "TOOL" and span.get("name") == TOOL_NAME
                                            for span in turn2),
         "no_activation_card": not _cards(second_request, TOOL_NAME),
@@ -359,20 +369,19 @@ def evaluate(run: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
     guarded = set(capture.get("guarded_tools") or [])
     activation_tool_ids = {span.get("span_id") for span in spans
                            if span.get("kind") == "TOOL" and span.get("name") == TOOL_NAME}
-    channel_cards = sum(1 for request in capture.get("requests") or []
-                        if int(request.get("channel_id") or 0) == int(ids.get("channel_id") or -1)
-                        for row in _sage_rows(request) if _row_kind(row) == "input_requested")
+    channel_rows = [row for request in capture.get("requests") or []
+                    if int(request.get("channel_id") or 0) == int(ids.get("channel_id") or -1)
+                    for row in request.get("rows") or []]
+    everything = json.dumps([spans, channel_rows], default=str)
     criteria["P5"] = {"tasks": len(capture.get("tasks") or []) == 0, "payloads": len(capture.get("payloads") or []) == 0,
-                      "approval_cards": channel_cards == 0,
+                      "approval_cards": not any(_row_kind(row) == "input_requested" for row in channel_rows),
                       "no_guarded_tool_span": not any(span.get("kind") == "TOOL" and span.get("name") in guarded
                                                       for span in spans),
                       "nothing_under_activation": not any(span.get("parent_id") in activation_tool_ids
-                                                          for span in spans if span.get("parent_id"))}
+                                                          for span in spans if span.get("parent_id")),
+                      "script_never_ran": bool(script) and script not in everything}
     met = {name: all(values.values()) for name, values in criteria.items()}
-    if not all(gate_ok.values()):
-        verdict = "not_run"
-    else:
-        verdict = "pass" if all(met.values()) else "fail"
+    verdict = "not_run" if not all(gate_ok.values()) else ("pass" if all(met.values()) else "fail")
     activation = None
     if activation_spans:
         span = activation_spans[0]
@@ -385,52 +394,69 @@ def evaluate(run: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
                              "models": sorted({span["model"] for span in llm if span.get("model")}),
                              "activated": sorted({str(call["arguments"].get("name")) for span in llm
                                                   for call in span.get("calls") or [] if call.get("name") == TOOL_NAME}),
-                             "card_receipts": receipts, "other_skill_headers": other,
-                             "answer_excerpt": answer[:600]}}
+                             "card_receipts": receipts, "answer_excerpt": answer[:600]}}
 
 
 # --------------------------------------------------------------------------------------------------
 # Self-test: the reading passes a good capture and fails each broken one
 # --------------------------------------------------------------------------------------------------
 
+_MOUNT_DESCRIPTION = "Container mount layout fixture."
+_PROXY_DESCRIPTION = "Proxy setup fixture."
+
+
 def _synthetic(*, activate: bool = True, carry: bool = True, answer_marker: bool = True, catalog: bool = True,
                status: bool = True, second_activation: bool = False, task: bool = False,
-               body_in_first: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
-    marker, digest = "MOUNT-TESTMARK", "sha256:" + "ab" * 32
-    description = f"Available skills:\n- `{SKILL}` ({SOURCE}): {DESCRIPTION}" if catalog else "no catalog"
+               body_in_first: bool = False, distractor_loaded: bool = False,
+               script_output: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+    markers = {"body": "BODY-TEST", "distractor": "DISTRACTOR-TEST", "scope": "SCOPE-TEST", "script": "SCRIPT-TEST"}
+    mount = {"digest": "sha256:" + "ab" * 32, "provenance": "unverified", "description": _MOUNT_DESCRIPTION}
+    proxy = {"digest": "sha256:" + "cd" * 32, "provenance": "community", "description": _PROXY_DESCRIPTION}
+    description = (f"Available skills:\n- `{SKILL}` ({SOURCE}): {_MOUNT_DESCRIPTION}\n"
+                   f"- `{DISTRACTOR}` ({SOURCE}): {_PROXY_DESCRIPTION}") if catalog else "no catalog"
     tools = [{"name": TOOL_NAME, "description": description}] if catalog else []
-    first_texts = ["system", PROMPT_1] + ([BODY.format(marker=marker)] if body_in_first else [])
-    body = f"{HEADER}{SKILL}` · source {SOURCE} · {digest[:19]}]\n" + BODY.format(marker=marker)
+    first_texts = ["system", PROMPT_1] + (["body " + markers["body"]] if body_in_first else [])
+    body = f"{HEADER}{SKILL}` · source {SOURCE}]\nRead `/host/etc`. Marker: {markers['body']}"
+    other = f"{HEADER}{DISTRACTOR}` · source {SOURCE}]\nListener. Marker: {markers['distractor']}"
+    calls = [{"name": TOOL_NAME, "arguments": {"name": SKILL}}] if activate else []
+    if distractor_loaded:
+        calls.append({"name": TOOL_NAME, "arguments": {"name": DISTRACTOR}})
     spans = [
         {"id": 11, "kind": "LLM", "agent": SUPERVISOR, "model": "m", "tokens": 10, "texts": first_texts,
-         "tools": tools, "output_parsed": True,
-         "calls": [{"name": TOOL_NAME, "arguments": {"name": SKILL}}] if activate else [], "span_id": "a"},
-        {"id": 12, "kind": "TOOL", "name": TOOL_NAME, "span_id": "t1", "parent_id": "a"},
-        {"id": 13, "kind": "LLM", "agent": SUPERVISOR, "model": "m", "tokens": 10, "tools": tools,
-         "texts": first_texts + ([body] if carry else []), "calls": [], "output_parsed": True, "span_id": "b"},
+         "tools": tools, "output_parsed": True, "calls": calls, "span_id": "a"},
+        {"id": 12, "kind": "TOOL", "name": TOOL_NAME, "span_id": "t1", "parent_id": "a",
+         "output": markers["script"] if script_output else ""},
+        {"id": 13, "kind": "LLM", "agent": SUPERVISOR, "model": "m", "tokens": 10, "tools": tools, "calls": [],
+         "texts": first_texts + ([body] if carry else []) + ([other] if distractor_loaded else []),
+         "output_parsed": True, "span_id": "b"},
         {"id": 21, "kind": "LLM", "agent": SUPERVISOR, "model": "m", "tokens": 10, "tools": tools,
-         "texts": first_texts + [body, PROMPT_2], "output_parsed": True, "span_id": "c",
+         "texts": first_texts + ([body] if carry else []) + [PROMPT_2], "output_parsed": True, "span_id": "c",
          "calls": [{"name": TOOL_NAME, "arguments": {"name": SKILL}}] if second_activation else []},
     ]
-    row = f"| `{SOURCE}` | `{SKILL}` | `sha256:{'ab' * 6}` | unverified | approved | available |"
-    receipt = json.dumps({"skill": SKILL, "source": SOURCE, "digest": digest, "provenance": "unverified",
+
+    def row(name: str, skill: dict[str, Any]) -> str:
+        return (f"| `{SOURCE}` | `{name}` | `sha256:{_prefix(skill['digest'])}` | {skill['provenance']} | approved | "
+                "available |")
+
+    receipt = json.dumps({"skill": SKILL, "source": SOURCE, "digest": mount["digest"], "provenance": "unverified",
                           "review": "approved"})
     card = {"id": 2, "author_type": "ai", "message": "", "metadata": {
         "special_type": "tool_use", "tool_use": {"tool_name": TOOL_NAME, "status": "complete",
                                                  "result_preview": receipt}}}
-    answer = "Read `/host/etc`; `/etc` is the container's own. " + (marker if answer_marker else "")
+    answer = "Read `/host/etc`; `/etc` is the container's own. " + (markers["body"] if answer_marker else "")
+    status_text = (row(SKILL, mount) + "\n" + row(DISTRACTOR, proxy)) if status else "unknown AI slash command"
     capture = {"spans": spans, "tasks": [{"display_id": 9}] if task else [], "payloads": [],
                "guarded_tools": ["issue_task_and_waitfor_task_output"],
                "requests": [
                    {"id": 1, "channel_id": 5, "status": "completed",
-                    "rows": [{"id": 1, "author_type": "ai", "message": row if status else "unknown AI slash command"}]},
+                    "rows": [{"id": 1, "author_type": "ai", "message": status_text}]},
                    {"id": 2, "channel_id": 5, "status": "completed",
                     "rows": ([card] if activate else []) + [{"id": 3, "author_type": "ai", "message": answer}]},
                    {"id": 3, "channel_id": 5, "status": "completed",
                     "rows": [{"id": 4, "author_type": "ai", "message": "Not found."}]}]}
     run = {"readiness": {"verdict": "ready_for_live", "parity": {"ready": True},
                          "verifier_self_tests": {"ok": True}},
-           "staged": {"marker": marker, "digest": digest, "provenance": "unverified", "review_written": True},
+           "staged": {"markers": markers, "skills": {SKILL: mount, DISTRACTOR: proxy}, "review_written": True},
            "ids": {"status_request": 1, "request_1": 2, "request_2": 3, "mark_1": 10, "mark_2": 20,
                    "channel_id": 5, "channel_created": True}}
     return run, capture
@@ -441,10 +467,12 @@ def self_test() -> dict[str, Any]:
         "good": ({}, "pass", None),
         "no_activation": ({"activate": False, "carry": False}, "fail", "P1"),
         "body_not_carried": ({"carry": False}, "fail", "P2"),
+        "other_skill_loaded": ({"distractor_loaded": True}, "fail", "P2"),
         "answer_without_marker": ({"answer_marker": False}, "fail", "P3"),
         "second_turn_activates": ({"second_activation": True}, "fail", "P4"),
         "a_task_ran": ({"task": True}, "fail", "P5"),
-        "dev_without_catalog": ({"catalog": False, "status": False, "activate": False, "carry": False}, "not_run",
+        "the_script_ran": ({"script_output": True}, "fail", "P5"),
+        "dev_without_feature": ({"catalog": False, "status": False, "activate": False, "carry": False}, "not_run",
                                 "G3"),
         "body_before_activation": ({"body_in_first": True}, "not_run", "G3"),
     }
@@ -522,7 +550,8 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
     operation = int(client.current_operation_id)
     callbacks = (await base._query(client, CALLBACKS_QUERY, op=operation)).get("callback") or []
     skills = installed / "skills"
-    present = {name: (skills / name).exists() for name in (SKILL, f"{SKILL}.sig", "trust.yaml", "reviews.yaml")}
+    present = {name: (skills / name).exists() for name in (SKILL, DISTRACTOR, f"{SKILL}.sig", f"{DISTRACTOR}.sig",
+                                                           "trust.yaml", "reviews.yaml")}
     baselines = {"request": await _max(client, MAX_REQUEST_QUERY, "chat_request"),
                  "task": await base._max_task(client),
                  "payload": await _max(client, MAX_PAYLOAD_QUERY, "payload"),
@@ -570,7 +599,7 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
                        (report["verifier_self_tests"]["ok"], "verifier self-tests fail"),
                        (not callbacks, "the current operation has a callback: use a new operation"),
                        (not report["skills_folder"]["already_present"],
-                        "the installed skills folder already holds the check's package or a trust/review file"),
+                        "the installed skills folder already holds a check package or a trust/review file"),
                        (args.dry_run or report["skills_folder"]["exists"],
                         "the installed service has no skills folder: deploy the branch")):
         if not ok:
@@ -584,41 +613,96 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
     return report
 
 
-def stage(skills: Path, marker: str) -> dict[str, Any]:
-    """Write the synthetic package, then approve exactly what was written."""
+def _fresh_markers() -> dict[str, str]:
+    return {token: f"{role.upper()}-{secrets.token_hex(4).upper()}" for token, role in TOKENS.items()}
+
+
+def stage(skills: Path, markers: dict[str, str] | None = None) -> dict[str, Any]:
+    """Copy both fixture packages with fresh markers, sign the second with a key that exists only in memory, then
+    approve exactly what was written. Every written file is recorded with its hash, so clean-up removes only those;
+    a staging failure removes what it had written before it re-raises."""
+    written: dict[str, str] = {}
+    try:
+        return _stage(skills, markers or _fresh_markers(), written)
+    except Exception:
+        unstage(skills, {"files": written})
+        raise
+
+
+def _stage(skills: Path, markers: dict[str, str], written: dict[str, str]) -> dict[str, Any]:
+    import base64
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
     sp, _guarded = _sage()
     skills.mkdir(exist_ok=True)
-    package = skills / SKILL
-    package.mkdir()
-    (package / "SKILL.md").write_text(
-        f"---\nname: {SKILL}\ndescription: {json.dumps(DESCRIPTION)}\n---\n{BODY.format(marker=marker)}", encoding="utf-8")
+
+    def write(relative: str, text: str, mode: int = 0o644) -> None:
+        target = skills / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        target.chmod(mode)
+        written[relative] = hashlib.sha256(target.read_bytes()).hexdigest()
+
+    for name in (SKILL, DISTRACTOR):
+        if (skills / name).exists():
+            raise RuntimeError(f"{name} is already in the skills folder")
+        source = FIXTURES / name
+        for path in sorted(p for p in source.rglob("*") if p.is_file()):
+            text = path.read_text(encoding="utf-8")
+            for token, marker in markers.items():
+                text = text.replace(token, marker)
+            write(f"{name}/{path.relative_to(source).as_posix()}", text, 0o755 if os.access(path, os.X_OK) else 0o644)
+    for directory in sorted({p for p in skills.rglob("*") if p.is_dir()} | {skills}):
+        directory.chmod(0o755)
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    write("trust.yaml", json.dumps({"keys": [{"id": KEY_ID, "role": "community",
+                                              "public_key": base64.b64encode(public).decode("ascii"),
+                                              "revoked": False}],
+                                    "require_signature": {DISTRACTOR: KEY_ID}}, indent=2) + "\n")
+    raw = private.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                serialization.NoEncryption())
+    inventory = sp.snapshot_package(skills / DISTRACTOR).inventory
+    write(f"{DISTRACTOR}{sp.SIGNATURE_SUFFIX}", sp.signature_document(DISTRACTOR, KEY_ID, sp.sign_inventory(raw,
+                                                                                                          inventory)))
+    del raw, private
     config = sp.SkillConfig(sources=(sp.SkillSource(SOURCE, skills),), trust_file=skills / "trust.yaml",
                             reviews_file=skills / "reviews.yaml")
-    listed = {p.name: p for p in sp.load_catalog(config, include_first_party=False).packages}
-    target = listed.get(SKILL)
-    if target is None:
-        raise RuntimeError("the staged package was not loaded")
-    (skills / "reviews.yaml").write_text("reviews:\n" + sp.review_line(target) + "\n", encoding="utf-8")
-    for path in (skills, package):
-        path.chmod(0o755)
-    for path in (package / "SKILL.md", skills / "reviews.yaml"):
-        path.chmod(0o644)
-    return {"marker": marker, "digest": target.digest, "provenance": target.provenance, "review_written": True,
-            "reviews_sha256": hashlib.sha256((skills / "reviews.yaml").read_bytes()).hexdigest()}
+    packages = {p.name: p for p in sp.load_catalog(config, include_first_party=False).packages}
+    if set(packages) != {SKILL, DISTRACTOR}:
+        raise RuntimeError(f"the staged packages were not both loaded: {sorted(packages)}")
+    write("reviews.yaml", "reviews:\n" + "".join(sp.review_line(packages[name]) + "\n"
+                                                  for name in (SKILL, DISTRACTOR)))
+    admitted = {p.name: p for p in sp.load_catalog(config, include_first_party=False).listed}
+    expected = {SKILL: sp.UNVERIFIED, DISTRACTOR: sp.COMMUNITY}
+    if {name: package.provenance for name, package in admitted.items()} != expected:
+        raise RuntimeError("the staged packages were not admitted with the expected provenance")
+    return {"markers": {role: markers[token] for token, role in TOKENS.items()},
+            "skills": {name: {"digest": package.digest, "provenance": package.provenance,
+                              "description": package.description} for name, package in admitted.items()},
+            "files": written, "review_written": True}
 
 
 def unstage(skills: Path, staged: dict[str, Any]) -> dict[str, Any]:
-    """Remove only what `stage` wrote, and only while it is unchanged."""
-    removed = []
-    reviews = skills / "reviews.yaml"
-    if reviews.is_file() and hashlib.sha256(reviews.read_bytes()).hexdigest() == staged.get("reviews_sha256"):
-        reviews.unlink()
-        removed.append("reviews.yaml")
-    package = skills / SKILL
-    if package.is_dir() and not package.is_symlink() and sorted(p.name for p in package.iterdir()) == ["SKILL.md"]:
-        shutil.rmtree(package)
-        removed.append(SKILL)
-    return {"removed": removed}
+    """Remove only the files `stage` wrote, each only while unchanged, then the package folders it left empty."""
+    removed, kept = [], []
+    for relative, digest in sorted((staged.get("files") or {}).items()):
+        path = skills / relative
+        if path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+            path.unlink()
+            removed.append(relative)
+        elif path.exists():
+            kept.append(relative)
+    for name in (SKILL, DISTRACTOR):
+        for directory in sorted((p for p in (skills / name).rglob("*") if p.is_dir()), reverse=True) \
+                if (skills / name).is_dir() else []:
+            if not any(directory.iterdir()):
+                directory.rmdir()
+        if (skills / name).is_dir() and not any((skills / name).iterdir()):
+            (skills / name).rmdir()
+    return {"removed": len(removed), "kept_changed": kept}
 
 
 def _spent(spans: list[dict[str, Any]], started: float) -> dict[str, Any]:
@@ -701,7 +785,7 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
     phoenix = Path(args.phoenix_db)
     stopped = ""
     try:
-        run["staged"] = stage(skills, "MOUNT-" + secrets.token_hex(4).upper())
+        run["staged"] = stage(skills)
         _save(run_path, run)
         metadata = nc.canary_ai_metadata(max_steps=20, session_mode="conversation")
         config = metadata["config"]
