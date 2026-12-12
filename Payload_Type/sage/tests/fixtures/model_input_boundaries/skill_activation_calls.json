@@ -1,0 +1,93 @@
+{
+  "provenance": {
+    "deployment": "Sage container built from feature/agent-skills at 9e1a22d (the reviewed fix commit)",
+    "description": "The Supervisor's first model call of turn 1 in the operator-skills live check, attempt 1, 2026-12-12: its serialized AIMessage (the LLM span's output) from the deployed Sage's Phoenix database, Phoenix span 1892. The model chose activate_skill for container-mount from the catalog of two staged fixture skills (container-mount, web-proxy-listener).",
+    "kind": "recorded model output (real provider, real adapter normalization)",
+    "route": "provider openai (OpenAI-compatible Chat Completions gateway), model bedrock-claude-4-6-sonnet",
+    "substitutions": "Recorded with the fixture skills staged under attempt markers; the replay stages the same fixture packages under fixed test markers, so digests differ while names, provenance and review states are the same. The model's tool call is replayed unchanged."
+  },
+  "rows": [
+    {
+      "call": {
+        "id": [
+          "langchain",
+          "schema",
+          "messages",
+          "AIMessage"
+        ],
+        "kwargs": {
+          "additional_kwargs": {
+            "refusal": null
+          },
+          "content": "",
+          "id": "lc_run--01a26c43-712a-7768-8ca3-c1716d11e727-0",
+          "invalid_tool_calls": [],
+          "name": "Supervisor",
+          "response_metadata": {
+            "finish_reason": "tool_calls",
+            "id": "chatcmpl-3c0ccc0a-45ee-44d5-adc4-88806b515f89",
+            "logprobs": null,
+            "model_name": "bedrock-claude-4-6-sonnet",
+            "model_provider": "openai",
+            "normalized_finish_reason": "tool_call",
+            "system_fingerprint": null,
+            "token_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "completion_tokens": 56,
+              "completion_tokens_details": {
+                "accepted_prediction_tokens": null,
+                "audio_tokens": null,
+                "reasoning_tokens": 0,
+                "rejected_prediction_tokens": null,
+                "text_tokens": 56
+              },
+              "prompt_tokens": 9880,
+              "prompt_tokens_details": {
+                "audio_tokens": null,
+                "cache_creation_tokens": 0,
+                "cache_write_tokens": 0,
+                "cached_tokens": 0,
+                "image_tokens": null,
+                "text_tokens": 9880
+              },
+              "total_tokens": 9936
+            }
+          },
+          "tool_calls": [
+            {
+              "args": {
+                "name": "container-mount"
+              },
+              "id": "tooluse_jAOKGPKEbmM7PGxi8xlq2c",
+              "name": "activate_skill",
+              "type": "tool_call"
+            }
+          ],
+          "type": "ai",
+          "usage_metadata": {
+            "input_token_details": {
+              "cache_creation": 0,
+              "cache_read": 0
+            },
+            "input_tokens": 9880,
+            "output_token_details": {
+              "reasoning": 0
+            },
+            "output_tokens": 56,
+            "total_tokens": 9936
+          }
+        },
+        "lc": 1,
+        "type": "constructor"
+      },
+      "expected": {
+        "not_loaded": "web-proxy-listener",
+        "provenance": "unverified",
+        "review": "approved",
+        "skill": "container-mount"
+      },
+      "id": "bedrock_claude_4_6_sonnet_gateway"
+    }
+  ]
+}

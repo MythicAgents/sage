@@ -734,3 +734,51 @@ def test_the_offline_tool_reads_a_package_under_the_label_sage_shows_wherever_it
     (work / "reviews.yaml").write_text("reviews:\n" + sp.review_line(deployed) + "\n", encoding="utf-8")
     assert tool.main(["verify", str(work / "report-style")]) == 0
     assert tool.main(["verify", str(work / "report-style"), "--source", "team"]) == 1
+
+
+# --- battery: the recorded live activation call through the real graph (skill_activation_calls.json) -----------------
+
+_BATTERY = json.loads((Path(__file__).parent / "fixtures" / "model_input_boundaries"
+                       / "skill_activation_calls.json").read_text())
+
+
+def _stage_live_check_fixtures(skills_dir: Path) -> dict[str, Any]:
+    """Stage the live check's two fixture packages exactly as its `stage` does, under fixed test markers."""
+    import importlib.util
+
+    script = (Path(__file__).resolve().parents[3] / "skills" / "sage-focused-capability-tests" / "scripts"
+              / "check_agent_skills.py")
+    spec = importlib.util.spec_from_file_location("check_agent_skills_battery", script)
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    markers = {token: f"{role.upper()}-BATTERY" for token, role in check.TOKENS.items()}
+    return check.stage(skills_dir, markers)
+
+
+@pytest.mark.parametrize("row", _BATTERY["rows"], ids=lambda row: row["id"])
+def test_recorded_activation_calls_load_only_the_named_skill_through_the_real_graph(skills_dir, monkeypatch, row):
+    from langchain_core.load import load
+
+    assert _BATTERY["provenance"]["kind"].startswith("recorded model output")
+    assert _BATTERY["provenance"]["substitutions"]
+    staged = _stage_live_check_fixtures(skills_dir)
+    expected = row["expected"]
+    recorded = load(row["call"])
+    (call,) = recorded.tool_calls
+    model, fake, emitter = _build(monkeypatch, [recorded, AIMessage(content="Answered from the skill.")])
+    _run(model, "Using this team's container-mount skill, which path reads the host's configuration?")
+
+    catalog = {tool["name"]: tool for tool in fake.offered[0]}["activate_skill"]["description"]
+    assert f"`{expected['skill']}`" in catalog and f"`{expected['not_loaded']}`" in catalog
+    results = [m for m in fake.calls[1] if isinstance(m, ToolMessage) and m.tool_call_id == call["id"]]
+    assert len(results) == 1, "the recorded activation's result did not reach the next model input"
+    assert staged["markers"]["body"] in results[0].content
+    inputs = "\n".join(_text(messages) for messages in fake.calls)
+    for role in ("distractor", "scope", "script"):
+        assert staged["markers"][role] not in inputs, role
+    finished = [card for card in emitter.cards if card.get("tool_name") == "activate_skill"
+                and card.get("status") == "completed"]
+    receipt = json.loads(finished[-1]["result_preview"])
+    assert receipt["skill"] == expected["skill"]
+    assert receipt["digest"] == staged["skills"][expected["skill"]]["digest"]
+    assert (receipt["provenance"], receipt["review"]) == (expected["provenance"], expected["review"])
