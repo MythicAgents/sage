@@ -25,10 +25,11 @@ between minor releases.
   of a package needs a new approval. `/skills` shows what a new chat would load, each package's digest, provenance and
   review, why a package was not loaded, and the exact `reviews.yaml` line that approves one waiting for review; a
   running chat keeps the skills it started with across a model, OpenAI route or reasoning-effort change and `/mode`,
-  while changing any other chat setting (provider, endpoint, API key, Mode) starts a new session, which reads the
-  skill folders again. `skills/sage-skill-packages/scripts/skill_package.py` in the repository inspects, signs and
-  verifies a package offline. A Mythic reinstall of Sage replaces the service directory, so keep a copy of your
-  skills, `trust.yaml` and `reviews.yaml`.
+  while changing the provider, endpoint, API key, AWS credentials, Mode, Policy, Max Steps, System Prompt Override or
+  BloodHound settings starts a new session, which reads the skill folders again.
+  `skills/sage-skill-packages/scripts/skill_package.py` in the repository inspects, signs and verifies a package
+  offline. A Mythic reinstall of Sage replaces the service directory, so keep a copy of your skills, `trust.yaml` and
+  `reviews.yaml`.
 
 ## [0.5.0] - 2026-12-12
 
