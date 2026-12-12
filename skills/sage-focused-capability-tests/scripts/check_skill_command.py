@@ -13,7 +13,7 @@ a key the check generates and lists as `community`, then approved). Then these c
   C       Same channel: `/skill container-mount <REQUEST>`   The Supervisor lane, Conversation.
   U       Same channel: `In one sentence, what does an HTTP 404 status code mean?`   The pin was request-scoped.
   S       Fresh supervised channel, check operation: the same line as C.   The Supervisor lane, supervised.
-  G       Fresh supervised channel, goal operation (with --callback): `/goal <GOAL>`, then
+  G       Fresh supervised channel, goal operation (with --callback): `/goal <--goal>`, then
           `/skill engagement-window Proceed.`   The frontier policy lane. Any card is rejected at once.
 
 The check operation is the account's current operation when readiness runs (prepare it with `operation --prepare`;
@@ -22,15 +22,15 @@ again, and the capture reads each operation's requests, tasks and payloads while
 
   operation --run-file F (--prepare NAME | --restore)
       As in check_agent_skills.py: create NAME if missing (no callback) and make it current, or switch back.
-  readiness --run-file F --plan PLAN --phoenix-db P --route-file R --goal-operation N --callback N
+  readiness --run-file F --plan PLAN --phoenix-db P --route-file R --goal-operation N --callback N --goal TEXT
             [--dry-run (--parity-root DEV | --published-tag T)]
       Read-only in the range (it switches this account's current operation and back). sage-line check-attempt
       (skipped in a dry run), container parity, Sage consuming, no open request, Phoenix readable and healthy, the
       route credential by name and status, this line's offline tests, the verifier self-tests, an installed skills
       folder with none of the three packages nor a signature, trust.yaml or reviews.yaml, no callback in the check
-      operation; in the goal operation: --callback active, and the deployed ledger's frontier for GOAL holds a
+      operation; in the goal operation: --callback active, and the deployed ledger's frontier for --goal holds a
       verified graph (facts) and at least one admissible candidate other than graph collection, and does not prove
-      GOAL. Records per-operation baselines (newest request, task, payload) and the Phoenix baseline.
+      that goal (so G's first step is a policy call, not collection or "Objective complete"). Records per-operation baselines (newest request, task, payload) and the Phoenix baseline.
   run --run-file F --plan PLAN --phoenix-db P --route-file R [--dry-run]
       Once. Budgets: 30 model calls, 300,000 tokens, 25 minutes, no retry; the model-call and token caps are watched
       while each request runs, which is stopped once either is passed. Before G it re-reads the goal operation's
@@ -130,13 +130,8 @@ def _skills():
 
 
 def _goal():
-    """The channel-goal check: GOAL, the policy instructions, the callback query and the ledger frontier."""
+    """The channel-goal check: the policy instructions, the goal-set marker, the callback query and the frontier."""
     return _module("sage_skill_command_goal", _SCRIPTS / "check_channel_goal.py")
-
-
-def _step():
-    """The shared step loop check: the goal frontier with Sage's own `objective_proved` on the same state."""
-    return _module("sage_skill_command_step", _SCRIPTS / "check_shared_step_loop.py")
 
 
 def _base():
@@ -601,16 +596,34 @@ async def _operation_baselines(client: Any) -> dict[str, int]:
             "payload": await _max(client, MAX_PAYLOAD_QUERY, "payload")}
 
 
-async def _goal_state(client: Any, callback: int) -> dict[str, Any]:
-    """In the goal operation (current): the callback is active there, and the deployed ledger's frontier for GOAL has
-    a verified graph and a candidate other than graph collection, and does not prove GOAL."""
+def goal_reading(db: Path, callback: dict[str, Any], text: str) -> dict[str, Any]:
+    """Channel goal's frontier on the deployed ledger (read in place, read-only) for the goal `text`, and whether that
+    same projected state proves it by Sage's own `engagement_state.objective_proved` (the shared step loop check's
+    reading, with the goal as an input instead of channel goal's fixed one)."""
+    goal = _goal()
+    _reconciler, cap, es, _store = goal._runtime()
+    seen: list[Any] = []
+    original, fixed = cap.actions_from_state, goal.G
+    cap.actions_from_state = lambda state: (seen.append(state), original(state))[1]
+    goal.G = text
+    try:
+        reading = goal.frontier_for_goal(db, callback)
+    finally:
+        cap.actions_from_state, goal.G = original, fixed
+    reading["objective_proved"] = bool(es.objective_proved(seen[-1])) if seen else None
+    return reading
+
+
+async def _goal_state(client: Any, callback: int, text: str) -> dict[str, Any]:
+    """In the goal operation (current): the callback is active there, and the deployed ledger's frontier for the goal
+    has a verified graph and a candidate other than graph collection, and does not prove the goal."""
     base, goal = _base(), _goal()
     rows = (await base._query(client, goal.CALLBACK_QUERY, cb=int(callback))).get("callback") or []
     row = rows[0] if len(rows) == 1 else {}
     operation_ok = bool(row) and int(row.get("operation_id") or 0) == int(client.current_operation_id)
     reading: dict[str, Any] = {}
     if row:
-        reading = _step().goal_reading(goal._deployed_sage_db(argparse.Namespace(sage_db=None)), row)
+        reading = goal_reading(goal._deployed_sage_db(argparse.Namespace(sage_db=None)), row, text)
     frontier = [str(item) for item in reading.get("frontier") or []]
     candidates = [item for item in frontier if not item.startswith("collect-graph")]
     state = {"callback_active": bool(row), "callback_in_operation": operation_ok, "facts": reading.get("facts"),
@@ -695,8 +708,11 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
     goal_client = None
     try:
         goal_client = await _use_operation(client, int(args.goal_operation))
+        if not str(args.goal or "").strip():
+            raise ValueError("--goal is empty")
         report["goal"] = {"operation": int(args.goal_operation), "callback": int(args.callback),
-                          **await _goal_state(goal_client, int(args.callback))}
+                          "text": str(args.goal).strip(),
+                          **await _goal_state(goal_client, int(args.callback), str(args.goal).strip())}
         baselines["operations"][str(int(args.goal_operation))] = await _operation_baselines(goal_client)
     except Exception as error:  # noqa: BLE001 - reported as a blocker
         report["goal"] = {"ok": False, "error": f"{type(error).__name__}: {error}"[:300]}
@@ -852,11 +868,11 @@ async def cmd_run(client: Any, run: dict[str, Any], args: argparse.Namespace) ->
             client = await _use_operation(client, int(goal["operation"]))
             ids["goal_channel"] = await _channel(client, route, "supervised", "goal", bloodhound=True)
             ids["channels_created"] = True
-            precheck = await _goal_state(client, int(goal["callback"]))
+            precheck = await _goal_state(client, int(goal["callback"]), goal["text"])
             ids["goal_precheck"] = precheck
             if precheck.get("ok"):
                 ids["mark_goal_set"] = _base().phoenix_mark(phoenix)
-                ids["goal_request"] = (await _send(client, ids["goal_channel"], f"/goal {_goal().G}",
+                ids["goal_request"] = (await _send(client, ids["goal_channel"], f"/goal {goal['text']}",
                                                    deadline))["request_id"]
                 if not await _cell(client, run, "G", ids["goal_channel"], deadline, budget, phoenix):
                     stopped = ids["budget_stop"]
@@ -951,6 +967,9 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--goal-operation", type=int, required=True,
                                  help="the operation whose callback and ledger the goal cell uses")
             command.add_argument("--callback", type=int, required=True, help="the goal operation's live callback")
+            command.add_argument("--goal", required=True,
+                                 help="the goal cell's channel goal: one the deployed ledger does not prove, with an "
+                                      "admissible candidate other than graph collection")
             command.add_argument("--phoenix-url", default="http://127.0.0.1:6006")
             command.add_argument("--parity-root", default="", help="with --dry-run: a clean checkout of dev")
             command.add_argument("--published-tag", default="",
