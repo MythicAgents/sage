@@ -7,14 +7,12 @@ in the self-test are synthetic and shaped like the ones `run` records.
 from __future__ import annotations
 
 import importlib.util
-import sys
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "check_agent_skills.py"
 SPEC = importlib.util.spec_from_file_location("check_agent_skills", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 check = importlib.util.module_from_spec(SPEC)
-sys.modules["check_agent_skills"] = check
 SPEC.loader.exec_module(check)
 
 
