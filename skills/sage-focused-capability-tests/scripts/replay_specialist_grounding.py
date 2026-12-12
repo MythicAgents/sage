@@ -24,7 +24,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import replay_supervisor_completion as shared
 
 from ai.langgraph.mythic_tools import MythicTools
-from ai.langgraph.prompt_loader import get_prompt_tools
+from ai.langgraph.prompt_loader import MIDDLEWARE_PROVIDED_TOOLS, get_prompt_tools
 
 ROOT = shared.ROOT
 SAGE = shared.SAGE
@@ -114,7 +114,8 @@ def specialist_tools() -> list:
     ):
         captured = model._mythic_operator_agent()
     tools = captured["tools"]
-    if set(tool.name for tool in tools) != set(get_prompt_tools("mythic_operator")):
+    # activate_skill comes from the skill middleware (patched out here), never from the builder's tool list.
+    if set(tool.name for tool in tools) != set(get_prompt_tools("mythic_operator")) - MIDDLEWARE_PROVIDED_TOOLS:
         raise ValueError("production specialist tool set differs from prompt frontmatter")
     return [tool.model_copy(update={"description": shared.model_module._slim_tool_description(tool.description)})
             if tool.description != shared.model_module._slim_tool_description(tool.description)

@@ -2829,7 +2829,7 @@ class SageChat(Chat):
             entry_slash = str(getattr(getattr(request, "SlashCommand", None), "Name", "") or "").lower().lstrip("/")
             model_free = (
                 (entry_slash == "state" and not str(getattr(request.SlashCommand, "Argument", "") or "").strip())
-                or entry_slash in {"report", "tools", "acp", "goal"}
+                or entry_slash in {"report", "tools", "skills", "acp", "goal"}
                 or (not entry_slash and getattr(request, "SlashCommand", None) is None
                     and looks_like_tool_inventory_prompt(prompt))
             )

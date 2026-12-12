@@ -81,6 +81,8 @@ from . import step_bounds as _step_bounds
 from . import step_references as _step_references
 from . import task_evidence as _task_evidence
 from . import prompt_context
+from . import skill_activation as _skill_activation
+from . import skill_packages as _skill_packages
 from ai.mcp import MCPManager, MCP_EXECUTION_CONTEXT_OFFENSIVE_RUNTIME
 from ai import observation_channel, openai_api, provider_retry, resource_budget, resource_http
 
@@ -154,6 +156,8 @@ _COMPACTION_PROTECTED_TOOLS = frozenset((
     "get_all_commands_for_payloadtype",
     "get_all_command_args_for_payloadtype",
     "get_all_command_names_for_payloadtype",
+    # An activated skill page is already bounded (skill_activation.PAGE_CHARS) and must reach the model whole.
+    "activate_skill",
 ))
 
 
@@ -3147,6 +3151,9 @@ def _without_historical_ledger_views(messages: list) -> list:
 
 # Graph roles that receive the fresh ledger view and the two ledger tools. Watcher and the other workers do not.
 _LEDGER_VIEW_ROLES = frozenset({"Supervisor", "Mythic_Operator"})
+# Agents that may be offered operator skills, by graph name -> prompt file. The prompt's frontmatter `tools:` list
+# still decides: an agent whose prompt omits `activate_skill` gets no skills.
+_SKILL_PROMPTS = {"Supervisor": "supervisor", "Generalist": "generalist", "Mythic_Operator": "mythic_operator"}
 # Sage-authored assistant messages that frame the delegated instruction right after them.
 _INSTRUCTION_CONTEXT_KWARGS = frozenset({"_assisted_assignment_context", "_step_scope_context", "_carried_context"})
 
@@ -6908,6 +6915,10 @@ class MessageCaptureCallback(AsyncCallbackHandler):
                     )
                 ):
                     content_str = output.content if isinstance(output.content, str) else str(output.content)
+                    if output.name == _skill_activation.SKILL_TOOL_NAME:
+                        # The card shows the activation receipt (identity, digest, provenance, review), never the
+                        # skill text the model received.
+                        content_str = _skill_activation.card_preview(getattr(output, "artifact", None))
                     # Structured-first error detection (not a brittle string match):
                     #   1. ToolMessage.status — LangChain's first-class flag, set to "error" when a tool RAISES.
                     #   2. Sage's Mythic tools mostly RETURN a structured {"status":"error","error":...} payload
@@ -17702,6 +17713,12 @@ class Model:
         if mode != "auto" and agent_name and agent_name != "Supervisor":
             # Built for every assisted worker; it acts only while the request lane is supervised.
             mw.append(_SupervisedStepBoundMiddleware(self, agent_name, frozenset(hitl_tools)))
+        # Operator-supplied skills: one read-only activation tool over this session's verified catalog, only for an
+        # agent whose prompt frontmatter lists it and only while at least one package is admitted and listed. It has no
+        # model or tool hooks (it only registers the tool), so its place in this list changes no wrapping order.
+        skill_middleware = self._skill_activation_middleware(agent_name)
+        if skill_middleware is not None:
+            mw.append(skill_middleware)
         if mode == "supervised" and agent_name == "Supervisor":
             # Acts only on an explicit collection request's opening turn in ordinary supervised native chat.
             mw.append(_ExplicitCollectionRouteMiddleware(self))
@@ -17720,6 +17737,34 @@ class Model:
         mw.append(_MessageSanitizerMiddleware(self, agent_name))
         return mw
     
+    def _skill_catalog_for_session(self) -> "_skill_packages.SkillCatalog":
+        """This chat session's verified skill catalog, loaded once and kept for every graph rebuild, so a running
+        chat stays on the snapshot it started with. A new or restored chat verifies the packages again."""
+        catalog = getattr(self, "_skill_catalog", None)
+        if catalog is None:
+            try:
+                catalog = _skill_packages.load_catalog_from_env(include_first_party=False)
+            except Exception as exc:  # never break a graph build; an unusable configuration admits nothing
+                logger.warning(f"🧩 [skills] catalog unavailable ({type(exc).__name__}); no skills this session")
+                catalog = _skill_packages.SkillCatalog(config_error=type(exc).__name__)
+            self._skill_catalog = catalog
+            if catalog.packages or catalog.rejected:
+                logger.info(
+                    f"🧩 [skills] session catalog: {len(catalog.listed)} listed, "
+                    f"{sum(1 for p in catalog.packages if not p.admitted)} waiting or refused, "
+                    f"{len(catalog.rejected)} rejected"
+                )
+        return catalog
+
+    def _skill_activation_middleware(self, agent_name: str):
+        prompt_name = _SKILL_PROMPTS.get(agent_name)
+        if not prompt_name or _skill_activation.SKILL_TOOL_NAME not in get_prompt_tools(prompt_name):
+            return None
+        catalog = self._skill_catalog_for_session()
+        if not catalog.listed:
+            return None
+        return _skill_activation.SkillActivationMiddleware(catalog)
+
     # Agent definitions
     def _generalist_agent(self):
         name = "Generalist"

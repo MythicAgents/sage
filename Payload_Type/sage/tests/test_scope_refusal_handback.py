@@ -393,6 +393,7 @@ def test_supervised_autonomous_solve_keeps_its_controller_lane(monkeypatch):
 
 
 def test_auto_workers_carry_no_step_bound_and_no_brief_check():
-    model = SimpleNamespace(mode="auto", _get_base_chat_model=lambda: None)
+    model = SimpleNamespace(mode="auto", _get_base_chat_model=lambda: None,
+                            _skill_activation_middleware=lambda agent_name: None)
     middleware = model_module.Model._context_middleware(model, agent_name="Mythic_Operator")
     assert not any(isinstance(m, model_module._SupervisedStepBoundMiddleware) for m in middleware)

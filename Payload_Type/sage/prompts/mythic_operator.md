@@ -35,6 +35,7 @@ tools:
   - summarize_and_handback
   - handback_to_supervisor
   - transfer_to_Mythic_Payload
+  - activate_skill
 step_bounds:   # per supervised step; a valid SAGE_STEP_MAX_* environment value overrides each
   tool_calls: 20
   active_seconds: 600

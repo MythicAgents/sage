@@ -493,7 +493,8 @@ def test_every_guarded_tool_is_gated_by_the_one_approval_middleware_and_cards_na
     from ai.langgraph.mythic_tools import GUARDED_TOOLS
     from sage_chat.hitl import _guarded_tool_names
 
-    model = SimpleNamespace(mode="supervised", _get_base_chat_model=lambda: None)
+    model = SimpleNamespace(mode="supervised", _get_base_chat_model=lambda: None,
+                            _skill_activation_middleware=lambda agent_name: None)
     middleware = model_module.Model._context_middleware(model, agent_name="Mythic_Operator")
     [hitl] = [m for m in middleware if isinstance(m, HumanInTheLoopMiddleware)]
     assert set(hitl.interrupt_on) == set(GUARDED_TOOLS) == _guarded_tool_names()

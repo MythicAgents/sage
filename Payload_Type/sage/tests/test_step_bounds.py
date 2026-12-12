@@ -668,7 +668,8 @@ def test_an_operator_override_wins_only_when_valid(probe, monkeypatch, env, boun
 ])
 def test_malformed_front_matter_bounds_fail_the_build(monkeypatch, declared):
     _with_front_matter(monkeypatch, "mythic_operator", declared)
-    model = SimpleNamespace(mode="supervised", _get_base_chat_model=lambda: None)
+    model = SimpleNamespace(mode="supervised", _get_base_chat_model=lambda: None,
+                            _skill_activation_middleware=lambda agent_name: None)
     with pytest.raises(sb.StepBoundsError):
         model_module.Model._context_middleware(model, agent_name="Mythic_Operator")
 
@@ -692,7 +693,8 @@ def test_every_shipped_worker_declares_the_unchanged_default_bounds():
 
 @pytest.mark.parametrize("mode, bounded", [("auto", False), ("supervised", True), ("conversation", True)])
 def test_auto_workers_are_built_without_the_bound(mode, bounded):
-    model = SimpleNamespace(mode=mode, _get_base_chat_model=lambda: None)
+    model = SimpleNamespace(mode=mode, _get_base_chat_model=lambda: None,
+                            _skill_activation_middleware=lambda agent_name: None)
     middleware = model_module.Model._context_middleware(model, agent_name="Mythic_Operator")
     assert any(isinstance(m, model_module._SupervisedStepBoundMiddleware) for m in middleware) is bounded
 

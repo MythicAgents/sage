@@ -28,7 +28,7 @@ from ai.langgraph import handoff_brief as hb
 from ai.langgraph import mcp_tool_policy
 from ai.langgraph import model as mm
 from ai.langgraph.mythic_tools import CONTROL_PLANE_STAGING_TOOLS, GUARDED_TOOLS
-from ai.langgraph.prompt_loader import get_prompt_tools
+from ai.langgraph.prompt_loader import MIDDLEWARE_PROVIDED_TOOLS, get_prompt_tools
 from tests.test_conversation_tool_surface import (  # noqa: F401  (harness is a fixture)
     _bloodhound_tools, _model, _name, _names, _run, harness,
 )
@@ -169,7 +169,9 @@ def _violations(surface: dict[str, dict[str, Any]]) -> list[str]:
                        if field in function.get("parameters", {}).get("properties", {})]
             if present:
                 found.append(f"transfer_to_{worker} carries procedure fields {present} without execute_capability")
-        declared = set(get_prompt_tools(WORKER_PROMPTS[worker])) - HANDBACKS
+        # activate_skill is registered by the skill middleware only while an operator skill is admitted; with none
+        # (as here) the worker has no such tool by design, so it is not one of the tools this check expects to run.
+        declared = set(get_prompt_tools(WORKER_PROMPTS[worker])) - HANDBACKS - MIDDLEWARE_PROVIDED_TOOLS
         if declared and not (declared & wire[worker]):
             found.append(f"transfer_to_{worker} offered but {worker} runs none of its declared tools here")
         if worker == "BloodHound":

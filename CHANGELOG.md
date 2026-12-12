@@ -7,6 +7,26 @@ between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- **Operator skills.** Put [Agent Skills](https://agentskills.io/specification) packages in the `skills/` folder of
+  Sage's service directory (`/Mythic/skills` in the container), one folder per skill with a `SKILL.md` that has a
+  `name` and a `description`; `SAGE_SKILLS_DIR` names other folders instead (comma-separated; each folder's name is its
+  source label). The Supervisor, the Generalist and the Mythic Operator see each available skill's name and
+  description, and load its instructions only when they decide to use it, by calling `activate_skill`; its
+  `references/` files are read on request. A skill is knowledge only: Sage never runs its `scripts/`, its
+  `allowed-tools` grants nothing, Conversation stays observational and Supervised still asks for approval of every
+  guarded action. The tool-use card shows the skill, its source, digest, provenance and review, never its text.
+  A package reaches the model only once it is approved: by a line in `reviews.yaml` that matches its exact digest, or
+  by a signature from a key `trust.yaml` lists as `official`. Signatures are Ed25519, in a `<name>.sig` file beside
+  the package, and give each package one of four provenance states: `official`, `community`, `unverified` (unsigned
+  or an unknown key) or `tampered` (a signature that does not match its files), which is refused. Changing any file
+  of a package needs a new approval. `/skills` shows what a new chat would load, each package's digest, provenance
+  and review, why a package was not loaded, and the exact `reviews.yaml` line that approves one waiting for review; a
+  running chat keeps the skills it started with. `skills/sage-skill-packages/scripts/skill_package.py` in the
+  repository inspects, signs and verifies a package offline. A Mythic reinstall of Sage replaces the service
+  directory, so keep a copy of your skills, `trust.yaml` and `reviews.yaml`.
+
 ## [0.5.0] - 2026-12-12
 
 Sage 0.5.0 requires Mythic 4.0.15 or later and keys each operation's saved state to Mythic's operation UUID. A channel

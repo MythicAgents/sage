@@ -46,6 +46,10 @@ import yaml
 # sage/ai/langgraph/prompt_loader.py -> sage/prompts  (CWD-independent)
 PROMPTS_DIR = Path(__file__).resolve().parent.parent.parent / "prompts"
 
+# Tools a middleware registers on the agent rather than its builder passing them as candidates. A prompt lists one
+# to opt its agent in; the builder's filter neither keeps nor warns about it (the middleware reads the list).
+MIDDLEWARE_PROVIDED_TOOLS = frozenset({"activate_skill"})
+
 
 def _read(name: str) -> str:
     path = PROMPTS_DIR / f"{name}.md"
@@ -123,7 +127,7 @@ def filter_tools_by_frontmatter(name: str, candidate_tools: list) -> list:
     candidate_names = {getattr(t, "name", None) for t in candidate_tools}
 
     for n in allowed:
-        if n not in candidate_names:
+        if n not in candidate_names and n not in MIDDLEWARE_PROVIDED_TOOLS:
             logger.warning(
                 f"prompt_loader[{name}]: frontmatter lists tool '{n}' that is not in the code's "
                 f"candidate tools — it will have no effect."

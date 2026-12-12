@@ -95,7 +95,8 @@ def test_production_tool_capture_has_expected_tool_and_slimmed_descriptions():
     assert "get_all_task_output_by_task_id" in {tool.name for tool in tools}
     assert all(tool.description == replay.shared.model_module._slim_tool_description(tool.description)
                for tool in tools)
-    assert len(tools) == len(replay.get_prompt_tools("mythic_operator"))
+    # activate_skill is added by the skill middleware, not by the builder this replay captures.
+    assert len(tools) == len(set(replay.get_prompt_tools("mythic_operator")) - replay.MIDDLEWARE_PROVIDED_TOOLS)
 
 
 def test_existing_output_path_prevents_provider_call(tmp_path: Path, monkeypatch):

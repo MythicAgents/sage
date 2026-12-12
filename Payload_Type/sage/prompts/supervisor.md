@@ -32,6 +32,7 @@ tools:
   - list_callbacks
   - read_engagement_state
   - submit_engagement_evidence
+  - activate_skill
 ---
             You are a Supervisor Agent responsible for managing and coordinating multiple specialized agents.
             Your primary role is to ensure that tasks are delegated effectively, progress is monitored, and results are integrated seamlessly.

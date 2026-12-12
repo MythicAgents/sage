@@ -27,6 +27,7 @@ except Exception:  # pragma: no cover
     logger = logging.getLogger(__name__)
 
 from .channel_goal import handle_goal_command
+from .skills_status import render_skills_status
 
 # Declared to Mythic via model metadata. Names have no leading slash. The Watcher role receives
 # only its explanation/control surface; ordinary Sage keeps its existing operational commands.
@@ -61,6 +62,10 @@ SAGE_SLASH_COMMANDS = [
     ChatSlashCommandDefinition(
         Name="tools",
         Description="List Sage's Mythic tool functions (/tools) or the binaries staged in its tools/ folder (/tools staged).",
+    ),
+    ChatSlashCommandDefinition(
+        Name="skills",
+        Description="Show the operator-added skills a new chat would load, with source, digest, provenance and review: /skills.",
     ),
     ChatSlashCommandDefinition(
         Name="mode",
@@ -1206,6 +1211,11 @@ async def handle_slash(chat: Any, request: ChatRequest, model: Any, response_key
             text = await render_staged_tools(model)
         else:
             text = "Usage: `/tools` — list Sage Mythic tool functions · `/tools staged` — list staged tool binaries."
+    elif name == "skills":
+        if arg.strip():
+            text = "Usage: `/skills` — show the operator-added skills a new chat would load."
+        else:
+            text = render_skills_status(model)
     elif name == "stop":
         text = await _handle_stop(request, model)
     elif name == "mcp":
@@ -1219,7 +1229,7 @@ async def handle_slash(chat: Any, request: ChatRequest, model: Any, response_key
     else:
         text = (
             "Unknown Sage slash command. Available commands: `/findings`, `/watcher`, `/state`, "
-            "`/report [identity|ghostwriter [check]]`, `/list`, `/tools`, `/mode`, `/goal`, `/model`, `/stop`, `/mcp`, `/bloodhound`, "
+            "`/report [identity|ghostwriter [check]]`, `/list`, `/tools`, `/skills`, `/mode`, `/goal`, `/model`, `/stop`, `/mcp`, `/bloodhound`, "
             "`/sandbox`, and `/acp`."
         )
     await chat.send_complete(request, response_key, content=text, complete_request=True)
