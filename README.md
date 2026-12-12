@@ -117,11 +117,11 @@ The split of LLM judgment from deterministic execution and verification draws on
 ### Agents
 
 The agent graph routes requests through a **Supervisor** and up to seven specialists. Configured autonomous
-objectives can instead use the native capability controller, which owns the
-policy-selection/execution/verification loop and bypasses Supervisor/worker negotiation. A result from that controller path does not measure the specialist
-graph. Each agent's system prompt is a plain
-markdown file under `Payload_Type/sage/prompts/` — edit the body, start a new chat, and that agent's behavior
-changes with no Python edit and no restart. This is how you ship your own playbook with an engagement.
+objectives can instead use the native capability controller, which owns the policy-selection/execution/verification
+loop and bypasses Supervisor/worker negotiation. A result from that controller path does not measure the specialist
+graph. Each agent's system prompt is a plain markdown file under `Payload_Type/sage/prompts/` — edit the body, start
+a new chat, and that agent's behavior changes with no Python edit and no restart. This is how you ship your own
+playbook with an engagement.
 
 | Agent | Role |
 |---|---|
@@ -1026,16 +1026,17 @@ the saved decision against the card, the session's identity and configuration, a
 changed, nothing runs and the request closes with the reason. The same holds when the chat's mode or tool access no
 longer matches the card (for example, a later `/mode` change), and an approved action that still did not run after
 the restart ends its request as an error instead of a completion. A card saved by a Sage version from before this
-request state was kept is closed with a notice instead. A request that no Sage process received is left open until
-Mythic's delivery window (75 seconds after it was sent) has passed, then closed with a notice, so a message sent
-during the restart is answered once. Any other request is closed with a notice. The resumed request keeps its
-original tool and sub-agent cards, step budget and in-request denials, and ends normally. An approved action
-interrupted by the restart is never resent: your next message gets the exact Mythic task it produced, or says its
-outcome is unknown, and the chat continues. Mythic sends the startup message only to an operation with an active bot
-account assigned to it; without one, use Cancel on the open request in Mythic to free the channel. A restart never
-restarts autonomous work. In a goal channel, a step card still waiting for your decision stays open; a goal step
-whose approval was already being carried out is not run again, and Sage reports its outcome from the Mythic tasks it
-produced.
+request state was kept is closed with a notice instead. A request that no Sage process received is left open for 75
+seconds after Sage's startup check, by which time Mythic's delivery window has passed, then closed with a notice if
+it is still unanswered, so a message sent during the restart is answered once. Any other request is closed with a
+notice, except that Sage leaves a request open when it cannot read the operation's identity. The resumed request
+keeps its original tool and sub-agent cards, step budget and in-request denials, and ends normally. An approved
+action interrupted by the restart is never resent: your next message gets the exact Mythic task it produced, or says
+its outcome is unknown, and the chat continues. Mythic sends the startup message only to an operation with an active
+bot account assigned to it; without one, use Cancel on the open request in Mythic to free the channel. A restart
+never restarts autonomous work. In a goal channel, a step card still waiting for your decision stays open; a goal
+step whose approval was already being carried out is not run again, and Sage reports its outcome from the Mythic
+tasks it produced.
 
 A channel still needs a fresh chat when its session ended on purpose (stop, cancel, an error, or a changed
 configuration or token), when its saved state cannot be read, or when a chat from before restorable sessions
@@ -1238,9 +1239,10 @@ Sage 0.5 is deliberately narrow, and its live validation lags its code:
   foothold and one model route. Sage proposes and you approve each guarded action, but the quality of its
   proposals on another engagement is not established. Except where Sage chooses the catalog steps toward an objective
   your message states, the Supervisor does not yet plan bounded steps: it can hand a specialist the whole objective,
-  so a step runs until one of its limits or an error. A catalog step runs only an
-  action that current evidence supports; when a specialist proposes one Sage cannot bind, the proposal goes back
-  to it with the reason before any card, and a step that keeps proposing it ends.
+  so a step runs until one of its limits or an error. A catalog step runs only an action that current evidence
+  supports. When the Supervisor selects one Sage cannot bind, the request ends blocked before any card; when a
+  specialist proposes one, the proposal goes back to it with the reason before any card, and a step that keeps
+  proposing it ends.
 - **Auto mode** is experimental and has been exercised only against GOAD; each release's GitHub release notes say
   whether that release ran it live. That does not establish reliability or generalization on another range or a
   production network.
@@ -1259,9 +1261,10 @@ Sage 0.5 is deliberately narrow, and its live validation lags its code:
   agents (such as Mythic's Ghostwriter agent) whose callbacks Sage may treat as target footholds, supervised
   closings that claim a result in plain prose with no step behind it (only Sage's own report forms are withheld),
   repeated collection proposals and empty delegations that end in the no-progress stop, request endings reported as
-  "not terminal" or as errors when a task's output arrives only at handback or a delegation was interrupted, the
-  internal delegation envelope appearing in the transcript, a ledger that records only verifier-proven gains, and an
-  experimental coding-agent connection whose worker settings a Sage reinstall deletes.
+  "not terminal" or as errors when a task's output arrives only at handback, its Mythic completion handler has not
+  finished, or a delegation was interrupted, the internal delegation envelope appearing in the transcript, a ledger
+  that records only verifier-proven gains, and an experimental coding-agent connection whose worker settings a Sage
+  reinstall deletes.
 - **Sandbox.** When Sage runs as Mythic's container, the Sandbox uses the confined `local` executor, which needs
   Linux 6.12 or later on the Docker host and shares its kernel. On older kernels, including the general-availability
   kernels of Ubuntu 22.04 and 24.04 and of Debian 12, the Sandbox is unavailable there. See

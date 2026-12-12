@@ -203,7 +203,8 @@ between minor releases.
   administrative access on a live callback and, when BloodHound shows a trust within the forest from that domain,
   the domain's krbtgt. Until both are proved, Sage proposes the next step (a Kerberos context refresh, then the
   krbtgt DCSync) instead of closing as completed, and a completed closing without them ends as a checkpoint, led by
-  a line naming what is still needed. Proof from an earlier, unrelated request is named but not counted.
+  a line naming what is still needed. Proof from an earlier, unrelated request is named but not counted. A request
+  that names its step runs as ordered, without these checks.
 - **Supervised actions that cannot run are refused before their approval card.** Before showing a card, Sage now
   runs, read-only, the refusals that used to stop the action only after Accept: for example a forge with no domain
   controller to prove against, a DCSync the engagement gate blocks for missing replication rights, a hand-built
@@ -231,8 +232,8 @@ between minor releases.
   denies only the action shown, so whatever is proposed next gets its own card. Actions left unselected on a pick-one
   card are neither run nor denied. A step outcome no longer counts a Respond as an executed action; it reports the
   call as not run on your guidance. In a channel with a goal, a card still waiting when Sage restarts now stays open
-  for your decision after the restart; such a card saved by an earlier release is closed with the "not restored ...
-  will not be resent" notice.
+  for your decision after the restart; such a card saved by an earlier release is closed with a notice and is not
+  resent.
 - **In Conversation, the Supervisor is offered only what its specialists can run there.** Its hand-offs carry no
   scope fields and say what the mode removes, the Sandbox is not offered, and its prompt lists what each specialist
   cannot run in this mode. A hand-off that still names a guarded tool or catalog procedure is refused before any
@@ -277,12 +278,13 @@ between minor releases.
 - A Bedrock chat on the Converse API no longer fails when two step outcomes meet in one conversation. Sage now keeps
   its own bookkeeping out of the messages Converse merges; the stored history and what other providers receive are
   unchanged.
-- A model provider Sage cannot reach, or one that accepts a request and never answers, is now reported as such ("The
-  model provider's endpoint could not be reached" or "The model provider gave no answer within N seconds"), with the
-  provider, model and endpoint and what to check, instead of a rejection notice that advised changing the model. A
-  TLS or DNS failure reads as "could not be reached". The OpenAI, LiteLLM Gateway and Custom clients, for chats and
-  the Sage Watcher, now stop trying to connect after 10 seconds; how long an answer may take is still decided only by
-  Sage's own timeout.
+- A model provider that accepts a request and never answers is now reported as such ("The model provider gave no
+  answer within N seconds"), with the provider, model and endpoint and what to check, instead of a rejection notice
+  that advised changing the model. With the OpenAI, LiteLLM Gateway and Custom providers, an endpoint Sage cannot
+  reach is reported the same way ("The model provider's endpoint could not be reached"), and a TLS or DNS failure
+  reads as "could not be reached"; with AWS Bedrock, Anthropic or Ollama, a connection failure still shows the
+  provider's own error. The OpenAI, LiteLLM Gateway and Custom clients, for chats and the Sage Watcher, now stop
+  trying to connect after 10 seconds; how long an answer may take is still decided only by Sage's own timeout.
 - An approved supervised task that Apollo renames while creating it (for example `dcsync`, which it runs as
   `execute_pe`; also `mimikatz`, `printspoofer`, `pth`, `register_coff` and `powershell_import`) no longer shows a
   failed tool card and a failed tool event when it succeeded. Sage now finds the task by the command Mythic recorded
@@ -345,8 +347,10 @@ between minor releases.
 - Ghostwriter is a new data flow. `/report ghostwriter` sends the configured Ghostwriter, with the operator's own
   token, the drafted text, entity names (accounts, computers, Group Policy Objects, domains), redacted quotes of task
   output and, in Finding Guidance, the Mythic task and callback numbers, commands, operator names and times behind
-  each proof; values in Mythic's credential store are screened out. Its model call sends the weakness classes, entity
-  names, BloodHound facts and library candidate titles to the chat's model provider. In chat, what the Ghostwriter
+  each proof, with the BloodHound facts behind its root cause; values in Mythic's credential store are screened out.
+  Its model call sends the weakness classes, entity names, BloodHound facts, the ledger effects each weakness led to
+  (which can name a callback number) and the library candidates' titles, types, severities and tags to the chat's
+  model provider. In chat, what the Ghostwriter
   specialist reads (finding text, library entries, oplog commands, comments and output) enters the model's context
   and goes to the chat's model provider, marked as data, not instructions. The token is resolved for each request
   and is never stored in chat settings, conversation state, checkpoints, tool arguments or logs. Sage verifies
@@ -405,8 +409,8 @@ between minor releases.
 - New `sage.db` tables are created when Sage first uses them, with no migration step: goals per channel, request
   receipts, channel owners, set-aside channels of earlier operations, operation lifetimes and Ghostwriter drafts.
   The engagement ledger table gains an operation UUID column, added by rebuilding the table on first use.
-- An approval card waiting in a channel that had Autonomous Solve on when you upgrade is closed on the first start
-  and is not resent.
+- An approval card waiting in a channel that had Autonomous Solve on when you upgrade is closed after the upgrade,
+  without running its action, and is not resent.
 - If you keep an edited `supervisor.md`, merge in its new variables and its `transfer_to_Ghostwriter` tool (see
   Changed).
 
