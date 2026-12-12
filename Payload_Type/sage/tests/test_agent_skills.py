@@ -678,3 +678,59 @@ def test_the_prompt_filter_still_narrows_tools_and_accepts_the_middleware_tool(c
     kept = filter_tools_by_frontmatter("supervisor", candidates)
     assert [tool.name for tool in kept] == ["respond_to_user"]
     assert "activate_skill" not in caplog.text
+
+
+# --- one package whose header cannot be read never takes the others down (cold review, 2026-12-12) -------------------
+
+_UNCONSTRUCTIBLE_HEADERS = {
+    # PyYAML resolves this as a timestamp and raises ValueError, not a YAMLError, while constructing it.
+    "impossible_date": "updated: 2026-02-30\n",
+    # Deep nesting makes the composer recurse past Python's limit (RecursionError), in a 4 KB file.
+    "deep_nesting": "metadata: " + "[" * 2000 + "\n",
+}
+
+
+@pytest.mark.parametrize("case", sorted(_UNCONSTRUCTIBLE_HEADERS))
+def test_a_package_whose_header_cannot_be_built_is_refused_and_the_others_stay_available(skills_dir, case):
+    from sage_chat.skills_status import render_skills_status
+
+    write_package(skills_dir, "good-pack", description="Good fixture.")
+    approve(skills_dir, "good-pack")
+    write_package(skills_dir, "bad-pack", description="Bad fixture.",
+                  extra_frontmatter=_UNCONSTRUCTIBLE_HEADERS[case])
+
+    catalog = sp.load_catalog_from_env(include_first_party=False)
+    assert [package.name for package in catalog.listed] == ["good-pack"]
+    assert [(item.display_name, item.reason) for item in catalog.rejected] == [("bad-pack", sp.R_YAML)]
+    status = render_skills_status(catalog=catalog)
+    assert "| `skills` | `bad-pack` | " + sp.R_YAML + " |" in status
+    assert "| `skills` | `good-pack` |" in status and "available" in status
+
+
+@pytest.mark.parametrize("which", ["trust.yaml", "reviews.yaml"])
+def test_an_unbuildable_trust_or_reviews_file_is_reported_not_raised(skills_dir, which):
+    write_package(skills_dir, "good-pack", description="Good fixture.")
+    (skills_dir / which).write_text("keys: []\nreviews: []\nupdated: 2026-02-30\n", encoding="utf-8")
+    catalog = sp.load_catalog_from_env(include_first_party=False)
+    error = catalog.trust_error if which == "trust.yaml" else catalog.reviews_error
+    assert error == "not valid YAML"
+    assert [package.name for package in catalog.packages] == ["good-pack"]
+
+
+def test_the_offline_tool_reads_a_package_under_the_label_sage_shows_wherever_it_sits(tmp_path, capsys):
+    """`verify` prints the review line `/skills` prints and accepts it, from a folder not named `skills`."""
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[3] / "skills" / "sage-skill-packages" / "scripts" / "skill_package.py"
+    spec = importlib.util.spec_from_file_location("skill_package_tool", script)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    work = tmp_path / "sage"
+    write_package(work, "report-style", description="Report fixture.")
+    deployed = sp.load_catalog(sp.SkillConfig(sources=(sp.SkillSource("skills", work),), trust_file=None,
+                                              reviews_file=None), include_first_party=False).packages[0]
+    assert tool.main(["verify", str(work / "report-style")]) == 1
+    assert sp.review_line(deployed) in capsys.readouterr().out
+    (work / "reviews.yaml").write_text("reviews:\n" + sp.review_line(deployed) + "\n", encoding="utf-8")
+    assert tool.main(["verify", str(work / "report-style")]) == 0
+    assert tool.main(["verify", str(work / "report-style"), "--source", "team"]) == 1

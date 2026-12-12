@@ -1818,7 +1818,10 @@ class SageChat(Chat):
             return existing
         thread_id = str(existing._thread_id_override)
         old_signature = str(getattr(existing, "_chat_request_config_signature", "") or "")
-        model = await self._build_model(request, kwargs, config_signature, thread_id=thread_id)
+        # The running chat keeps the skills it verified when it started; only a new or restored chat reads the
+        # skill folders again.
+        model = await self._build_model(request, kwargs, config_signature, thread_id=thread_id,
+                                        skill_catalog=getattr(existing, "_skill_catalog", None))
         override = str(getattr(existing, "_chat_mode_override", "") or "")
         if override and getattr(existing, "_chat_mode_override_base_signature", "") == old_signature:
             self._apply_saved_mode_override(model, {
@@ -1862,9 +1865,13 @@ class SageChat(Chat):
         config_signature: str,
         *,
         thread_id: str = "",
+        skill_catalog: Any = None,
     ) -> Any:
-        """Construct and initialize one channel Model; a restore passes its stored generation."""
+        """Construct and initialize one channel Model; a restore passes its stored generation, and a settings
+        change passes the running chat's verified skill catalog, bound before the graph is built."""
         model = await self._construct_model(kwargs)
+        if skill_catalog is not None:
+            model._skill_catalog = skill_catalog
         model._chat_request_config_signature = config_signature
         model._chat_request_core_signature = _core_config_signature(
             kwargs, _bloodhound_env_or_empty(request)

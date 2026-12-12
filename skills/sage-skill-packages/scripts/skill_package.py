@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Inspect, sign and verify Sage operator skill packages offline.
 
-  skill_package.py inspect <package-dir>                        digest, file inventory and the reviews.yaml line
+  skill_package.py inspect <package-dir>                        digest and the file inventory a signature covers
   skill_package.py public-key --key-file <ed25519.pem>          the base64 public key for trust.yaml
   skill_package.py sign <package-dir> --key-file <pem> --key-id <id>   write <package-dir>.sig beside the package
-  skill_package.py verify <package-dir> [--trust <trust.yaml>] [--reviews <reviews.yaml>]
+  skill_package.py verify <package-dir> [--trust <trust.yaml>] [--reviews <reviews.yaml>] [--source <label>]
 
 The private key is an unencrypted PKCS#8 PEM Ed25519 key (`openssl genpkey -algorithm ed25519`), or an encrypted one
 whose passphrase is in the environment variable named by --passphrase-env. It is read, used and never printed.
@@ -90,7 +90,9 @@ def cmd_verify(args) -> int:
     root = directory.parent
     trust = Path(args.trust) if args.trust else root / sp.TRUST_FILE_NAME
     reviews = Path(args.reviews) if args.reviews else root / sp.REVIEWS_FILE_NAME
-    config = sp.SkillConfig(sources=(sp.SkillSource(root.name, root),), trust_file=trust, reviews_file=reviews)
+    # The source label is the one Sage shows for the deployed folder (`skills` by default), not this folder's
+    # name, so the verdict and the printed review line match `/skills` wherever the package sits here.
+    config = sp.SkillConfig(sources=(sp.SkillSource(args.source, root),), trust_file=trust, reviews_file=reviews)
     catalog = sp.load_catalog(config, include_first_party=False)
     for package in catalog.packages:
         if package.name == directory.name:
@@ -128,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     verify.add_argument("package")
     verify.add_argument("--trust", default="")
     verify.add_argument("--reviews", default="")
+    verify.add_argument("--source", default="skills",
+                        help="the folder label Sage shows for the package (default: skills, the default folder)")
     verify.set_defaults(func=cmd_verify)
     args = parser.parse_args(argv)
     return args.func(args)

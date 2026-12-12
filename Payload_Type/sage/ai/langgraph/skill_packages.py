@@ -322,7 +322,15 @@ _StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _c
 
 
 def _strict_yaml(text: str) -> Any:
-    return yaml.load(text, Loader=_StrictLoader)  # noqa: S506 - SafeLoader subclass
+    """Parse with the strict loader. Any failure surfaces as a ``yaml.YAMLError``: PyYAML raises plain
+    ``ValueError`` while constructing an impossible timestamp, and ``RecursionError`` on deep nesting, and one
+    package's header must never take down the catalog it sits in."""
+    try:
+        return yaml.load(text, Loader=_StrictLoader)  # noqa: S506 - SafeLoader subclass
+    except yaml.YAMLError:
+        raise
+    except (ValueError, TypeError, OverflowError, RecursionError, MemoryError) as exc:
+        raise yaml.YAMLError(type(exc).__name__) from None
 
 
 # --- snapshot and inventory ------------------------------------------------------------------------------------------
