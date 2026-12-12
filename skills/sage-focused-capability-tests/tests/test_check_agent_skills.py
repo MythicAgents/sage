@@ -58,3 +58,32 @@ def test_clean_up_keeps_a_file_the_operator_changed(tmp_path):
     (skills / "reviews.yaml").write_text("reviews: []\n")
     result = check.unstage(skills, staged)
     assert result["kept_changed"] == ["reviews.yaml"] and (skills / "reviews.yaml").read_text() == "reviews: []\n"
+
+
+def test_a_request_is_stopped_while_it_runs_once_the_budget_is_passed(monkeypatch, tmp_path):
+    """The dry run on 2026-12-12 spent 20 model calls in one request because the cap was read only between turns."""
+    import asyncio
+    from types import SimpleNamespace
+
+    stopped = []
+
+    async def create_message(client, channel_id, text):
+        return {"chat_request_id": 7}
+
+    async def wait_for_request(client, request_id, **kwargs):
+        await asyncio.sleep(60)  # the request keeps running
+        raise AssertionError("the watcher should have stopped the request first")
+
+    async def stop_native_chat_request(client, *, channel_id, request_id, timeout_seconds):
+        stopped.append(request_id)
+
+    nc = SimpleNamespace(create_message=create_message, wait_for_request=wait_for_request,
+                         stop_native_chat_request=stop_native_chat_request, TERMINAL_STATUSES={"completed"},
+                         _pending_input_requested_messages=lambda messages: [])
+    monkeypatch.setattr(check, "_base", lambda: SimpleNamespace(nc=nc))
+    calls = iter(range(1, 100))
+    monkeypatch.setattr(check, "read_spans", lambda db, after: [
+        {"kind": "LLM", "tokens": 1000} for _ in range(next(calls) * 6)])
+    started = __import__("time").time()
+    result = asyncio.run(check._send(object(), 3, "prompt", started + 30, budget=(tmp_path / "p.db", 0, started)))
+    assert result["stopped"] is True and "provider_calls" in result["budget"] and stopped == [7]
