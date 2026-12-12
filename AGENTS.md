@@ -15,6 +15,7 @@ On the first tool-using turn of a session, print exactly one line: `CANARY: AGEN
   promotion guidance is needed only when the task enters that subject.
 - Preserve existing source changes and rejected evidence. Do not reset, revert, commit, tag, or publish without
   explicit authorization. Ordinary authorized development does not require approval for each repair.
+  A release follows `docs/development/RELEASING.md` step by step.
 - Use the smallest change that exercises the real producer/consumer boundary. Avoid adding prompts, tool
   surfaces, symbolic planning layers, or GOAD-specific strategy when a thinner verifier or existing data suffices.
 

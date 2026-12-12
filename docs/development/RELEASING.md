@@ -35,7 +35,13 @@ packages.
 
 - Everything that belongs in the release is on `dev`, and CI on `dev` is green: **CI (offline boundary)**,
   **Container image** and **CodeQL**. The pip-audit and ruff jobs are advisory (`continue-on-error`), so they show red
-  without failing the workflow: review pip-audit's findings and list what remains under the release's Known issues.
+  without failing the workflow.
+- Security advisories are triaged. Read GitHub's open Dependabot alerts
+  (`gh api 'repos/MythicAgents/sage/dependabot/alerts?state=open'`) and the pip-audit job's findings on `dev`.
+  Dependabot reads the default branch, `main`, so check each alert against `dev`'s manifests; pip-audit covers only
+  the Python packages, so the npm lock of the coding-agent worker shows up only in Dependabot. Each advisory is
+  fixed on `dev`, upgraded now, or held with a written reason: not reachable in Sage (say why), no fixed version yet,
+  or too risky this late. Held advisories go under the release's Known issues in `CHANGELOG.md`.
 - `CHANGELOG.md` `## [Unreleased]` describes every operator-visible change, and the README's Limitations and Known
   issues match it.
 - Dependency upgrades are finished or deferred. None land between steps 2 and 7.
@@ -44,10 +50,12 @@ packages.
 
 Make one commit that changes exactly these:
 
-- `agent_capabilities.json`: `"agent_version" : "<version>"`
+- `agent_capabilities.json`: `"agent_version" : "<version>"`, and `"mythic_version"` when the release raises the
+  minimum Mythic version (for example `"v4.0.15"`). It is marketplace metadata; Sage does not read it at runtime.
 - `config.json`: `"sage": "ghcr.io/mythicagents/sage:<version>"`
 - `CHANGELOG.md`: rename `## [Unreleased]` to `## [<version>] - <YYYY-MM-DD>` and add an empty `## [Unreleased]`
-  above it. At the bottom, point `[Unreleased]` at `compare/v<version>...HEAD` and add
+  above it. The version's section opens with a one-paragraph summary of the release, as every earlier one does.
+  At the bottom, point `[Unreleased]` at `compare/v<version>...HEAD` and add
   `[<version>]: https://github.com/MythicAgents/sage/compare/v<previous>...v<version>`.
 
 Run the full offline suite, then push:
@@ -115,16 +123,32 @@ published tag automatically.
 
 ## 8. Publish the GitHub release
 
+Before publishing, read the open Dependabot alerts again: after `main` moved, GitHub rescans it, and the open alerts
+must be exactly the advisories held in section 1. Any other alert stops the release until it is triaged.
+
 ```
-gh release create v<version> --verify-tag --title "Sage <version>" --notes-file <notes.md>
+gh release create v<version> --draft --verify-tag --title "Sage <version>" --notes-file <notes.md>
 ```
+
+Review the draft on GitHub, then publish it.
 
 The notes are the CHANGELOG section for `<version>`, the live-run details from step 3 (or a sentence saying the
 release had no live run) and the result of step 6. Add `--prerelease` for a version with a suffix such as `-beta`.
 The README's Limitations section sends readers to these notes for live-run details, so every release says whether
 it had one.
 
-## 9. After the release
+## 9. Update the docs site
+
+In the Sage docs repository, on its `dev` branch:
+
+- Date the version's heading in `reference/release-notes` (`## v<version> (<YYYY-MM-DD>)`, the CHANGELOG's date) and
+  give it a Validation paragraph: the live run from section 3, summarized, or a sentence saying the release had none.
+- Re-verify the pages against the tag with the repository's `sage-source-sync` skill, which moves the baseline in
+  `SAGE_CURRENCY.md` to `v<version>`. When the docs were verified against `dev` before the release, only the files
+  the release commit and any later commits changed need another look.
+- Commit, push `dev`, then fast-forward the docs repository's `main` to `dev` and push it, as for Sage.
+
+## 10. After the release
 
 - The empty `## [Unreleased]` section from step 2 collects the next release's changes.
 - Work deferred for the release, such as dependency upgrades, resumes on `dev`.
