@@ -450,8 +450,8 @@ def build(args: argparse.Namespace) -> dict:
     ids = Counter(item["id"] for item in items)
     if any(count > 1 for count in ids.values()):
         raise SystemExit(f"duplicate item ids: {[key for key, count in ids.items() if count > 1][:5]}")
-    stale_test = [item["id"] for item in items if item["folder"] in test_folders and item["source"] != "new"
-                  and item.get("item_kind") != oracle_v1.ANSWER]
+    stale_test = [item["id"] for item in items if item["folder"] in test_folders
+                  and item.get("source") in ("v0", "flywheel")]
     if stale_test:
         raise SystemExit(f"a stored item sits in a test folder: {stale_test[:5]}")
     split, singles = deal(items, test_folders, args.seed)

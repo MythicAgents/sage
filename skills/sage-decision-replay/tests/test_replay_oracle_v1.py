@@ -413,3 +413,28 @@ def test_the_split_deals_requests_within_strata_and_fixes_test_by_folder():
         assert abs(val - build_v1.VAL_SHARE) < 0.1
     assert singles == [{"stratum": "supervised_workflow|Sandbox|admit_only",
                         "unit": "reset-20261203-0000|chat:1:request:300", "split": "train"}]
+
+
+def test_a_build_puts_a_test_folders_new_items_in_test_and_answer_items_pass_the_stored_item_guard(tmp_path,
+                                                                                                     monkeypatch):
+    """A whole build over one new folder whose run sits under --test-runs. Synthetic archive and run; the handoff
+    extraction is stubbed (the folder holds no handoff), the answer join and labelling are real."""
+    import argparse  # noqa: PLC0415
+    text = "Kerberoasting requests service tickets and cracks them offline."
+    root = _answer_archive(tmp_path / "archive", "reset-20261202-0100", [("2026-12-02 06:00:02.000000", _reply(text))],
+                           {2: _request("conversational", "Explain Kerberoasting.", text)})
+    v0 = tmp_path / "v0"
+    v0.mkdir()
+    (v0 / "items.jsonl").write_text("")
+    (v0 / "splits.json").write_text(json.dumps({"train": [], "val": [], "test": []}))
+    (tmp_path / "flywheel.jsonl").write_text("")
+    run = dict(_run({"north": True}), path=str(tmp_path / "tonight" / "glm" / "run-1"))
+    monkeypatch.setattr(build_v1, "runs_under", lambda roots: [run])
+    monkeypatch.setattr(build_v1.extract, "extract", lambda *args, **kwargs: ([], [], [], {}))
+    args = argparse.Namespace(v0=v0, flywheel=tmp_path / "flywheel.jsonl", archive_root=[root],
+                              since="reset-20261201-0000", until=None, runs=[tmp_path], test_runs=tmp_path / "tonight",
+                              out=tmp_path / "out", seed=306)
+    summary = build_v1.build(args)
+    assert summary["folders"]["test"] == ["reset-20261202-0100"]
+    labels = [json.loads(line) for line in (tmp_path / "out" / "labels.jsonl").read_text().splitlines()]
+    assert [(row["rule"], row["split"]) for row in labels] == [("C1", "test")]
