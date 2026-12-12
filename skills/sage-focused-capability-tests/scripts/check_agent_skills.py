@@ -14,9 +14,10 @@ default `/Mythic/skills`) and approves its exact digest in `reviews.yaml` beside
 
 Any approval card is rejected at once. The staged package and review file are removed at the end; the channel stays.
 
-  readiness --run-file F --plan PLAN --phoenix-db P --route-file R [--dry-run --parity-root DEV_TREE]
+  readiness --run-file F --plan PLAN --phoenix-db P --route-file R [--dry-run (--parity-root DEV | --published-tag T)]
       Read-only. sage-line check-attempt (skipped in a dry run), container parity with this checkout (a dry run:
-      with DEV_TREE), Sage consuming, no open chat request, Phoenix readable and healthy, the route credential by name
+      with a clean dev checkout, or the published image of release T whose Payload_Type/sage equals dev's), Sage
+      consuming, no open chat request, Phoenix readable and healthy, the route credential by name
       and status (one active provider block in the installed .env.local, a keyed verified-TLS GET /models from inside
       the container listing the route's model, no shadowing API_KEY user secret), this line's offline tests, the
       verifier self-tests, an installed skills folder with no `container-mount`, trust.yaml or reviews.yaml in it, and
@@ -497,14 +498,23 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
     route = dep.read_route(Path(args.route_file))
     deployment = _module("sage_skills_check_deployment", _DEPLOYMENT_PATH)
     installed = Path(deployment._installed_service_dir())
-    if args.dry_run:
+    python = str(REPO_ROOT / ".venv/bin/python")
+    same_as_dev = None
+    if args.dry_run and args.published_tag:
+        # The container runs a published image's own code, and that release's runtime is dev's, byte for byte.
         gate = None
-        parity_script = Path(args.parity_root).resolve() / "skills/sage-goad-reset/scripts/sage_deployment.py"
+        parity = reasoning._run_json([python, str(_DEPLOYMENT_PATH), "--mode", "published", "parity"])
+        same_as_dev = subprocess.run(["git", "-C", str(REPO_ROOT), "diff", "--quiet", args.published_tag, "dev", "--",
+                                      "Payload_Type/sage"], capture_output=True).returncode == 0
+        parity["payload"]["ready"] = bool(parity["payload"].get("ready")) and same_as_dev
+    elif args.dry_run:
+        gate = None
+        parity = reasoning._run_json([python, str(Path(args.parity_root).resolve()
+                                                  / "skills/sage-goad-reset/scripts/sage_deployment.py"),
+                                      "--mode", "container", "parity"])
     else:
         gate = subprocess.run(["sage-line", "check-attempt", args.plan], capture_output=True, text=True)
-        parity_script = _DEPLOYMENT_PATH
-    parity = reasoning._run_json([str(REPO_ROOT / ".venv/bin/python"), str(parity_script), "--mode", "container",
-                                  "parity"])
+        parity = reasoning._run_json([python, str(_DEPLOYMENT_PATH), "--mode", "container", "parity"])
     containers = (await base._query(client, base.nc.READINESS_QUERY)).get("consuming_container") or []
     tests = subprocess.run([str(REPO_ROOT / ".venv/bin/python"), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                             *OFFLINE_TESTS], capture_output=True, text=True, cwd=SAGE_ROOT, timeout=900)
@@ -530,7 +540,9 @@ async def cmd_readiness(client: Any, run: dict[str, Any], args: argparse.Namespa
         "route": {"model": route["MODEL"], "endpoint": "from the route file (not recorded)"},
         "check_attempt": ({"skipped": "dry run"} if gate is None
                           else {"returncode": gate.returncode, "output": gate.stdout.strip()[-400:]}),
-        "parity": {"tree": "dry-run tree" if args.dry_run else "this checkout", "returncode": parity["returncode"],
+        "parity": {"tree": (f"published {args.published_tag}, equal to dev: {same_as_dev}" if same_as_dev is not None
+                            else "dry-run tree" if args.dry_run else "this checkout"),
+                   "returncode": parity["returncode"],
                    "ready": bool(parity["payload"].get("ready")), "blockers": parity["payload"].get("blockers")},
         "sage_container_running": bool(containers and containers[0].get("container_running")),
         "open_requests": (await base._query(client, base.OPEN_REQUESTS_QUERY)).get("chat_request") or [],
@@ -811,6 +823,9 @@ def _parser() -> argparse.ArgumentParser:
         if name == "readiness":
             command.add_argument("--phoenix-url", default="http://127.0.0.1:6006")
             command.add_argument("--parity-root", default="", help="with --dry-run: a clean checkout of dev")
+            command.add_argument("--published-tag", default="",
+                                 help="with --dry-run: the container runs this release's published image, whose "
+                                      "Payload_Type/sage must equal dev's")
         if name == "export-fixture":
             command.add_argument("--out", required=True)
     return parser
@@ -818,8 +833,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = _parser().parse_args()
-    if getattr(args, "dry_run", False) and args.command == "readiness" and not args.parity_root:
-        raise SystemExit("--dry-run needs --parity-root (a clean checkout of dev)")
+    if getattr(args, "dry_run", False) and args.command == "readiness" and not (args.parity_root or args.published_tag):
+        raise SystemExit("--dry-run needs --parity-root (a clean checkout of dev) or --published-tag")
     sys.exit(asyncio.run(_main(args)))
 
 
