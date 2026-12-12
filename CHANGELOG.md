@@ -7,6 +7,14 @@ between minor releases.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
+Sage 0.5.0 requires Mythic 4.0.15 or later and keys each operation's saved state to Mythic's operation UUID. A channel
+goal replaces Autonomous Solve, the OpenAI provider sends the Responses API by default on OpenAI's own API, and the
+new LiteLLM Gateway and Custom (OpenAI-compatible) providers cover gateways and other servers. Phoenix now asks for a
+sign-in, `/report ghostwriter` drafts Ghostwriter findings from what the engagement ledger proves, and supervised
+actions that cannot run are refused before their approval card.
+
 ### Breaking changes
 
 - **Sage now requires Mythic 4.0.15 or later.** Mythic's own operation UUID is the one identity of an operation's
@@ -1244,7 +1252,8 @@ First beta: a bounded assisted-mode capability with a background findings watche
 profile. See the [0.1.0-beta release notes](docs/releases/v0.1.0-beta.md) for the validated support matrix and
 limits.
 
-[Unreleased]: https://github.com/MythicAgents/sage/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/MythicAgents/sage/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/MythicAgents/sage/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/MythicAgents/sage/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/MythicAgents/sage/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/MythicAgents/sage/compare/v0.1.0-beta...v0.2.0
