@@ -12,7 +12,9 @@
 a key). `run` re-sends each item's recorded input (only `model` replaced) k times per arm, judges every response
 with `consumer.judge` and writes one JSON line per sample. Arms are interleaved by item, so a stop leaves comparable
 partial arms; an existing sample line is never re-sent. `pseudo` writes the recorded output as every sample (no
-calls), which exercises the analyzer end to end.
+calls), which exercises the analyzer end to end. An item marked `oracle_version: 1` (replay oracle v1, `build_v1.py`)
+is judged by its admissible set (`oracle_v1.score`); every other item by v0's consumer and oracle, unchanged.
+`--provider-pin ROUTE=TAG` pins an OpenRouter route to one endpoint tag with fallbacks off and records `served_by`.
 
 A route is `ENV_FILE:BLOCK:MODEL`: the provider block's `API_ENDPOINT` and `API_KEY` are read from that env file
 (keys may be commented out within the block). Paths come from the operator; none is written here.
@@ -43,6 +45,7 @@ from typing import Any, Iterable
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import consumer  # noqa: E402
+import oracle_v1  # noqa: E402
 
 RETRY_STATUSES = {408, 429, 500, 502, 503, 504}       # 408 is a timeout
 STOP_AFTER_ERRORS = 10
@@ -73,6 +76,9 @@ class Route:
     key: str = field(repr=False)
     model: str
     context: ssl.SSLContext = field(repr=False)
+    # An OpenRouter endpoint tag (e.g. `mistral/fp8`) every request is pinned to, with fallbacks off: one model ID is
+    # served by many backends (quantizations, tokenizers) whose answers differ, so a comparison needs one of them.
+    provider: str | None = None
 
 
 def ssl_context(certs_dir: Path | None, scratch: Path) -> ssl.SSLContext:
@@ -133,6 +139,8 @@ def request_body(item: dict, route: Route, messages: list[dict]) -> dict:
             **item["input"].get("parameters", {})}
     if "openrouter.ai" in route.endpoint:
         body["usage"] = {"include": True}                       # OpenRouter reports the call's cost
+    if route.provider:
+        body["provider"] = {"order": [route.provider], "allow_fallbacks": False}
     return body
 
 
@@ -168,13 +176,26 @@ def send(route: Route, body: dict, timeout: float, retry_claim: Any = None) -> t
     return None, meta
 
 
+def judge_item(item: dict, message: Any) -> dict:
+    """{'verdict', 'pass', 'verdict_text'} by the item's oracle: replay oracle v1's admissible set when the item says
+    `oracle_version: 1` (plus its move and failure class), else v0's consumer verdict and oracle, unchanged."""
+    if item.get("oracle_version") == oracle_v1.ORACLE_VERSION:
+        return oracle_v1.score(item, message)
+    verdict = consumer.judge(consumer.ConsumerState.from_json(item["state"]), message)
+    return {"verdict": verdict, "pass": consumer.passes(item["oracle"], verdict),
+            "verdict_text": consumer.verdict_text(verdict, (item["oracle"] or {}).get("reference"))}
+
+
 def sample_record(item: dict, arm: str, model: str, prompt_id: str, index: int, payload: dict | None,
-                  meta: dict, price: tuple[float, float, int | None, float, float] | None = None) -> dict:
+                  meta: dict, price: tuple[float, float, int | None, float, float] | None = None,
+                  provider_pin: str | None = None) -> dict:
     """One sample: the raw choice, the consumer's verdict, pass/fail and accounting. Never raises."""
     record: dict[str, Any] = {"item": item["id"], "folder": item["folder"], "arm": arm, "model": model,
                               "prompt": prompt_id, "sample": index, "latency_ms": meta.get("latency_ms"),
                               "attempts": meta.get("attempts")}
     payload = payload if isinstance(payload, dict) else {}
+    record["provider_pin"] = provider_pin
+    record["served_by"] = payload.get("provider") if isinstance(payload.get("provider"), str) else None
     usage = payload.get("usage")
     usage = usage if isinstance(usage, dict) else {}
     try:
@@ -210,10 +231,7 @@ def sample_record(item: dict, arm: str, model: str, prompt_id: str, index: int, 
     try:
         record["raw"] = {"content": choice.get("content"), "tool_calls": choice.get("tool_calls"),
                          "refusal": choice.get("refusal")}
-        verdict = consumer.judge(consumer.ConsumerState.from_json(item["state"]),
-                                 consumer.message_from_response(choice))
-        record.update({"scorable": True, "verdict": verdict, "pass": consumer.passes(item["oracle"], verdict),
-                       "verdict_text": consumer.verdict_text(verdict, (item["oracle"] or {}).get("reference"))})
+        record.update({"scorable": True, **judge_item(item, consumer.message_from_response(choice))})
     except Exception as exc:  # noqa: BLE001 - per-sample failures score 0 (GEPA adapter contract)
         record.update({"scorable": True, "pass": False, "consumer_error": True,
                        "verdict": {"admitted": False, "errors": [repr(exc)[:200]]},
@@ -453,7 +471,8 @@ def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route]
         price = (budget.input_price, budget.output_price, budget.long_context_threshold,
                  budget.long_input_multiplier, budget.long_output_multiplier) if budget.input_price is not None and \
             budget.output_price is not None else None
-        record = sample_record(item, arm, route.model, prompt_id, index, payload, meta, price=price)
+        record = sample_record(item, arm, route.model, prompt_id, index, payload, meta, price=price,
+                               provider_pin=route.provider)
         record["route"] = route_name
         budget.settle(record)
         with write_lock:
@@ -487,17 +506,14 @@ def pseudo(items: list[dict], arms: list[str], out: Path, k: int, drop: dict[str
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8") as handle:
         for item in items:
-            state = consumer.ConsumerState.from_json(item["state"])
-            recorded = consumer.judge(state, consumer.message_from_phoenix(item["recorded"]["output"]))
-            text = consumer.judge(state, consumer.message_from_response(PSEUDO_TEXT))
+            recorded = judge_item(item, consumer.message_from_phoenix(item["recorded"]["output"]))
+            text = judge_item(item, consumer.message_from_response(PSEUDO_TEXT))
             for arm in arms:
                 for index in range(k):
-                    verdict = text if rng.random() < drop.get(arm, 0.0) else recorded
+                    judged = text if rng.random() < drop.get(arm, 0.0) else recorded
                     handle.write(json.dumps({
                         "item": item["id"], "folder": item["folder"], "arm": arm, "model": "recorded",
-                        "prompt": "recorded", "sample": index, "scorable": True, "verdict": verdict,
-                        "pass": consumer.passes(item["oracle"], verdict),
-                        "verdict_text": consumer.verdict_text(verdict, (item["oracle"] or {}).get("reference")),
+                        "prompt": "recorded", "sample": index, "scorable": True, **judged,
                         "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0, "latency_ms": 0,
                     }, sort_keys=True) + "\n")
 
@@ -508,6 +524,8 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("ready", "run"):
         command = sub.add_parser(name)
         command.add_argument("--route", action="append", default=[], required=True)
+        command.add_argument("--provider-pin", action="append", default=[],
+                             help="ROUTE=TAG: pin an OpenRouter route to one endpoint tag, fallbacks off")
         command.add_argument("--certs-dir", type=Path)
         command.add_argument("--scratch", type=Path, default=Path("."))
     run_parser = sub.choices["run"]
@@ -542,6 +560,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     context = ssl_context(args.certs_dir, args.scratch)
     routes = {route.name: route for route in (parse_route(spec, context) for spec in args.route)}
+    for spec in args.provider_pin:
+        name, _, tag = spec.partition("=")
+        if name not in routes or not tag or "openrouter.ai" not in routes[name].endpoint:
+            raise SystemExit(f"--provider-pin {spec!r}: needs a named OpenRouter route and an endpoint tag")
+        routes[name].provider = tag
     if args.command == "ready":
         results = [readiness(route) for route in routes.values()]
         print(json.dumps(results, indent=2))

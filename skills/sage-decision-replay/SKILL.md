@@ -15,7 +15,8 @@ Use from the repository root with the repo's `.venv`. Three steps, each a script
    (the fidelity filter). Items are split by archive folder (one reset = one run group) into train/val/test.
    Excluded decisions are listed with their reason in `excluded.jsonl`.
 2. **Score**: `score.py ready --route NAME=ENV_FILE:BLOCK:MODEL ...` proves each route with a keyed
-   `GET /models` (status codes only). `score.py run --items items.jsonl --out samples.jsonl --arm ARM=ROUTE ...
+   `GET /models` (status codes only). `--provider-pin ROUTE=TAG` pins an OpenRouter route to one endpoint tag with
+   fallbacks off (one model ID is served by backends that answer differently); each sample records `served_by`. `score.py run --items items.jsonl --out samples.jsonl --arm ARM=ROUTE ...
    --budget ROUTE=CALLS:PROMPT_TOKENS:COST` re-sends each item k times per arm (only `model` replaced), interleaved by
    item, resumable, and stops a route at its ceiling or after 10 consecutive errors. `--prompt supervisor=FILE`
    swaps the Supervisor prompt (rendered as Sage renders `prompts/supervisor.md`) and keeps Sage's runtime suffix.
@@ -38,6 +39,24 @@ Oracles, decided by code from the record: `confirmed_reference` (the recorded st
 for: a later guarded action settled, or for a control-plane or plain step the next turn did not re-send it; pass =
 admitted with the same worker, step class and candidate or command), `repair` (recorded rejected; pass = admitted)
 and `admit_only` (pass = admitted). A response with no handoff fails, naming what came back.
+
+## Replay oracle v1: admissible moves per item
+
+`build_v1.py --v0 <v0 dataset> --flywheel <items.jsonl> --archive-root DIR ... --runs DIR ... --test-runs DIR
+--out <new private dir>` builds a new dataset version and never writes v0's files. Each v1 item carries
+`oracle_version: 1`, `labels` (per move class: admissible or not, the rule ID and its basis, `evidence` or `rule`) and
+`admissible`. `oracle_v1.move_of` classifies a response as a handoff, an answer (one lone `respond_to_user` that the
+production tool's own schema and argument rules accept, or non-blank plain text), a `list_callbacks` or
+`read_engagement_state` read, or `other`. Handoffs stay judged by `consumer.judge` and `consumer.passes`; answers and
+reads by the item's labels, which read only the item (its input, state, v0 oracle and lane) and were written before
+any arm was scored. Answer items are recorded Supervisor answers that ended their request (the delivered final
+response holds the answer text), kept when a battery grade credits the request's segment (E1), right after Sage's
+refusal or the operator's rejection (E2), or in a conversational request with no delegation (C1); every other answer
+is excluded with its reason. The split puts every item of the `--test-runs` folders in test and deals the rest to
+train and val by chat request within (lane, worker or answer, item kind) strata. `score.py` and `analyze.py` dispatch
+on `oracle_version`; a v1 sample also records its move class and failure class (handoff not admitted, admitted but
+different, answer not admissible, redundant read, other), and nothing leaves the denominator. The build also writes a
+seeded spot-check sheet of `rule`-basis labels for the operator.
 
 ## Safety and data
 

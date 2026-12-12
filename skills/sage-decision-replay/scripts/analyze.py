@@ -24,7 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -239,6 +239,16 @@ def analyze(items: list[dict], samples: list[dict], *, aa: tuple[str, str], incu
             variance = sum(rate * (1 - rate) / k for rate in values) * 2 / len(values) ** 2
             observations[arm]["analytic_aa_mde_points_unclustered"] = 100 * (
                 _NORMAL.inv_cdf(0.975) + _NORMAL.inv_cdf(0.80)) * math.sqrt(variance)
+    # Replay oracle v1 samples carry their move and failure class: shares per arm, over its scorable samples.
+    for arm in arms:
+        scored = [row for row in samples if row["arm"] == arm and row.get("scorable") and "move_class" in row]
+        if scored:
+            moves = Counter(row["move_class"] for row in scored)
+            failures = Counter(row["failure_class"] for row in scored if row.get("failure_class"))
+            observations[arm]["v1_moves"] = {name: {"samples": count, "share": count / len(scored)}
+                                             for name, count in sorted(moves.items())}
+            observations[arm]["v1_failures"] = {name: {"samples": count, "share": count / len(scored)}
+                                                for name, count in sorted(failures.items())}
     observations["aa_all_items"] = {**all_diff, "mde_points": 100 * mde(all_diff["se"], all_diff["clusters"])}
     observations["aa_core_unclustered_mde_points"] = 100 * (_NORMAL.inv_cdf(0.975) + _NORMAL.inv_cdf(0.80)) * \
         core_diff["naive_se"] if core else None

@@ -281,13 +281,61 @@ def _chat_of(session: str) -> str:
     return str(session or "").split(":", 1)[0]
 
 
-def extract(root: Path, since: str, repo: Path) -> tuple[list[dict], list[dict], list[dict], Counter]:
+def request_lane(events: list[dict]) -> str:
+    """The request contract's lane, from its `request_installed` transition."""
+    return next((str((event.get("metadata") or {}).get("lane") or "") for event in events
+                 if event.get("kind") == "control_transition" and event.get("phase") == "request_installed"), "")
+
+
+def moment_state(*, folder: archives.Folder, chat_records: list[tuple[int, list[dict]]], chat: str, request: int,
+                 events: list[dict], position: int, span: dict, session: str, tools: list[dict],
+                 messages: list[dict], lane: str) -> tuple[consumer.ConsumerState, list[str]]:
+    """(consumer state, operator inputs) at a recorded Supervisor decision in `request`, the event at `position`
+    being the first one the decision precedes. Shared by the handoff items and replay oracle v1's answer items."""
+    request_id = f"chat:{chat}:request:{request}"
+    inputs = [str(event.get("content") or "") for event in events[:position]
+              if event.get("kind") == "operator_input"]
+    plain_user = {str(row.get("content")) for row in messages if row.get("role") == "user"
+                  and not row.get("name")}
+    history = []
+    for earlier, earlier_events in chat_records:
+        if earlier >= request:
+            continue
+        texts = [str(event.get("content") or "") for event in earlier_events
+                 if event.get("kind") == "operator_input"]
+        if texts and texts[0] in plain_user:
+            history.extend([f"chat:{chat}:request:{earlier}", revision, text]
+                           for revision, text in enumerate(texts))
+    moment = archives.phoenix_time_to_iso(span["start_time"])
+    hops, facts = archives.esl_as_of(folder.sage_db, moment)
+    session_tools = [tool for tool in tools if tool["session"] == session
+                     and tool["start_time"] < span["start_time"]]
+    input_text = "\n".join(str(row.get("content") or "") for row in messages)
+    sage_records = "\n".join(str(row.get("content") or "") for row in messages
+                             if row.get("role") in ("user", "assistant") and row.get("name") == "Sage")
+    # A callback's loaded commands are Mythic state that only a `load` task changes: the run's latest
+    # listing at or before the decision, else its first listing after it (any session: one callback).
+    loaded = {**loaded_listings([tool["output"] for tool in reversed(tools)
+                                 if tool["start_time"] >= span["start_time"]]),
+              **loaded_listings([tool["output"] for tool in tools if tool["start_time"] < span["start_time"]])}
+    state = rebuild_state(lane=lane, request_id=request_id, operator_inputs=inputs, history=history,
+                          input_text=input_text, session_tools=session_tools, hops=hops, facts=facts,
+                          sage_records=sage_records, loaded=loaded)
+    state.bound_callback = bounded_callback(messages)
+    return state, inputs
+
+
+def extract(root: Path, since: str, repo: Path, only: set[str] | None = None
+            ) -> tuple[list[dict], list[dict], list[dict], Counter]:
+    """`only`, when given, restricts the pass to those folder names (replay oracle v1 extracts new folders only)."""
     versions = prompt_versions(repo)
     items: list[dict] = []
     controls: list[dict] = []
     excluded: list[dict] = []
     counts: Counter = Counter()
     for folder in archives.folders(root, since):
+        if only is not None and folder.name not in only:
+            continue
         records: dict[str, list[tuple[int, list[dict]]]] = defaultdict(list)
         for path in folder.records:
             chat, request = archives.record_key(path)
@@ -337,44 +385,16 @@ def extract(root: Path, since: str, repo: Path) -> tuple[list[dict], list[dict],
                     counts[f"excluded:{reason}"] += 1
                     continue
                 request, events, position = match
-                lane = next((str((event.get("metadata") or {}).get("lane") or "") for event in events
-                             if event.get("kind") == "control_transition" and event.get("phase") == "request_installed"),
-                            "")
+                lane = request_lane(events)
                 if lane == consumer.OBJECTIVE:
                     excluded.append({**base, "reason": "auto lane"})
                     counts["excluded:auto lane"] += 1
                     continue
                 request_id = f"chat:{chat}:request:{request}"
-                inputs = [str(event.get("content") or "") for event in events[:position]
-                          if event.get("kind") == "operator_input"]
                 messages = openai_messages(llm.get("input_messages") or [])
-                plain_user = {str(row.get("content")) for row in messages if row.get("role") == "user"
-                              and not row.get("name")}
-                history = []
-                for earlier, earlier_events in records[chat]:
-                    if earlier >= request:
-                        continue
-                    texts = [str(event.get("content") or "") for event in earlier_events
-                             if event.get("kind") == "operator_input"]
-                    if texts and texts[0] in plain_user:
-                        history.extend([f"chat:{chat}:request:{earlier}", revision, text]
-                                       for revision, text in enumerate(texts))
-                moment = archives.phoenix_time_to_iso(span["start_time"])
-                hops, facts = archives.esl_as_of(folder.sage_db, moment)
-                session_tools = [tool for tool in tools if tool["session"] == session
-                                 and tool["start_time"] < span["start_time"]]
-                input_text = "\n".join(str(row.get("content") or "") for row in messages)
-                sage_records = "\n".join(str(row.get("content") or "") for row in messages
-                                         if row.get("role") in ("user", "assistant") and row.get("name") == "Sage")
-                # A callback's loaded commands are Mythic state that only a `load` task changes: the run's latest
-                # listing at or before the decision, else its first listing after it (any session: one callback).
-                loaded = {**loaded_listings([tool["output"] for tool in reversed(tools)
-                                             if tool["start_time"] >= span["start_time"]]),
-                          **loaded_listings([tool["output"] for tool in tools if tool["start_time"] < span["start_time"]])}
-                state = rebuild_state(lane=lane, request_id=request_id, operator_inputs=inputs, history=history,
-                                      input_text=input_text, session_tools=session_tools, hops=hops, facts=facts,
-                                      sage_records=sage_records, loaded=loaded)
-                state.bound_callback = bounded_callback(messages)
+                state, inputs = moment_state(folder=folder, chat_records=records[chat], chat=chat, request=request,
+                                             events=events, position=position, span=span, session=session,
+                                             tools=tools, messages=messages, lane=lane)
                 if not inputs:
                     excluded.append({**base, "reason": "state gap: no operator input before the brief"})
                     counts["excluded:state gap"] += 1
