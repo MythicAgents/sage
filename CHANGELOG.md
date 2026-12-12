@@ -282,9 +282,10 @@ between minor releases.
   answer within N seconds"), with the provider, model and endpoint and what to check, instead of a rejection notice
   that advised changing the model. With the OpenAI, LiteLLM Gateway and Custom providers, an endpoint Sage cannot
   reach is reported the same way ("The model provider's endpoint could not be reached"), and a TLS or DNS failure
-  reads as "could not be reached"; with AWS Bedrock, Anthropic or Ollama, a connection failure still shows the
-  provider's own error. The OpenAI, LiteLLM Gateway and Custom clients, for chats and the Sage Watcher, now stop
-  trying to connect after 10 seconds; how long an answer may take is still decided only by Sage's own timeout.
+  reads as "could not be reached". With AWS Bedrock, Anthropic or Ollama, a connection failure is reported as
+  before: before the chat's model first answers, as a rejection notice that suggests changing **Model**. The OpenAI,
+  LiteLLM Gateway and Custom clients, for chats and the Sage Watcher, now stop trying to connect after 10 seconds;
+  how long an answer may take is still decided only by Sage's own timeout.
 - An approved supervised task that Apollo renames while creating it (for example `dcsync`, which it runs as
   `execute_pe`; also `mimikatz`, `printspoofer`, `pth`, `register_coff` and `powershell_import`) no longer shows a
   failed tool card and a failed tool event when it succeeded. Sage now finds the task by the command Mythic recorded
