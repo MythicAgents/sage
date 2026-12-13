@@ -27,8 +27,11 @@ assert SPEC and SPEC.loader
 sys.modules[SPEC.name] = apr
 SPEC.loader.exec_module(apr)
 
-BASE = {"config": {"provider": "openai", "model": "gpt-test", "mode": "auto", "autonomous_solve": True, "max_steps": 0},
+BASE = {"config": {"provider": "openai", "model": "gpt-test", "mode": "auto", "autonomous_solve": True, "max_steps": 0,
+                   "API_ENDPOINT": "https://route.example/v1"},
         "channel_metadata_display": {"display": ["Policy"]}}
+SECRETS = {"API_KEY": "sk-synthetic", "AWS_ACCESS_KEY_ID": "AKIASYNTHETIC", "AWS_SECRET_ACCESS_KEY": "synthetic",
+           "AWS_SESSION_TOKEN": "synthetic"}
 RECORDED_ITEMS = [
     {"key": "channel_id", "label": "Channel", "value": "3", "order": 0, "color": "neutral"},
     {"key": "active_agent", "label": "Agent", "value": "Supervisor", "order": 1, "color": "info"},
@@ -42,7 +45,8 @@ RECORDED_ITEMS = [
 def test_the_requested_policy_reaches_the_runtime_over_its_environment_default(policy, monkeypatch):
     other = next(p for p in apr.POLICY_MODES if p != policy)
     monkeypatch.setenv("SAGE_POLICY_MODE", other)
-    metadata = apr.policy_metadata(policy, BASE)
+    metadata, dropped = apr.policy_metadata(policy, BASE)
+    assert dropped == []
     assert {k: v for k, v in metadata["config"].items() if k != "policy_mode"} == BASE["config"]
     assert metadata["channel_metadata_display"] == BASE["channel_metadata_display"]
     assert "policy_mode" not in BASE["config"]  # the base is not mutated
@@ -59,6 +63,28 @@ def test_without_the_option_the_environment_decides(monkeypatch):
 def test_an_unknown_policy_is_refused():
     with pytest.raises(ValueError):
         apr.policy_metadata("greedy", BASE)
+
+
+def test_a_base_that_is_not_an_auto_channel_is_refused():
+    with pytest.raises(ValueError):
+        apr.policy_metadata("llm", {"config": {**BASE["config"], "mode": "supervised"}})
+
+
+def test_the_channel_carries_no_model_credential_and_keeps_bloodhound_settings():
+    base = {**BASE, "config": {**BASE["config"], **SECRETS}}
+    metadata, dropped = apr.policy_metadata("hybrid", base, extra_config={"BLOODHOUND_URL": "http://bh.example:8083"})
+    assert dropped == sorted(SECRETS)
+    assert not set(SECRETS) & set(metadata["config"])
+    assert all(value not in json.dumps(metadata) for value in SECRETS.values())
+    assert metadata["config"]["BLOODHOUND_URL"] == "http://bh.example:8083"
+    assert set(SECRETS) <= set(base["config"])  # the base is not mutated
+
+
+def test_the_identity_check_names_what_was_sent_in_native_chats_form():
+    metadata, _ = apr.policy_metadata("llm", BASE)
+    identity = apr.expected_identity(metadata)
+    assert identity == apr.nc._chat_runtime_identity_from_metadata(metadata)
+    assert identity["model"] == "gpt-test" and identity["provider"] == "openai" and identity["route"]
 
 
 @pytest.mark.parametrize("policy", ["llm", "symbolic", "hybrid"])
