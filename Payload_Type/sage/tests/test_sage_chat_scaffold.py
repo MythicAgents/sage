@@ -4539,7 +4539,7 @@ def test_operation_change_cannot_reuse_old_model_state():
 # `verbose` is deliberately NOT here — the chat container always runs full-detail (cards ARE the
 # verbose view), so there is no operator verbose toggle.
 _EXPECTED_CONFIG_OPTIONS = {
-    "provider", "model", "mode", "policy_mode", "max_steps",
+    "provider", "model", "mode", "policy_mode", "max_steps", "task_output_limit",
     "system_prompt", "API_ENDPOINT", "API_KEY", "SAGE_REASONING_EFFORT",
     "SAGE_PROVIDER_RETRY_POLICY",
     # OpenAI API selection, Daybreak access program and safety identifier (OpenAI Responses support).

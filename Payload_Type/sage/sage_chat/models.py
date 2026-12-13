@@ -232,6 +232,19 @@ _CONFIG_OPTIONS = [
         ],
     ),
     ChatModelConfigurationOption(
+        Name="task_output_limit",
+        DisplayName="Task Output Limit",
+        Type=OptType.Number,
+        Description=(
+            "Characters per task for explicitly read Mythic output and its handoff. With -1, "
+            "the handoff defaults to 4,096 in Conversation and Autonomous, or 24,000 in Supervised. "
+            "Use 1–96,000 for a custom cutoff "
+            "or 0 for full output with continuation pages for long results."
+        ),
+        Required=False,
+        DefaultValue=-1,
+    ),
+    ChatModelConfigurationOption(
         Name="max_steps",
         DisplayName="Max Steps",
         DisplayAsChip=True,

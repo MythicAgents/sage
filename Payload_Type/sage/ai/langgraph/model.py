@@ -52,6 +52,7 @@ from .mythic_tools import (
 from .command_builder import TaskPreparationSchemaError
 from .executable_contracts import UnsupportedExecutableVerbError
 from .tool_cache import ToolCache
+from .task_output import DEFAULT_TASK_OUTPUT_LIMIT, TASK_OUTPUT_PAGE_CHARS
 from runtime_db import database_path, assert_legacy_migrated
 from ..comparison_tool_surface import (
     SHIPPING_BLOODHOUND_TOOL_NAMES,
@@ -4707,6 +4708,9 @@ class _ToolResultCompactionMiddleware(AgentMiddleware):
                 return result
             ceiling = 16000
             if name == "get_all_task_output_by_task_id":
+                if getattr(self._model, "task_output_limit", DEFAULT_TASK_OUTPUT_LIMIT) != DEFAULT_TASK_OUTPUT_LIMIT:
+                    # The exact-task reader returns bounded, valid JSON with continuation metadata.
+                    return result
                 from .request_contract import RequestContract, RequestLane
                 contract = getattr(self._model, "_request_contract", None)
                 if (isinstance(contract, RequestContract)
@@ -5260,7 +5264,7 @@ def _matched_worker_task_outputs(
             calls[call_id] = call
 
     matched: list[tuple[int, str, Any]] = []
-    seen: set[int] = set()
+    seen: set[tuple[int, int]] = set()
     result_counts = Counter(
         message.tool_call_id for message in messages
         if isinstance(message, ToolMessage) and message.tool_call_id in calls
@@ -5278,8 +5282,9 @@ def _matched_worker_task_outputs(
         call = calls.get(message.tool_call_id)
         args = call.get("args") if call else None
         task_id = args.get("task_id") if isinstance(args, dict) else None
-        if (type(task_id) is not int or task_id < 0
-                or (deduplicate_task_ids and task_id in seen)):
+        offset = args.get("offset", 0) if isinstance(args, dict) else 0
+        if (type(task_id) is not int or task_id < 0 or type(offset) is not int or offset < 0
+                or (deduplicate_task_ids and (task_id, offset) in seen)):
             continue
         content = message.content
         if not isinstance(content, str) or len(content) > 1_000_000:
@@ -5299,7 +5304,7 @@ def _matched_worker_task_outputs(
         ):
             continue
         matched.append((task_id, provenance["origin"], payload["task_output"]))
-        seen.add(task_id)
+        seen.add((task_id, offset))
     return matched
 
 
@@ -5307,10 +5312,10 @@ def _worker_task_output_references(
     messages: list[AnyMessage], *, request_id: str, limit: int = 8,
 ) -> list[tuple[int, str]]:
     """Carry only matched task identities from one narrow Mythic output tool."""
-    return [
+    return list(dict.fromkeys(
         (task_id, origin)
-        for task_id, origin, _ in _matched_worker_task_outputs(messages, request_id=request_id)[:limit]
-    ]
+        for task_id, origin, _ in _matched_worker_task_outputs(messages, request_id=request_id)
+    ))[:limit]
 
 
 def _worker_task_output_evidence(
@@ -5336,7 +5341,8 @@ def _worker_task_output_evidence(
         if not isinstance(output, list):
             continue
         excerpts: list[str] = []
-        truncated = False
+        page = output[0].get("_sage_output_page") if output and isinstance(output[0], dict) else None
+        truncated = isinstance(page, dict) and page.get("truncated") is True
         omitted_scoped = False
         source_identity_complete = True
         source_metadata: dict[str, set[Any]] = {
@@ -5349,7 +5355,7 @@ def _worker_task_output_evidence(
         response_sources: list[dict[str, Any]] = []
         record_remaining = max_output_chars
         for row_index, row in enumerate(output):
-            if row_index >= 16:
+            if row_index >= 16 and page is None:
                 truncated = True
                 break
             if not isinstance(row, dict) or not isinstance(row.get("response_text"), str):
@@ -5428,6 +5434,8 @@ def _worker_task_output_evidence(
                 "truncated": truncated,
                 "scoped_content_omitted": omitted_scoped,
             }
+            if isinstance(page, dict):
+                record["output_page"] = page
             if retain_source_identity:
                 record["source_identity_complete"] = source_identity_complete
                 record["response_sources"] = response_sources
@@ -5760,6 +5768,7 @@ def _supervised_completed_return_context(
 
 def _step_reference_evidence(
     references: Mapping[str, Any], rows_by_task: Mapping[int, Any], *, covered: set[int], request_id: str,
+    task_output_limit: int = DEFAULT_TASK_OUTPUT_LIMIT,
 ) -> list[dict]:
     """Observation records for a step's referenced tasks that the handback does not already carry.
 
@@ -5768,7 +5777,8 @@ def _step_reference_evidence(
     with where its excerpt is. Same scoping and envelope as the worker's own reads.
     """
     records: list[dict] = []
-    remaining = _step_references.SAGE_EXCERPT_CHARS
+    remaining = (_step_references.SAGE_EXCERPT_CHARS if task_output_limit == DEFAULT_TASK_OUTPUT_LIMIT
+                 else task_output_limit or TASK_OUTPUT_PAGE_CHARS)
     for reference in references.get("tasks") or []:
         task_id = reference["task_id"]
         if task_id in covered:
@@ -5806,16 +5816,23 @@ def _handoff_task_output_evidence(
     supervised: bool,
 ) -> list[dict]:
     """Prefer paired native output within the assisted review budget."""
+    limit = getattr(source_model, "task_output_limit", DEFAULT_TASK_OUTPUT_LIMIT)
+    page_budget = None if limit == DEFAULT_TASK_OUTPUT_LIMIT else limit or TASK_OUTPUT_PAGE_CHARS
+    shared_budget = (32000 if supervised else 12000) if page_budget is None else max(12000, page_budget * 2)
     read_evidence = _worker_task_output_evidence(
         messages, request_id=request_id, supervised=supervised,
+        max_output_chars=page_budget, max_total_chars=shared_budget,
     )
     fresh_evidence = (
         source_model._supervised_task_output_evidence(request_id)
         if supervised and source_model is not None else []
     )
+    if page_budget is not None:
+        explicitly_read = {record["task_id"] for record in read_evidence}
+        fresh_evidence = [record for record in fresh_evidence if record["task_id"] not in explicitly_read]
     fresh_ids = {record["task_id"] for record in fresh_evidence}
     read_evidence = [record for record in read_evidence if record["task_id"] not in fresh_ids]
-    remaining = 32000 if supervised else 12000
+    remaining = shared_budget
     retained_fresh: list[dict] = []
     retained_reads: list[dict] = []
     # Allocate the shared budget to the newly admitted source first; keep
@@ -7075,7 +7092,7 @@ class Model:
     _cached_commands: dict[str, Any] | None
     _dynamic_data_loaded: bool
 
-    def __init__(self, provider: str, model: str, system_prompt: str, config: dict, task_id: int, agent_task_id: str, mode: str = "conversation", goal: Any = None, policy_mode: str = "", max_steps: int = 200, response_emitter: "Callable[[str], Awaitable[bool]] | None" = None, operation_id: int | None = None, channel_id: int | None = None, apitoken_id: int = 0, mythic_preauth_client: Any = None, policy_mode_resolution: str = "", policy_mode_requested: str = "", eval_force_capability_prefix_json: str | None = None, eval_arm_deadline_epoch: float | None = None):
+    def __init__(self, provider: str, model: str, system_prompt: str, config: dict, task_id: int, agent_task_id: str, mode: str = "conversation", goal: Any = None, policy_mode: str = "", max_steps: int = 200, response_emitter: "Callable[[str], Awaitable[bool]] | None" = None, operation_id: int | None = None, channel_id: int | None = None, apitoken_id: int = 0, mythic_preauth_client: Any = None, policy_mode_resolution: str = "", policy_mode_requested: str = "", eval_force_capability_prefix_json: str | None = None, eval_arm_deadline_epoch: float | None = None, task_output_limit: int = DEFAULT_TASK_OUTPUT_LIMIT):
         """Initialize the Model with provider, model, and configuration.
         :param provider: The model provider (e.g., 'anthropic', 'bedrock').
         :param model: The model string (e.g., 'claude-3-5-sonnet-latest').
@@ -7191,6 +7208,7 @@ class Model:
         self._final_turn_outcome = ""
         self._running_tasks = set()
         self._max_steps = int(max_steps) if max_steps else 0  # 0 = unlimited
+        self.task_output_limit = task_output_limit
         self._global_step_count = 0
         self._global_step_limit_hit = False
         self._objective_completion_report_streamed = False
@@ -9989,7 +10007,8 @@ class Model:
         # output can be an exception string rather than target response bytes.
         output = event.get("output")
         if status == "completed" and isinstance(output, str) and output.strip():
-            output_cap = 24000
+            limit = getattr(self, "task_output_limit", DEFAULT_TASK_OUTPUT_LIMIT)
+            output_cap = 24000 if limit == DEFAULT_TASK_OUTPUT_LIMIT else limit or TASK_OUTPUT_PAGE_CHARS
             observed["response_text_excerpt"] = output[:output_cap]
             observed["output_truncated"] = len(output) > output_cap
 
@@ -12620,6 +12639,12 @@ class Model:
             paired = _matched_worker_task_outputs(
                 bound, request_id=request_id, deduplicate_task_ids=False)
             for task_id, origin, output in paired:
+                # Report collection compares independent reads of the same source.
+                # A continuation page is not a contradictory new read.
+                page = (output[0].get("_sage_output_page") if isinstance(output, list) and output
+                        and isinstance(output[0], dict) else None)
+                if isinstance(page, dict) and page.get("offset", 0):
+                    continue
                 if task_id not in records and (len(records) >= 8 or remaining_chars <= 0):
                     continue
                 # Revisited tasks get an independent bounded read so a late
@@ -12797,6 +12822,7 @@ class Model:
             apitoken_id=self.apitoken_id,
             preauth_client=self._mythic_preauth_client,
         )
+        self.mythic_client.task_output_limit = getattr(self, "task_output_limit", DEFAULT_TASK_OUTPUT_LIMIT)
         self.mythic_client.set_mechanic_repair_resolver(self._resolve_capability_mechanic)
         self.mythic_client.set_collection_runner(self._run_collection_capability)
         self.mythic_client.set_credential_reviewer(self._credential_reviewer())
@@ -13642,7 +13668,8 @@ class Model:
                     else:
                         status_word = "completed" if outcome == "completed" else "FAILED"
                     excerpt = str(reconcile.get("excerpt") or "").strip()
-                    excerpt_cap = 4000
+                    limit = getattr(self, "task_output_limit", DEFAULT_TASK_OUTPUT_LIMIT)
+                    excerpt_cap = 4000 if limit == DEFAULT_TASK_OUTPUT_LIMIT else limit or TASK_OUTPUT_PAGE_CHARS
                     excerpt_note = (
                         f"Result excerpt:\n{excerpt[:excerpt_cap]}"
                         + ("\n…(truncated; read the full output with get_all_task_output_by_task_id)"
@@ -14067,6 +14094,7 @@ class Model:
                                     step_outcome["references"], step_rows,
                                     covered={record["task_id"] for record in task_evidence},
                                     request_id=_completion_request_id,
+                                    task_output_limit=getattr(self, "task_output_limit", DEFAULT_TASK_OUTPUT_LIMIT),
                                 )
                             if task_evidence:
                                 evidence_message = _worker_task_evidence_message(
