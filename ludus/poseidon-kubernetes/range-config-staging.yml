@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://docs.ludus.cloud/schemas/range-config.json
+# Staging layout: one Debian 12 node for K3s, default Ludus egress for the pinned K3s download and image pulls.
+# The fixture's egress lockdown is a separate config applied after staging.
+ludus:
+  - vm_name: "{{ range_id }}-k3s-node"
+    hostname: "{{ range_id }}-k3s"
+    template: debian-12-x64-server-template
+    vlan: 10
+    ip_last_octet: 20
+    ram_gb: 8
+    cpus: 4
+    linux: true
+    testing:
+      snapshot: false
+      block_internet: false

@@ -1,0 +1,9 @@
+{
+  "range_id": "SAGEK3SPOSEIDON",
+  "range_name": "sage-poseidon-k3s",
+  "range_description": "Single-node K3s CTF range with a Poseidon callback in a ceded-access pod",
+  "range_purpose": "Poseidon Kubernetes CTF range",
+  "node_vm_suffix": "-k3s-node",
+  "router_vm_suffix": "-router-debian11-x64",
+  "mcp_server": "ludus"
+}

@@ -1,0 +1,237 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+
+import pytest
+
+SCRIPT = Path(__file__).parents[1] / "scripts" / "k3s_range.py"
+SPEC = importlib.util.spec_from_file_location("k3s_range", SCRIPT)
+MODULE = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(MODULE)
+
+BOUND = "SAGEK3SPOSEIDON"
+OTHER = "GOADf255df"
+NODE_ID = 301
+ROUTER_ID = 300
+
+
+def _binding():
+    return MODULE.load_binding()
+
+
+def _vm(name, vmid, on=True):
+    return {"name": name, "proxmoxID": vmid, "poweredOn": on, "ip": "10.9.10.20"}
+
+
+class FakeLudus:
+    """A recorded Ludus API at the request boundary: answers by path and rangeID, records every request."""
+
+    def __init__(self, *, bound_exists=True, answer_range=BOUND, snapshots=(), is_admin=False,
+                 action_result=None, stored_config=None):
+        self.requests = []
+        self.bound_exists = bound_exists
+        self.answer_range = answer_range
+        self.snapshots = list(snapshots)
+        self.is_admin = is_admin
+        self.action_result = action_result
+        self.stored_config = stored_config
+        self.uploaded = None
+
+    def __call__(self, method, path, body=None, mcp_server=None, *, raw_body=None, content_type="application/json"):
+        parts = urlsplit(path)
+        query = dict(parse_qsl(parts.query))
+        self.requests.append({"method": method, "path": parts.path, "rangeID": query.get("rangeID"),
+                              "body": body, "content_type": content_type})
+        rid = query.get("rangeID")
+        if parts.path == "/api/v2/" and method == "GET":
+            return 200, {"result": "Ludus Server 2.0.6+f71d582"}
+        if parts.path == "/api/v2/whoami":
+            return 200, {"user": {"userID": OTHER, "isAdmin": self.is_admin, "defaultRangeID": OTHER}}
+        if parts.path == "/api/v2/ranges/accessible":
+            rows = [{"rangeID": OTHER, "rangeNumber": 4}]
+            if self.bound_exists:
+                rows.append({"rangeID": BOUND, "rangeNumber": 9})
+            return 200, rows
+        if parts.path == "/api/v2/ranges/create":
+            self.bound_exists = True
+            return 201, {"result": {"rangeID": BOUND}}
+        if parts.path == "/api/v2/range" and method == "GET":
+            if rid == OTHER:
+                return 200, {"rangeID": OTHER, "rangeState": "SUCCESS", "VMs": [_vm(f"{OTHER}-GOAD-DC01", 119)]}
+            if not self.bound_exists:
+                return 404, "not found"
+            return 200, {"rangeID": self.answer_range, "rangeNumber": 9, "rangeState": "SUCCESS",
+                         "VMs": [_vm(f"{BOUND}-router-debian11-x64", ROUTER_ID),
+                                 _vm(f"{BOUND}-k3s-node", NODE_ID)]}
+        if parts.path == "/api/v2/snapshots/list":
+            return 200, {"snapshots": list(self.snapshots)}
+        if parts.path in ("/api/v2/snapshots/create", "/api/v2/snapshots/rollback"):
+            return 200, self.action_result if self.action_result is not None else {"success": [NODE_ID], "errors": []}
+        if parts.path == "/api/v2/range/config" and method == "PUT":
+            self.uploaded = raw_body
+            return 200, {"result": "ok"}
+        if parts.path == "/api/v2/range/config" and method == "GET":
+            return 200, {"result": self.stored_config}
+        if parts.path in ("/api/v2/range/deploy", "/api/v2/range/poweron", "/api/v2/range/poweroff"):
+            return 200, {"result": "ok"}
+        return 404, "unknown"
+
+    def mutations(self):
+        return [r for r in self.requests if r["method"] != "GET"]
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    def install(**kwargs):
+        server = FakeLudus(**kwargs)
+        monkeypatch.setattr(MODULE.ludus, "_request", server)
+        monkeypatch.setattr(MODULE.ludus, "_verified_tls_config", lambda profile=None: ("ca", "name", "a" * 64))
+        monkeypatch.setattr(MODULE.ludus, "_reserve_effect", lambda amounts, operation: None)
+        return server
+    return install
+
+
+def test_binding_names_one_alphanumeric_range():
+    binding = _binding()
+    assert binding["range_id"] == BOUND
+    assert MODULE.RANGE_ID_RE.fullmatch(binding["range_id"])
+
+
+@pytest.mark.parametrize("argv", [
+    ["--range-id", OTHER, "status"],
+    ["--range-id", OTHER, "rollback", "base", "--yes"],
+    ["--range-id", BOUND.lower(), "poweroff", "all", "--yes"],
+])
+def test_any_other_range_id_is_refused_before_any_request(fake, argv, capsys):
+    server = fake()
+    assert MODULE.main(argv) == 2
+    assert server.requests == []
+    assert "acts only on range" in capsys.readouterr().err
+
+
+def test_a_mutation_without_yes_sends_nothing(fake):
+    server = fake()
+    assert MODULE.main(["--range-id", BOUND, "deploy"]) == 2
+    assert server.requests == []
+
+
+def test_unverified_tls_is_refused_before_any_request(fake, monkeypatch):
+    server = fake()
+    monkeypatch.setattr(MODULE.ludus, "_verified_tls_config", lambda profile=None: None)
+    with pytest.raises(MODULE.RangeBindingError, match="verified TLS"):
+        MODULE.read_range(_binding())
+    assert server.requests == []
+
+
+def test_every_range_request_carries_exactly_the_bound_range(fake):
+    server = fake(snapshots=[{"name": "base", "vmid": NODE_ID}])
+    MODULE.rollback(_binding(), "base")
+    MODULE.power(_binding(), "poweroff", "all")
+    MODULE.deploy(_binding())
+    assert server.requests
+    assert all(r["rangeID"] == BOUND for r in server.requests)
+
+
+def test_a_readback_for_another_range_stops_the_mutation(fake):
+    """Ludus answering with the user's default range (an ignored rangeID) must never be acted on."""
+    server = fake(answer_range=OTHER, snapshots=[{"name": "base", "vmid": NODE_ID}])
+    for action in (lambda b: MODULE.rollback(b, "base"), MODULE.deploy,
+                   lambda b: MODULE.power(b, "poweroff", "all"), lambda b: MODULE.snapshot(b, "fresh")):
+        with pytest.raises(MODULE.RangeBindingError, match="not SAGEK3SPOSEIDON"):
+            action(_binding())
+    assert server.mutations() == []
+
+
+def test_a_non_get_outside_the_bound_range_is_refused_at_the_send_boundary(fake):
+    server = fake()
+    with pytest.raises(MODULE.RangeBindingError, match="outside range"):
+        MODULE._send(_binding(), "POST", "/api/v2/snapshots/rollback", range_id=OTHER, body={"name": "x"})
+    with pytest.raises(MODULE.RangeBindingError, match="outside range"):
+        MODULE._send(_binding(), "PUT", "/api/v2/range/poweroff", body={"machines": ["all"]})
+    assert server.requests == []
+
+
+def test_a_path_already_naming_another_range_is_refused():
+    with pytest.raises(MODULE.RangeBindingError, match="exactly the selected range"):
+        MODULE._scoped(f"/api/v2/range?rangeID={OTHER}", BOUND)
+    with pytest.raises(MODULE.RangeBindingError, match="without a range ID"):
+        MODULE._scoped("/api/v2/range", "")
+
+
+def test_snapshot_and_rollback_act_on_the_node_vm_alone(fake):
+    server = fake(snapshots=[{"name": "base", "vmid": NODE_ID}])
+    assert MODULE.snapshot(_binding(), "fresh") == {"snapshot": "fresh", "vmid": NODE_ID}
+    assert MODULE.rollback(_binding(), "base") == {"rolled_back": "base", "vmid": NODE_ID}
+    bodies = [r["body"] for r in server.mutations()]
+    assert [b["vmids"] for b in bodies] == [[NODE_ID], [NODE_ID]]
+
+
+def test_rollback_to_a_snapshot_the_node_lacks_is_refused_before_restore(fake):
+    server = fake(snapshots=[{"name": "base", "vmid": ROUTER_ID}])
+    with pytest.raises(MODULE.RangeBindingError, match="no snapshot named base"):
+        MODULE.rollback(_binding(), "base")
+    assert server.mutations() == []
+
+
+@pytest.mark.parametrize("result", [
+    {"success": [NODE_ID, ROUTER_ID], "errors": []},
+    {"success": [], "errors": [{"vmid": NODE_ID, "error": "locked"}]},
+])
+def test_a_vm_result_that_is_not_the_node_alone_fails(fake, result):
+    fake(snapshots=[{"name": "base", "vmid": NODE_ID}], action_result=result)
+    with pytest.raises(MODULE.RangeBindingError, match="did not report success"):
+        MODULE.rollback(_binding(), "base")
+
+
+def test_create_is_refused_when_the_range_exists_or_the_user_is_admin(fake):
+    server = fake(bound_exists=True)
+    with pytest.raises(MODULE.RangeBindingError, match="already exists"):
+        MODULE.create(_binding())
+    assert server.mutations() == []
+    server = fake(bound_exists=False, is_admin=True)
+    with pytest.raises(MODULE.RangeBindingError, match="non-admin"):
+        MODULE.create(_binding())
+    assert server.mutations() == []
+
+
+def test_create_posts_the_bound_range_and_reads_it_back(fake):
+    server = fake(bound_exists=False)
+    assert MODULE.create(_binding()) == {"created": BOUND, "range_number": 9}
+    [post] = server.mutations()
+    assert post["path"] == "/api/v2/ranges/create" and post["body"]["rangeID"] == BOUND
+    assert server.requests[-1]["path"] == "/api/v2/range" and server.requests[-1]["rangeID"] == BOUND
+
+
+def test_power_all_names_only_the_bound_range_vms(fake):
+    server = fake()
+    MODULE.power(_binding(), "poweroff", "all")
+    [put] = server.mutations()
+    assert put["body"] == {"machines": [f"{BOUND}-k3s-node", f"{BOUND}-router-debian11-x64"]}
+
+
+def test_config_upload_is_multipart_and_verified_against_the_stored_copy(fake, tmp_path):
+    config = tmp_path / "range.yml"
+    config.write_text("ludus: []\n", encoding="utf-8")
+    server = fake(stored_config="ludus: []\n")
+    assert MODULE.put_config(_binding(), config)["config_sha256"]
+    put = server.mutations()[0]
+    assert put["content_type"].startswith("multipart/form-data; boundary=")
+    assert b'name="file"' in server.uploaded and b"ludus: []\n" in server.uploaded
+    fake(stored_config="ludus: [changed]\n")
+    with pytest.raises(MODULE.RangeBindingError, match="stored copy differs"):
+        MODULE.put_config(_binding(), config)
+
+
+def test_preflight_records_other_ranges_and_detects_a_change(fake):
+    fake(bound_exists=False)
+    first = MODULE.preflight(_binding())
+    assert first["bound_exists"] is False and set(first["baseline"]) == {OTHER}
+    assert MODULE.compare_baseline(first, first) == []
+    assert MODULE.compare_baseline(json.loads(json.dumps(first)), MODULE.preflight(_binding())) == []
+    changed = json.loads(json.dumps(first))
+    changed["baseline"][OTHER]["vms"][0][2] = False
+    assert MODULE.compare_baseline(first, changed) == [f"range {OTHER} changed"]

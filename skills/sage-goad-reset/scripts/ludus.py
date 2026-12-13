@@ -180,7 +180,7 @@ class _VerifiedHTTPSConnection(http.client.HTTPSConnection):
             raise RuntimeError("Ludus presented certificate does not match configured pin")
 
 
-def _verified_call(method, url, path, data, key, trust, ledger):
+def _verified_call(method, url, path, data, key, trust, ledger, content_type="application/json"):
     endpoint = urlsplit(url)
     if (endpoint.scheme != "https" or not endpoint.hostname or
             endpoint.username is not None or endpoint.password is not None or
@@ -197,7 +197,7 @@ def _verified_call(method, url, path, data, key, trust, ledger):
     )
     try:
         connection.request(method, path, body=data,
-                           headers={"X-API-KEY": key, "Content-Type": "application/json"})
+                           headers={"X-API-KEY": key, "Content-Type": content_type})
         response = connection.getresponse()
         raw = response.read().decode()
         if response.status >= 400:
@@ -285,15 +285,20 @@ def _call(method, path, body=None, range_id=None, mcp_server=None):
     return _request(method, _with_range_id(path, range_id), body, mcp_server)
 
 
-def _request(method, path, body=None, mcp_server=None):
-    """One Ludus API request for an already range-scoped path."""
+def _request(method, path, body=None, mcp_server=None, *, raw_body=None, content_type="application/json"):
+    """One Ludus API request for an already range-scoped path.
+
+    `body` is sent as JSON. `raw_body` sends prepared bytes with `content_type` instead (a multipart upload).
+    """
+    if body is not None and raw_body is not None:
+        raise RuntimeError("Ludus request takes a JSON body or a raw body, not both")
     url, key = _creds(mcp_server)
-    data = json.dumps(body).encode() if body is not None else None
+    data = raw_body if raw_body is not None else (json.dumps(body).encode() if body is not None else None)
     trust = _verified_tls_config(mcp_server)
     if trust is not None:
-        return _verified_call(method, url, path, data, key, trust, _configured_resource_ledger())
+        return _verified_call(method, url, path, data, key, trust, _configured_resource_ledger(), content_type)
     req = urllib.request.Request(url + path, data=data, method=method,
-                                 headers={"X-API-KEY": key, "Content-Type": "application/json"})
+                                 headers={"X-API-KEY": key, "Content-Type": content_type})
     ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
     try:
         ledger = _configured_resource_ledger()

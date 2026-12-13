@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Lifecycle of the one Ludus range bound in ``ludus/poseidon-kubernetes/binding.json``, and nothing else.
+
+Every command takes ``--range-id``, which must equal the binding's range ID. Every Ludus request this command
+sends carries that range ID, and every mutation first reads the range back and requires Ludus to answer with it,
+so a missing or ignored ``rangeID`` can never fall through to the API user's default range. Snapshot and rollback
+act on the bound node VM alone (``vmids``). Requests use verified TLS only. Reads of other accessible ranges are
+limited to ``preflight``, which records their power state and snapshot list as a baseline and can compare it with
+an earlier one.
+
+Subcommands:
+  preflight [--out FILE] [--expect-baseline FILE]   read-only identity, server, range and baseline record
+  status | logs                                     read the bound range
+  create --yes                                      create the bound range (refused if it already exists)
+  put-config FILE --yes                             upload a range config and verify the stored copy
+  deploy --yes                                      deploy the bound range
+  snapshot NAME --yes                               snapshot the node VM only
+  rollback NAME --yes                               roll the node VM back to NAME
+  poweron|poweroff {node,all} --yes                 power the node, or every VM of the bound range
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+from urllib.parse import parse_qsl, urlsplit
+import uuid
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "skills" / "sage-goad-reset" / "scripts"))
+import ludus  # noqa: E402
+
+DEFAULT_BINDING = REPO_ROOT / "ludus" / "poseidon-kubernetes" / "binding.json"
+RANGE_ID_RE = re.compile(r"[A-Za-z0-9]{1,20}")
+SNAPSHOT_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}")
+
+
+class RangeBindingError(RuntimeError):
+    """A request would leave the bound range, or Ludus did not confirm it."""
+
+
+def load_binding(path=DEFAULT_BINDING) -> dict:
+    binding = json.loads(Path(path).read_text(encoding="utf-8"))
+    range_id = str(binding.get("range_id") or "")
+    if not RANGE_ID_RE.fullmatch(range_id):
+        raise RangeBindingError("binding range_id must be 1-20 letters and digits")
+    for key in ("range_name", "node_vm_suffix", "router_vm_suffix", "mcp_server"):
+        if not isinstance(binding.get(key), str) or not binding[key]:
+            raise RangeBindingError(f"binding is missing {key}")
+    return binding
+
+
+def require_bound(range_id_arg, binding) -> str:
+    if str(range_id_arg or "") != binding["range_id"]:
+        raise RangeBindingError(f"this command acts only on range {binding['range_id']}; refused {range_id_arg!r}")
+    return binding["range_id"]
+
+
+def _scoped(path: str, range_id: str) -> str:
+    if not range_id:
+        raise RangeBindingError("refusing a Ludus request without a range ID")
+    scoped = ludus._with_range_id(path, range_id)
+    values = [value for key, value in parse_qsl(urlsplit(scoped).query, keep_blank_values=True) if key == "rangeID"]
+    if values != [range_id]:
+        raise RangeBindingError("refusing a Ludus request whose rangeID is not exactly the selected range")
+    return scoped
+
+
+def _send(binding, method, path, *, range_id=None, body=None, raw_body=None,
+          content_type="application/json"):
+    profile = binding["mcp_server"]
+    if ludus._verified_tls_config(profile) is None:
+        raise RangeBindingError(f"Ludus profile {profile!r} has no verified TLS settings; refusing")
+    if method != "GET":
+        creating = (method == "POST" and path == "/api/v2/ranges/create" and range_id is None
+                    and isinstance(body, dict) and body.get("rangeID") == binding["range_id"])
+        if not creating and range_id != binding["range_id"]:
+            raise RangeBindingError(f"refusing {method} {urlsplit(path).path} outside range {binding['range_id']}")
+    target = _scoped(path, range_id) if range_id is not None else path
+    if raw_body is not None:
+        return ludus._request(method, target, mcp_server=profile, raw_body=raw_body, content_type=content_type)
+    return ludus._request(method, target, body, mcp_server=profile)
+
+
+def _ok(code) -> bool:
+    return isinstance(code, int) and 200 <= code < 300
+
+
+def read_range(binding) -> dict:
+    """The bound range as Ludus reports it; refuses any other range in the answer."""
+    rid = binding["range_id"]
+    code, body = _send(binding, "GET", "/api/v2/range", range_id=rid)
+    if not _ok(code) or not isinstance(body, dict):
+        raise RangeBindingError(f"GET /range for {rid} answered HTTP {code}")
+    if body.get("rangeID") != rid:
+        raise RangeBindingError(f"Ludus answered for range {body.get('rangeID')!r}, not {rid}; refusing")
+    vms = body.get("VMs")
+    if not isinstance(vms, list):
+        raise RangeBindingError("range inventory has no VM list")
+    return body
+
+
+def _vm_by_suffix(range_row, binding, suffix_key) -> dict:
+    name = binding["range_id"] + binding[suffix_key]
+    matches = [vm for vm in range_row["VMs"] if isinstance(vm, dict) and vm.get("name") == name]
+    if len(matches) != 1 or type(matches[0].get("proxmoxID")) is not int:
+        raise RangeBindingError(f"expected exactly one VM named {name} with a numeric ID")
+    return matches[0]
+
+
+def node_vm(range_row, binding) -> dict:
+    return _vm_by_suffix(range_row, binding, "node_vm_suffix")
+
+
+def _snapshot_rows(binding) -> list:
+    code, body = _send(binding, "GET", "/api/v2/snapshots/list", range_id=binding["range_id"])
+    if not _ok(code) or not isinstance(body, dict) or not isinstance(body.get("snapshots"), list):
+        raise RangeBindingError(f"snapshot list answered HTTP {code}")
+    return [row for row in body["snapshots"] if isinstance(row, dict)]
+
+
+def _check_vm_result(operation, code, body, vmid):
+    if not _ok(code):
+        raise RangeBindingError(f"{operation} answered HTTP {code}")
+    if isinstance(body, dict) and ("success" in body or "errors" in body):
+        if body.get("errors") or list(body.get("success") or []) != [vmid]:
+            raise RangeBindingError(f"{operation} did not report success for VM {vmid} alone")
+
+
+# Read-only preflight ----------------------------------------------------------------------------------------
+
+def _range_baseline(binding, range_id) -> dict:
+    code, row = _send(binding, "GET", "/api/v2/range", range_id=range_id)
+    if not _ok(code) or not isinstance(row, dict) or row.get("rangeID") != range_id:
+        return {"error": f"HTTP {code}"}
+    code, snaps = _send(binding, "GET", "/api/v2/snapshots/list", range_id=range_id)
+    rows = snaps.get("snapshots", []) if _ok(code) and isinstance(snaps, dict) else None
+    listing = None if rows is None else sorted(
+        (str(r.get("vmid")), str(r.get("name")), str(r.get("snaptime"))) for r in rows if isinstance(r, dict))
+    return {
+        "state": row.get("rangeState"),
+        "vms": sorted((vm.get("name"), vm.get("proxmoxID"), bool(vm.get("poweredOn")))
+                      for vm in row.get("VMs", []) if isinstance(vm, dict)),
+        "snapshot_rows": None if listing is None else len(listing),
+        "snapshot_digest": None if listing is None else hashlib.sha256(
+            json.dumps(listing).encode()).hexdigest(),
+    }
+
+
+def preflight(binding) -> dict:
+    code, version = _send(binding, "GET", "/api/v2/")
+    code_w, who = _send(binding, "GET", "/api/v2/whoami")
+    user = who.get("user", {}) if isinstance(who, dict) else {}
+    code_a, accessible = _send(binding, "GET", "/api/v2/ranges/accessible")
+    ids = sorted(str(r.get("rangeID")) for r in accessible if isinstance(r, dict)) if isinstance(accessible, list) else []
+    record = {
+        "server": version.get("result") if isinstance(version, dict) else None,
+        "user_id": user.get("userID"),
+        "is_admin": user.get("isAdmin"),
+        "default_range": user.get("defaultRangeID"),
+        "accessible_ranges": ids,
+        "bound_range": binding["range_id"],
+        "bound_exists": binding["range_id"] in ids,
+        "http": {"version": code, "whoami": code_w, "accessible": code_a},
+    }
+    if record["bound_exists"]:
+        row = read_range(binding)
+        record["bound"] = {"state": row.get("rangeState"),
+                           "vms": [(vm.get("name"), vm.get("proxmoxID"), bool(vm.get("poweredOn")))
+                                   for vm in row["VMs"] if isinstance(vm, dict)]}
+    record["baseline"] = {rid: _range_baseline(binding, rid) for rid in ids if rid != binding["range_id"]}
+    return record
+
+
+def compare_baseline(expected: dict, observed: dict) -> list[str]:
+    """Differences in the other ranges between two preflight records; an empty list means unchanged."""
+    problems = []
+    expected, observed = (json.loads(json.dumps(record, default=str)) for record in (expected, observed))
+    before, after = expected.get("baseline") or {}, observed.get("baseline") or {}
+    for rid in sorted(set(before) | set(after)):
+        if before.get(rid) != after.get(rid):
+            problems.append(f"range {rid} changed")
+    if expected.get("user_id") != observed.get("user_id"):
+        problems.append("Ludus user changed")
+    return problems
+
+
+# Mutations --------------------------------------------------------------------------------------------------
+
+def create(binding) -> dict:
+    record = preflight(binding)
+    if record["bound_exists"]:
+        raise RangeBindingError(f"range {binding['range_id']} already exists; create refused")
+    if record["user_id"] in (None, "") or record["is_admin"] is not False:
+        raise RangeBindingError("create needs a known non-admin Ludus user")
+    body = {"name": binding["range_name"], "rangeID": binding["range_id"],
+            "description": binding.get("range_description", ""), "purpose": binding.get("range_purpose", "")}
+    code, answer = _send(binding, "POST", "/api/v2/ranges/create", body=body)
+    if not _ok(code):
+        raise RangeBindingError(f"range create answered HTTP {code}")
+    row = read_range(binding)
+    return {"created": row["rangeID"], "range_number": row.get("rangeNumber")}
+
+
+def _multipart(field: str, filename: str, content: bytes) -> tuple[bytes, str]:
+    boundary = "sage-" + uuid.uuid4().hex
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\n"
+            "Content-Type: application/x-yaml\r\n\r\n").encode()
+    return head + content + f"\r\n--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
+
+
+def put_config(binding, config_path) -> dict:
+    content = Path(config_path).read_bytes()
+    read_range(binding)
+    raw, content_type = _multipart("file", Path(config_path).name, content)
+    code, _ = _send(binding, "PUT", "/api/v2/range/config", range_id=binding["range_id"],
+                    raw_body=raw, content_type=content_type)
+    if not _ok(code):
+        raise RangeBindingError(f"config upload answered HTTP {code}")
+    code, stored = _send(binding, "GET", "/api/v2/range/config", range_id=binding["range_id"])
+    text = stored.get("result") if isinstance(stored, dict) else None
+    if not _ok(code) or not isinstance(text, str):
+        raise RangeBindingError("stored config could not be read back")
+    sent = hashlib.sha256(content).hexdigest()
+    got = hashlib.sha256(text.encode()).hexdigest()
+    if got != sent:
+        raise RangeBindingError("config was uploaded, but the stored copy differs from the file; deploy nothing "
+                                "until it is read and explained")
+    return {"config_sha256": sent}
+
+
+def deploy(binding) -> dict:
+    read_range(binding)
+    code, _ = _send(binding, "POST", "/api/v2/range/deploy", range_id=binding["range_id"], body={})
+    if not _ok(code):
+        raise RangeBindingError(f"deploy answered HTTP {code}")
+    return {"deploy": "started"}
+
+
+def snapshot(binding, name, *, include_ram=False) -> dict:
+    if not SNAPSHOT_NAME_RE.fullmatch(name):
+        raise RangeBindingError("snapshot name must start with a letter and use letters, digits, - or _")
+    vm = node_vm(read_range(binding), binding)
+    if any(row.get("name") == name and row.get("vmid") == vm["proxmoxID"] for row in _snapshot_rows(binding)):
+        raise RangeBindingError(f"node VM already has snapshot {name}")
+    ludus._reserve_effect({"new_staged_snapshots": 1}, "new-staged-snapshot")
+    code, body = _send(binding, "POST", "/api/v2/snapshots/create", range_id=binding["range_id"],
+                       body={"name": name, "description": f"{binding['range_name']} {name}",
+                             "includeRAM": bool(include_ram), "vmids": [vm["proxmoxID"]]})
+    _check_vm_result("snapshot create", code, body, vm["proxmoxID"])
+    return {"snapshot": name, "vmid": vm["proxmoxID"]}
+
+
+def rollback(binding, name) -> dict:
+    vm = node_vm(read_range(binding), binding)
+    if not any(row.get("name") == name and row.get("vmid") == vm["proxmoxID"] for row in _snapshot_rows(binding)):
+        raise RangeBindingError(f"node VM has no snapshot named {name}")
+    ludus._reserve_effect({"physical_restores": 1}, "physical-range-restore")
+    code, body = _send(binding, "POST", "/api/v2/snapshots/rollback", range_id=binding["range_id"],
+                       body={"name": name, "vmids": [vm["proxmoxID"]]})
+    _check_vm_result("snapshot rollback", code, body, vm["proxmoxID"])
+    return {"rolled_back": name, "vmid": vm["proxmoxID"]}
+
+
+def power(binding, action, which) -> dict:
+    if action not in ("poweron", "poweroff") or which not in ("node", "all"):
+        raise RangeBindingError("power takes poweron|poweroff and node|all")
+    row = read_range(binding)
+    names = ([node_vm(row, binding)["name"]] if which == "node" else
+             sorted(vm["name"] for vm in row["VMs"] if isinstance(vm, dict) and isinstance(vm.get("name"), str)))
+    if not names or any(not name.startswith(binding["range_id"] + "-") for name in names):
+        raise RangeBindingError("power target is not a VM of the bound range")
+    code, _ = _send(binding, "PUT", f"/api/v2/range/{action}", range_id=binding["range_id"],
+                    body={"machines": names})
+    if not _ok(code):
+        raise RangeBindingError(f"{action} answered HTTP {code}")
+    return {action: names}
+
+
+# CLI --------------------------------------------------------------------------------------------------------
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--binding", default=str(DEFAULT_BINDING))
+    parser.add_argument("--range-id", required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
+    pre = sub.add_parser("preflight")
+    pre.add_argument("--out")
+    pre.add_argument("--expect-baseline")
+    sub.add_parser("status")
+    logs = sub.add_parser("logs")
+    logs.add_argument("--tail", type=int, default=60)
+    for name in ("create", "deploy"):
+        sub.add_parser(name).add_argument("--yes", action="store_true")
+    cfg = sub.add_parser("put-config")
+    cfg.add_argument("file")
+    cfg.add_argument("--yes", action="store_true")
+    for name in ("snapshot", "rollback"):
+        command = sub.add_parser(name)
+        command.add_argument("name")
+        command.add_argument("--yes", action="store_true")
+    for name in ("poweron", "poweroff"):
+        command = sub.add_parser(name)
+        command.add_argument("which", choices=("node", "all"))
+        command.add_argument("--yes", action="store_true")
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        binding = load_binding(args.binding)
+        require_bound(args.range_id, binding)
+        if getattr(args, "yes", True) is False:
+            print(f"{args.command} changes the range; pass --yes", file=sys.stderr)
+            return 2
+        if args.command == "preflight":
+            result = preflight(binding)
+            if args.out:
+                Path(args.out).write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            if args.expect_baseline:
+                problems = compare_baseline(json.loads(Path(args.expect_baseline).read_text(encoding="utf-8")),
+                                            result)
+                result = {"baseline_unchanged": not problems, "problems": problems, **result}
+                print(json.dumps(result, indent=2, sort_keys=True))
+                return 0 if not problems else 4
+        elif args.command == "status":
+            row = read_range(binding)
+            result = {"range": row["rangeID"], "number": row.get("rangeNumber"), "state": row.get("rangeState"),
+                      "vms": [(vm.get("name"), vm.get("proxmoxID"), bool(vm.get("poweredOn")), vm.get("ip"))
+                              for vm in row["VMs"] if isinstance(vm, dict)]}
+        elif args.command == "logs":
+            read_range(binding)
+            code, body = _send(binding, "GET", f"/api/v2/range/logs?tail={max(1, args.tail)}",
+                               range_id=binding["range_id"])
+            result = {"http": code, "log": body.get("result") if isinstance(body, dict) else body}
+        elif args.command == "create":
+            result = create(binding)
+        elif args.command == "put-config":
+            result = put_config(binding, args.file)
+        elif args.command == "deploy":
+            result = deploy(binding)
+        elif args.command == "snapshot":
+            result = snapshot(binding, args.name)
+        elif args.command == "rollback":
+            result = rollback(binding, args.name)
+        else:
+            result = power(binding, args.command, args.which)
+    except (RangeBindingError, RuntimeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2, sort_keys=True, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
