@@ -73,6 +73,10 @@ prove that a source definition is publishable or that a range is ready for evide
 - If the range exists only as a Sage-specific benchmark fixture, prefer the standalone
   `ludus/sage-purpose-ranges/` pattern.
 - In both cases, use Ludus state for reset/readiness claims and report source format separately from runtime state.
+- Before creating or deploying any new Ludus range, read
+  [`skills/sage-k3s-range/references/new-ludus-range.md`](../sage-k3s-range/references/new-ludus-range.md). It
+  records the Ludus 2.0.6 failures earlier ranges hit (create without `userID`, the create 502, `range assign` on
+  an undeployed range, the Debian 11 router repair, a dying capacity watch) and the fix for each.
 
 Use these state labels in updates: `defined`, `provisioned`, `snapshotted`, `callback-ready`, `countable`,
 `burned`, and `complete`. Do not say a range is ready or deployed when only the source exists or provisioning has

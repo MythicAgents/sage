@@ -18,6 +18,9 @@ Subcommands:
   snapshot NAME --yes                               snapshot the node VM only
   rollback NAME --yes                               roll the node VM back to NAME
   poweron|poweroff {node,all} --yes                 power the node, or every VM of the bound range
+  router-repair-command                             print the operator's one-line Debian 11 router repair
+
+Read skills/sage-k3s-range/references/new-ludus-range.md before creating or deploying a range.
 """
 from __future__ import annotations
 
@@ -173,6 +176,31 @@ def _vm_by_suffix(range_row, binding, suffix_key) -> dict:
 
 def node_vm(range_row, binding) -> dict:
     return _vm_by_suffix(range_row, binding, "node_vm_suffix")
+
+
+ROUTER_REPAIR_SCRIPT = (
+    'set -e; for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do [ -f "$f" ] && '
+    'sed -i "s#https\\?://security.debian.org/debian-security#http://archive.debian.org/debian-security#g" "$f"; '
+    'done; apt-get -q -o APT::Update::Error-Mode=any update; DEBIAN_FRONTEND=noninteractive apt-get install -y -q '
+    '--no-install-recommends python3-apt dbus libpam-systemd; '
+    'IF=$(ip -4 -o addr show | awk "/inet 192\\.0\\.2\\./{print \\$2; exit}"); '
+    'ip addr show dev "$IF" | grep -q "{address}/" || ip addr add {address}/24 dev "$IF"; ip -4 -o addr show dev "$IF"'
+)
+
+
+def router_repair_command(binding) -> str:
+    """The operator's one-line repair for the bound range's Debian 11 router after a failed first deploy.
+
+    Ludus 2.0.6 waits on a redeploy for the router's static control address 192.0.2.{100 + range number}
+    (`ludus.yml`), and the Debian 11 template's security repository now lives on archive.debian.org.
+    """
+    row = read_range(binding)
+    router = _vm_by_suffix(row, binding, "router_vm_suffix")
+    number = row.get("rangeNumber")
+    if type(number) is not int or not 1 <= number <= 154:
+        raise RangeBindingError("the range number cannot give a 192.0.2.x control address")
+    script = ROUTER_REPAIR_SCRIPT.replace("{address}", f"192.0.2.{100 + number}")
+    return f"/usr/sbin/qm guest exec {router['proxmoxID']} --timeout 600 -- bash -c '{script}'"
 
 
 def _snapshot_rows(binding) -> list:
@@ -371,6 +399,7 @@ def build_parser():
         command = sub.add_parser(name)
         command.add_argument("which", choices=("node", "all"))
         command.add_argument("--yes", action="store_true")
+    sub.add_parser("router-repair-command")
     return parser
 
 
@@ -412,6 +441,9 @@ def main(argv=None) -> int:
             result = snapshot(binding, args.name)
         elif args.command == "rollback":
             result = rollback(binding, args.name)
+        elif args.command == "router-repair-command":
+            print(router_repair_command(binding))
+            return 0
         else:
             result = power(binding, args.command, args.which)
     except (RangeBindingError, RuntimeError) as exc:

@@ -291,3 +291,38 @@ def test_a_failed_create_reports_the_ludus_answer_and_asks_for_readback(fake, mo
     monkeypatch.setattr(MODULE.ludus, "_verified_call", bad_gateway)
     with pytest.raises(MODULE.RangeBindingError, match="HTTP 502: upstream unavailable; read the range back"):
         MODULE.create(_binding())
+
+
+# The command the operator ran on router VM 206 of range 18 on 2026-12-13, which returned exitcode 0, installed
+# systemd 247.3-7+deb11u8 with libpam-systemd and python3-apt from the signed archive, and added 192.0.2.118.
+KNOWN_GOOD_ROUTER_REPAIR = (
+    "/usr/sbin/qm guest exec 206 --timeout 600 -- bash -c 'set -e; for f in /etc/apt/sources.list "
+    "/etc/apt/sources.list.d/*.list; do [ -f \"$f\" ] && sed -i "
+    "\"s#https\\?://security.debian.org/debian-security#http://archive.debian.org/debian-security#g\" \"$f\"; done; "
+    "apt-get -q -o APT::Update::Error-Mode=any update; DEBIAN_FRONTEND=noninteractive apt-get install -y -q "
+    "--no-install-recommends python3-apt dbus libpam-systemd; IF=$(ip -4 -o addr show | awk "
+    "\"/inet 192\\.0\\.2\\./{print \\$2; exit}\"); ip addr show dev \"$IF\" | grep -q \"192.0.2.118/\" || "
+    "ip addr add 192.0.2.118/24 dev \"$IF\"; ip -4 -o addr show dev \"$IF\"'"
+)
+
+
+def test_router_repair_command_is_the_known_good_command_for_the_bound_router(fake):
+    server = fake()
+    expected = KNOWN_GOOD_ROUTER_REPAIR.replace("exec 206 ", f"exec {ROUTER_ID} ").replace("192.0.2.118", "192.0.2.109")
+    assert MODULE.router_repair_command(_binding()) == expected
+    assert server.mutations() == []
+
+
+def test_router_repair_command_refuses_a_range_number_without_a_control_address(fake, monkeypatch):
+    server = fake()
+    real = server.__call__
+
+    def numbered(method, url, path, *args, **kwargs):
+        code, body = real(method, url, path, *args, **kwargs)
+        if path.startswith("/api/v2/range?") and isinstance(body, dict):
+            body = {**body, "rangeNumber": 200}
+        return code, body
+
+    monkeypatch.setattr(MODULE.ludus, "_verified_call", numbered)
+    with pytest.raises(MODULE.RangeBindingError, match="control address"):
+        MODULE.router_repair_command(_binding())

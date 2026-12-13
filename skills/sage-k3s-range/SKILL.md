@@ -5,6 +5,10 @@ description: Lifecycle of the one Ludus range that hosts the single-node K3s CTF
 
 # Sage K3s range
 
+**Before creating or deploying any Ludus range** (this one or another), read
+[`references/new-ludus-range.md`](references/new-ludus-range.md): the Ludus 2.0.6 create, assign, router and
+capacity-watch failures that earlier ranges already paid for, and the fix for each.
+
 The range is bound in [`ludus/poseidon-kubernetes/binding.json`](../../ludus/poseidon-kubernetes/binding.json).
 `scripts/k3s_range.py` acts on that range alone:
 
@@ -33,7 +37,13 @@ From the repository root:
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> snapshot <name> --yes
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> rollback <name> --yes
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> poweroff all --yes
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> router-repair-command
 ```
+
+The command reads the Ludus key of the binding's user from the private env file named by
+`SAGE_K3S_LUDUS_ENV` (`LUDUS_URL`, `LUDUS_API_KEY`; mode 0600, owned by you) and pins the server certificate from
+the binding's TLS profile. `router-repair-command` is read-only: it prints the operator's one-line repair for the
+range's Debian 11 router after a failed first deploy (see the reference).
 
 `preflight` is read-only. It records the Ludus server, user, accessible ranges and, for every other accessible
 range, its VM power state and a digest of its snapshot list. `--expect-baseline` compares those with an earlier

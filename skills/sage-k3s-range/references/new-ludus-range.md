@@ -1,0 +1,73 @@
+# Creating a new Ludus range: lessons from Ludus 2.0.6
+
+Read this before creating or deploying any new Ludus range. It collects what range creation on a Ludus 2.0.6
+server has cost before, so the next range does not rediscover it. The deployed server's source is the authority
+(tag `2.0.6`, commit `f71d5823a202956f2f2a5efd79d30dcee0bf3097`); a newer local `ludus` CLI's help can describe
+behavior the server does not have.
+
+## Before the first write
+
+- **One range, one non-admin user.** Bind the range ID and its Ludus user in a file (as
+  `ludus/poseidon-kubernetes/binding.json` does) and drive it through a command that refuses every other range ID
+  and every other or admin user (`skills/sage-k3s-range/scripts/k3s_range.py --binding <file>`). Do not use the GOAD
+  range's key for new ranges.
+- **Every request carries `rangeID`.** Ludus applies a request without it to the user's *default* range, and the
+  existing `ludus.py` sends a bare path when no range is selected. Read the range back and require Ludus to answer
+  with the same `rangeID` before any change.
+- **Verified TLS only.** The Tailscale host name is not in the server certificate. Pin the presented certificate and
+  use a name that is in its SAN (`LUDUS_CA_FILE`, `LUDUS_TLS_SERVER_NAME`, `LUDUS_CERT_SHA256`). For Proxmox reads,
+  use an address that is in the Proxmox certificate's SAN. Never fall back to an unverified connection.
+- **Keys stay in mode-0600 files** and travel by environment variable or stdin, never as arguments. Never delete a
+  range's generated credential record: a session that did lost the range's only copy. Never copy a Ludus server
+  config (`/opt/ludus/ansible/server-config.yml`, `/opt/ludus/config.yml`) to scratch: it holds admin secrets.
+- **Shared-host checks, as root, by the operator:** the user's and its `ludus-token`'s rights on any protected VM,
+  the `SHARED` pool members, and `prevent_user_ansible_add`. Prefix binaries with their path (`/usr/sbin/pveum`,
+  `/usr/bin/pvesh`, `/usr/sbin/qm`). The agents' own host access is a read-only SFTP account; anything that needs a
+  shell, `qm` or a Ludus admin key is an operator one-liner.
+- **Role upload can run code on the Ludus host** while `prevent_user_ansible_add` is false. Upload no role that has
+  not been reviewed line by line.
+- **Reaching range guests.** The Ludus host's Tailscale node advertises the range networks (`10.0.0.0/8`) and the
+  router control network (`192.0.2.0/24`), so operator and evaluator tooling on the tailnet reaches a range VM's
+  `10.<range number>.<vlan>.<octet>` address directly, without the Ludus WireGuard config. Range guests reach tailnet
+  addresses (for example a Mythic C2 listener) through the same route under Ludus's default egress. Sage itself
+  never connects to a range guest; only its Mythic tasks do.
+- **Capacity watch.** Take a sample, then run the watch unbuffered (`python3 -u`) as its own long-lived process and
+  check it is alive (`kill -0`, under `set -e`) before every power-on or deploy. A buffered watch loses its samples
+  when stopped; a watch started inside a short command session dies with it.
+
+## Create
+
+- **Name the user in the create.** `CreateRange` grants access only to the users listed in `userID`. Without it the
+  range, its pool and network exist with no user, and its creator gets HTTP 403 on every read.
+- **Expect HTTP 502 even on success.** The user-facing server proxies `/ranges/create` to the root service on
+  `127.0.0.1:8081`, and in 2.0.6 the proxied body arrives doubled (`ContentLength=194 with Body length 388` in the
+  `ludus-server` journal). The root service still creates the range; only the answer is lost. Read back before any
+  retry: HTTP 404 `not in database` means no record; HTTP 403 `does not have access` means the record exists but
+  is not yours.
+- **`ludus range assign` cannot fix an undeployed range.** It always runs the access playbook, which needs a running
+  router, then rolls the assignment back. Have the operator delete the empty range
+  (`ludus range rm-range -r <id> --no-prompt`) and create it again with `userID`.
+- **`ludus` admin errors print secrets.** A failed access playbook echoes its environment, including the admin
+  Proxmox token secret. Ask the operator to redact such output before pasting it.
+
+## Deploy
+
+- **The Debian 11 router fails its first deploy.** Ludus clones the router from the Debian 11 template, whose
+  `bullseye-security` repository moved to `archive.debian.org`. The deploy stops at `Install dbus for systemd
+  hostname changes` (`python3-apt` 404, then a `libpam-systemd`/`systemd` version mismatch). A retry also waits for
+  SSH on the router's static control address `192.0.2.{100 + range number}` (`ludus.yml:24`), which the failed run
+  never set. One operator command inside the router fixes both: point the security source at the signed archive,
+  refresh with `APT::Update::Error-Mode=any`, install `python3-apt dbus libpam-systemd`, and add the control address
+  as a secondary address. `k3s_range.py ... router-repair-command` prints it for the bound range. Signature checks
+  stay on. The added address is lost if the router powers off before the redeploy sets it permanently.
+- **A deploy answer of HTTP 200 only means it started.** Poll the range state until `SUCCESS` or `ERROR`, and read
+  the log tail with credential-like values redacted.
+- **Inventory addresses can be missing.** Ludus takes guest addresses from the QEMU agent; when it does not answer,
+  the inventory IP is `null`. Do not guess an address; wait, or have the operator read the agent.
+- **Keep what a failed write said.** Record the HTTP status and Ludus's error text for every failed change; a lost
+  error text has cost a whole revision before.
+
+## After
+
+Power off what the next step does not need, confirm it by reading the range back, then stop the capacity watch.
+Removing a range is its own decision.
