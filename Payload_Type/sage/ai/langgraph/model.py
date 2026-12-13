@@ -17801,8 +17801,9 @@ class Model:
             # Built for every assisted worker; it acts only while the request lane is supervised.
             mw.append(_SupervisedStepBoundMiddleware(self, agent_name, frozenset(hitl_tools)))
         # Operator-supplied skills: one read-only activation tool over this session's verified catalog, only for an
-        # agent whose prompt frontmatter lists it and only while at least one package is admitted and listed. It has no
-        # model or tool hooks (it only registers the tool), so its place in this list changes no wrapping order.
+        # agent whose prompt frontmatter lists it and only while at least one package is admitted and listed. For the
+        # Supervisor it also answers the first model call of a `/skill` request with Sage's own activation call, so it
+        # stays ahead of the explicit-collection route below.
         skill_middleware = self._skill_activation_middleware(agent_name)
         if skill_middleware is not None:
             mw.append(skill_middleware)

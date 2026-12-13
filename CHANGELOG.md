@@ -33,7 +33,7 @@ between minor releases.
 - **`/skill <name> <request>`.** Runs the request with one available skill already loaded, in Conversation,
   Supervised, a supervised channel with a goal, and auto. Name the skill exactly as `/skills` lists it, or as
   `<source>/<name>`; the request is what follows the name and is handled as if you had typed it alone, except that it
-  always runs a model turn (a greeting or a callback-list question is not answered by a shortcut). Sage loads the
+  is never answered by a shortcut (a greeting or a callback-list question still reaches the model). Sage loads the
   skill itself before the model's first step, and shows the same activation card. In Conversation and Supervised the
   Supervisor starts with the skill's instructions; with a goal and in auto the step-choosing model reads them on every
   step of that request. Workers do not inherit it. Later requests do not load it again; in Conversation and Supervised
