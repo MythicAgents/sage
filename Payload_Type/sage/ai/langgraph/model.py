@@ -9188,21 +9188,18 @@ class Model:
 
     async def _emit_skill_command_card(self) -> None:
         """For a `/skill` request the controller runs: show the activation's receipt card once, as the Supervisor's
-        activation does. The text itself travels in each frontier policy request (`_controller_llm_policy_decide`)."""
+        activation does. The text itself travels in each frontier policy request (`_controller_llm_policy_decide`).
+        The card starts, then completes: the request event ledger reconciles each tool to one start and one finish."""
         activation = self._pinned_skill_activation()
         contract = getattr(self, "_request_contract", None)
         if activation is None or contract is None:
             return
         name, _text, receipt = activation
-        await self._emit_tool_use_card(
-            tool_call_id=_route_call_id(str(contract.request_id), "skill"),
-            tool_name=_skill_activation.SKILL_TOOL_NAME,
-            status="completed",
-            complete=True,
-            arguments_present=True,
-            arguments={"name": name},
-            result_preview=_skill_activation.card_preview(receipt),
-        )
+        card = {"tool_call_id": _route_call_id(str(contract.request_id), "skill"),
+                "tool_name": _skill_activation.SKILL_TOOL_NAME, "arguments_present": True, "arguments": {"name": name}}
+        await self._emit_tool_use_card(status="started", complete=False, **card)
+        await self._emit_tool_use_card(status="completed", complete=True,
+                                       result_preview=_skill_activation.card_preview(receipt), **card)
 
     def _route_tool_refusal(self, name: str, args: dict[str, Any], offered: set[str]) -> str:
         """Why the Supervisor may not make this Sage-written call now: not offered to it, or refused by the request

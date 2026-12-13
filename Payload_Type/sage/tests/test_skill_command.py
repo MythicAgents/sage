@@ -504,6 +504,30 @@ def test_every_frontier_policy_call_of_a_pinned_request_carries_the_skill(skills
     assert run.effects == control.effects
 
 
+RECONCILIATION_FAILED = "Request lifecycle reconciliation failed"
+
+
+@pytest.mark.parametrize("mode", ["supervised", "auto"])
+def test_a_pinned_goal_or_auto_request_ends_with_its_request_lifecycle_reconciled(
+        skills_dir, monkeypatch, tmp_path, mode):
+    """Live attempt 1 (2026-12-12, goal cell, request 27) ended "Request lifecycle reconciliation failed: tool:…:
+    tool started count=0": the controller's receipt card was recorded as finished with no start. Through the real
+    chat handler, controller and request event ledger, a pinned request ends as cleanly as the same request typed
+    plainly, and its receipt card has one start and one finish."""
+    _staged(skills_dir)
+    (tmp_path / "control").mkdir()
+    (tmp_path / "pinned").mkdir()
+    control = asyncio.run(_objective_run(monkeypatch, tmp_path / "control", mode=mode, pinned=False))
+    assert control.policy_inputs, "gate: the control request never reached the frontier policy"
+    assert RECONCILIATION_FAILED not in json.dumps(control.chat.emissions, default=str), "gate: the control fails"
+
+    run = asyncio.run(_objective_run(monkeypatch, tmp_path / "pinned", mode=mode, pinned=True))
+    assert run.policy_inputs, "gate: the pinned request never reached the frontier policy"
+    assert RECONCILIATION_FAILED not in json.dumps(run.chat.emissions, default=str)
+    statuses = [card.get("status") for card in _tool_cards(run.chat.emissions)]
+    assert statuses.count("completed") == 1 and statuses[0] != "completed", statuses
+
+
 # --- O4: identity -------------------------------------------------------------------------------------------------
 
 
