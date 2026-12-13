@@ -138,3 +138,10 @@ The baked Apollo import remains available through `--use-baked-apollo` for legac
   8443) also refuse connections from subnet-routed range addresses, so they say nothing about the callback route.
   Probe port 80 once `ss -ltn` shows `*:80`; an HTTP 404 at `/` is the healthy answer. A probe on the wrong port cost
   about ten minutes on 2026-12-12.
+- **The deploy's payload transfer may not reach the host.** `deploy_payload_via_ludus.py deploy` serves the payload
+  from this host on its own port (`--serve-port`, default 8765) and the guest fetches it over HTTP. A range whose
+  guests reach this host on the callback port only (a host firewall) fails at `transfer-start` with "Unable to
+  connect to the remote server". Probe the serve port from the guest first (`Test-NetConnection <host> -Port 8765`).
+  If it is closed, download the payload yourself, copy it to the guest over WinRM (Ansible `win_copy`), compare its
+  SHA-256, and pass `--payload-url file:///C:/<path>`: Windows PowerShell's `Invoke-WebRequest` copies a `file:` URL,
+  and the deploy needs nothing else from Mythic once it has a URL. One failed seed attempt on 2026-12-13.
