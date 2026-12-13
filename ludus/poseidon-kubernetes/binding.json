@@ -5,5 +5,7 @@
   "range_purpose": "Poseidon Kubernetes CTF range",
   "node_vm_suffix": "-k3s-node",
   "router_vm_suffix": "-router-debian11-x64",
-  "mcp_server": "ludus"
+  "ludus_user": "SAGEAD",
+  "credential_env_var": "SAGE_K3S_LUDUS_ENV",
+  "tls_profile": "ludus"
 }

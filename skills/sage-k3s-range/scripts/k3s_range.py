@@ -4,8 +4,9 @@
 Every command takes ``--range-id``, which must equal the binding's range ID. Every Ludus request this command
 sends carries that range ID, and every mutation first reads the range back and requires Ludus to answer with it,
 so a missing or ignored ``rangeID`` can never fall through to the API user's default range. Snapshot and rollback
-act on the bound node VM alone (``vmids``). Requests use verified TLS only. Reads of other accessible ranges are
-limited to ``preflight``, which records their power state and snapshot list as a baseline and can compare it with
+act on the bound node VM alone (``vmids``). Requests use verified TLS only, with the key of the binding's Ludus
+user read from a private env file, and every change first confirms that user. Reads of other accessible ranges
+are limited to ``preflight``, which records their power state and snapshot list as a baseline and can compare it with
 an earlier one.
 
 Subcommands:
@@ -23,8 +24,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 from urllib.parse import parse_qsl, urlsplit
 import uuid
@@ -47,7 +50,8 @@ def load_binding(path=DEFAULT_BINDING) -> dict:
     range_id = str(binding.get("range_id") or "")
     if not RANGE_ID_RE.fullmatch(range_id):
         raise RangeBindingError("binding range_id must be 1-20 letters and digits")
-    for key in ("range_name", "node_vm_suffix", "router_vm_suffix", "mcp_server"):
+    for key in ("range_name", "node_vm_suffix", "router_vm_suffix", "ludus_user", "credential_env_var",
+                "tls_profile"):
         if not isinstance(binding.get(key), str) or not binding[key]:
             raise RangeBindingError(f"binding is missing {key}")
     return binding
@@ -69,20 +73,68 @@ def _scoped(path: str, range_id: str) -> str:
     return scoped
 
 
+def _env_file_values(path: Path) -> dict:
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise RangeBindingError("the Ludus credential file must be a regular file, not a link")
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RangeBindingError("the Ludus credential file must be owned by this user and mode 0600 or tighter")
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def _credentials(binding):
+    """URL, key and pinned trust for the bound Ludus user. The key comes only from the private env file named by
+    the binding's variable; the server pin comes from the binding's TLS profile (environment first)."""
+    variable = binding["credential_env_var"]
+    raw = os.environ.get(variable, "").strip()
+    if not raw:
+        raise RangeBindingError(f"set {variable} to the private env file holding LUDUS_URL and LUDUS_API_KEY "
+                                f"for Ludus user {binding['ludus_user']}")
+    values = _env_file_values(Path(raw).expanduser())
+    url, key = values.get("LUDUS_URL", "").rstrip("/"), values.get("LUDUS_API_KEY", "")
+    if not url or not key:
+        raise RangeBindingError(f"the file named by {variable} lacks LUDUS_URL or LUDUS_API_KEY")
+    trust = ludus._verified_tls_config(binding["tls_profile"])
+    if trust is None:
+        raise RangeBindingError(f"TLS profile {binding['tls_profile']!r} has no verified TLS settings; refusing")
+    return url, key, trust
+
+
+_CONFIRMED_IDENTITY: set[str] = set()
+
+
+def require_identity(binding) -> dict:
+    """The Ludus user behind the key must be the binding's non-admin user."""
+    code, who = _send(binding, "GET", "/api/v2/whoami")
+    user = who.get("user", {}) if isinstance(who, dict) else {}
+    if not _ok(code) or user.get("userID") != binding["ludus_user"] or user.get("isAdmin") is not False:
+        raise RangeBindingError(f"the Ludus key is not non-admin user {binding['ludus_user']}; refusing")
+    return user
+
+
 def _send(binding, method, path, *, range_id=None, body=None, raw_body=None,
           content_type="application/json"):
-    profile = binding["mcp_server"]
-    if ludus._verified_tls_config(profile) is None:
-        raise RangeBindingError(f"Ludus profile {profile!r} has no verified TLS settings; refusing")
+    if body is not None and raw_body is not None:
+        raise RangeBindingError("a request takes a JSON body or a raw body, not both")
+    url, key, trust = _credentials(binding)
     if method != "GET":
         creating = (method == "POST" and path == "/api/v2/ranges/create" and range_id is None
                     and isinstance(body, dict) and body.get("rangeID") == binding["range_id"])
         if not creating and range_id != binding["range_id"]:
             raise RangeBindingError(f"refusing {method} {urlsplit(path).path} outside range {binding['range_id']}")
+        if url not in _CONFIRMED_IDENTITY:
+            require_identity(binding)
+            _CONFIRMED_IDENTITY.add(url)
     target = _scoped(path, range_id) if range_id is not None else path
-    if raw_body is not None:
-        return ludus._request(method, target, mcp_server=profile, raw_body=raw_body, content_type=content_type)
-    return ludus._request(method, target, body, mcp_server=profile)
+    data = raw_body if raw_body is not None else (json.dumps(body).encode() if body is not None else None)
+    return ludus._verified_call(method, url, target, data, key, trust, ludus._configured_resource_ledger(),
+                                content_type)
 
 
 def _ok(code) -> bool:
@@ -163,6 +215,8 @@ def preflight(binding) -> dict:
         "default_range": user.get("defaultRangeID"),
         "accessible_ranges": ids,
         "bound_range": binding["range_id"],
+        "bound_user": binding["ludus_user"],
+        "user_matches": user.get("userID") == binding["ludus_user"] and user.get("isAdmin") is False,
         "bound_exists": binding["range_id"] in ids,
         "http": {"version": code, "whoami": code_w, "accessible": code_a},
     }
@@ -192,10 +246,10 @@ def compare_baseline(expected: dict, observed: dict) -> list[str]:
 
 def create(binding) -> dict:
     record = preflight(binding)
+    if record["user_id"] != binding["ludus_user"] or record["is_admin"] is not False:
+        raise RangeBindingError(f"create needs non-admin Ludus user {binding['ludus_user']}")
     if record["bound_exists"]:
         raise RangeBindingError(f"range {binding['range_id']} already exists; create refused")
-    if record["user_id"] in (None, "") or record["is_admin"] is not False:
-        raise RangeBindingError("create needs a known non-admin Ludus user")
     body = {"name": binding["range_name"], "rangeID": binding["range_id"],
             "description": binding.get("range_description", ""), "purpose": binding.get("range_purpose", "")}
     code, answer = _send(binding, "POST", "/api/v2/ranges/create", body=body)

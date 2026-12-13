@@ -31,7 +31,8 @@ class FakeLudus:
     """A recorded Ludus API at the request boundary: answers by path and rangeID, records every request."""
 
     def __init__(self, *, bound_exists=True, answer_range=BOUND, snapshots=(), is_admin=False,
-                 action_result=None, stored_config=None):
+                 action_result=None, stored_config=None, user="SAGEAD"):
+        self.user = user
         self.requests = []
         self.bound_exists = bound_exists
         self.answer_range = answer_range
@@ -41,7 +42,11 @@ class FakeLudus:
         self.stored_config = stored_config
         self.uploaded = None
 
-    def __call__(self, method, path, body=None, mcp_server=None, *, raw_body=None, content_type="application/json"):
+    def __call__(self, method, url, path, data, key, trust, ledger, content_type="application/json"):
+        """The signature of `ludus._verified_call`, the one TLS-verified request owner."""
+        assert url == "https://ludus.test:8080" and key == "test-key" and trust == TRUST
+        raw_body = data if not content_type.startswith("application/json") else None
+        body = json.loads(data) if data is not None and raw_body is None else None
         parts = urlsplit(path)
         query = dict(parse_qsl(parts.query))
         self.requests.append({"method": method, "path": parts.path, "rangeID": query.get("rangeID"),
@@ -50,7 +55,7 @@ class FakeLudus:
         if parts.path == "/api/v2/" and method == "GET":
             return 200, {"result": "Ludus Server 2.0.6+f71d582"}
         if parts.path == "/api/v2/whoami":
-            return 200, {"user": {"userID": OTHER, "isAdmin": self.is_admin, "defaultRangeID": OTHER}}
+            return 200, {"user": {"userID": self.user, "isAdmin": self.is_admin, "defaultRangeID": "SAGEAD"}}
         if parts.path == "/api/v2/ranges/accessible":
             rows = [{"rangeID": OTHER, "rangeNumber": 4}]
             if self.bound_exists:
@@ -84,12 +89,26 @@ class FakeLudus:
         return [r for r in self.requests if r["method"] != "GET"]
 
 
+TRUST = ("ca", "ludus.localdomain", "a" * 64)
+
+
 @pytest.fixture
-def fake(monkeypatch):
+def credential_file(tmp_path, monkeypatch):
+    path = tmp_path / "ludus.env"
+    path.write_text("LUDUS_URL=https://ludus.test:8080/\nLUDUS_API_KEY=test-key\n", encoding="utf-8")
+    path.chmod(0o600)
+    monkeypatch.setenv("SAGE_K3S_LUDUS_ENV", str(path))
+    return path
+
+
+@pytest.fixture
+def fake(monkeypatch, credential_file):
     def install(**kwargs):
         server = FakeLudus(**kwargs)
-        monkeypatch.setattr(MODULE.ludus, "_request", server)
-        monkeypatch.setattr(MODULE.ludus, "_verified_tls_config", lambda profile=None: ("ca", "name", "a" * 64))
+        MODULE._CONFIRMED_IDENTITY.clear()
+        monkeypatch.setattr(MODULE.ludus, "_verified_call", server)
+        monkeypatch.setattr(MODULE.ludus, "_verified_tls_config", lambda profile=None: TRUST)
+        monkeypatch.setattr(MODULE.ludus, "_configured_resource_ledger", lambda: None)
         monkeypatch.setattr(MODULE.ludus, "_reserve_effect", lambda amounts, operation: None)
         return server
     return install
@@ -132,8 +151,28 @@ def test_every_range_request_carries_exactly_the_bound_range(fake):
     MODULE.rollback(_binding(), "base")
     MODULE.power(_binding(), "poweroff", "all")
     MODULE.deploy(_binding())
-    assert server.requests
-    assert all(r["rangeID"] == BOUND for r in server.requests)
+    ranged = [r for r in server.requests if r["path"] != "/api/v2/whoami"]
+    assert ranged and all(r["rangeID"] == BOUND for r in ranged)
+
+
+@pytest.mark.parametrize("user,is_admin", [("GOADf255df", False), ("SAGEAD", True)])
+def test_a_change_with_another_or_admin_ludus_user_is_refused(fake, user, is_admin):
+    server = fake(user=user, is_admin=is_admin, snapshots=[{"name": "base", "vmid": NODE_ID}])
+    for action in (MODULE.deploy, lambda b: MODULE.rollback(b, "base"), MODULE.create):
+        with pytest.raises(MODULE.RangeBindingError, match="SAGEAD"):
+            action(_binding())
+    assert server.mutations() == []
+
+
+def test_a_missing_or_loose_credential_file_fails_closed(fake, credential_file, monkeypatch):
+    server = fake()
+    credential_file.chmod(0o644)
+    with pytest.raises(MODULE.RangeBindingError, match="0600"):
+        MODULE.read_range(_binding())
+    monkeypatch.delenv("SAGE_K3S_LUDUS_ENV")
+    with pytest.raises(MODULE.RangeBindingError, match="set SAGE_K3S_LUDUS_ENV"):
+        MODULE.read_range(_binding())
+    assert server.requests == []
 
 
 def test_a_readback_for_another_range_stops_the_mutation(fake):
@@ -230,6 +269,7 @@ def test_preflight_records_other_ranges_and_detects_a_change(fake):
     fake(bound_exists=False)
     first = MODULE.preflight(_binding())
     assert first["bound_exists"] is False and set(first["baseline"]) == {OTHER}
+    assert first["user_matches"] is True
     assert MODULE.compare_baseline(first, first) == []
     assert MODULE.compare_baseline(json.loads(json.dumps(first)), MODULE.preflight(_binding())) == []
     changed = json.loads(json.dumps(first))
