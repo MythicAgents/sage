@@ -123,3 +123,18 @@ The baked Apollo import remains available through `--use-baked-apollo` for legac
   `payloadtype` exposes the agent version as `semver` (not `agent_version`); task artifacts live in
   `task.taskartifacts { base_artifact artifact_text }` (no `artifact_details`); `response_text` is
   base64-encoded. Introspect `__type(name: "...")` before guessing fields.
+
+## Seeding a foothold on a range other than GOAD
+
+- **The payload description reaches the model.** `create-apollo` describes its payload as a GOAD rehearsal on
+  CASTELBLACK. A Mythic callback inherits its payload's description, and Sage's callback listing shows it to the
+  model, so a seed built with the stock helper tells the model which range it is on. On any other range, build the
+  payload with a neutral description (same C2 and build parameters), and check the operation name and the active
+  callback's host, user, domain, description and payload description for the old range's names before taking the
+  snapshot. Found 2026-12-12 while preparing a held-out range, before any run used it.
+- **Test the callback route on the callback port, after the profile starts.** From a range guest, a TCP probe to
+  the Mythic host's tailnet address fails until the `http` C2 profile is listening on port 80 (a Mythic restart leaves
+  it stopped until a reset or bootstrap starts it). Listeners bound only to the tailnet address (for example 443 and
+  8443) also refuse connections from subnet-routed range addresses, so they say nothing about the callback route.
+  Probe port 80 once `ss -ltn` shows `*:80`; an HTTP 404 at `/` is the healthy answer. A probe on the wrong port cost
+  about ten minutes on 2026-12-12.
