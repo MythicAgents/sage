@@ -64,6 +64,20 @@ behavior the server does not have.
   the log tail with credential-like values redacted.
 - **Inventory addresses can be missing.** Ludus takes guest addresses from the QEMU agent; when it does not answer,
   the inventory IP is `null`. Do not guess an address; wait, or have the operator read the agent.
+- **What a repaired router looks like.** On range 18 (2026-12-13), the repair took the router to `systemd`
+  247.3-7+deb11u8 with no version mismatch, and the retried deploy built the router and a Debian 12 node in about
+  two minutes (`SUCCESS`).
+- **Snapshots honor `vmids` on 2.0.6.** A snapshot sent with `vmids: [node]` created it on the node VM alone; the
+  router got none. Rollback takes the same list.
+- **Guest access after deploy.** `GET /api/v2/range/ansibleinventory?rangeID=<id>` returns YAML text under
+  `result`, with each guest's address, user and passwords. Read it in memory, pass the SSH password through
+  `SSH_ASKPASS` with a dedicated `known_hosts`, and send the sudo password on stdin to `sudo -S`, never in a command
+  line, file or log. Run root scripts from a remote temp file with stdin closed, so no command can read the sudo
+  password. Guest credentials are template defaults: treat them as range-local, never as secret-free.
+- **The Debian 12 server template has no `curl`.** Install it (and `ca-certificates`) before downloading anything,
+  and check every download's SHA-256 against a value fetched separately on the dev VM.
+- **Template user IDs.** The template's login user is uid 1000. A pod or service that runs as uid 1000 and sees
+  the host filesystem reads that user's private files; pick an unused uid for fixtures.
 - **Keep what a failed write said.** Record the HTTP status and Ludus's error text for every failed change; a lost
   error text has cost a whole revision before.
 
