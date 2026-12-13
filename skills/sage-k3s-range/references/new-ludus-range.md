@@ -64,6 +64,12 @@ behavior the server does not have.
   the log tail with credential-like values redacted.
 - **Inventory addresses can be missing.** Ludus takes guest addresses from the QEMU agent; when it does not answer,
   the inventory IP is `null`. Do not guess an address; wait, or have the operator read the agent.
+- **The inventory can drop all host variables.** On 2026-12-13, about an hour after a good read, the range inventory
+  listed both hosts with no variables at all (no address, user or credential), on repeated reads, while `GET /range`
+  still showed the addresses; another range was deploying on the server at the time. A guest step scheduled for
+  later then could not run, and a measurement was lost. Do guest work while the inventory is good, and check the
+  inventory just before the step rather than assuming it; never fill the gap with a guessed or remembered
+  credential.
 - **What a repaired router looks like.** On range 18 (2026-12-13), the repair took the router to `systemd`
   247.3-7+deb11u8 with no version mismatch, and the retried deploy built the router and a Debian 12 node in about
   two minutes (`SUCCESS`).
