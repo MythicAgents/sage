@@ -141,12 +141,20 @@ def _ok(code) -> bool:
     return isinstance(code, int) and 200 <= code < 300
 
 
+def _detail(body) -> str:
+    """A short, single-line form of a Ludus error answer for the operator."""
+    if isinstance(body, dict):
+        body = body.get("error") or body.get("result") or json.dumps(body, sort_keys=True)
+    text = " ".join(str(body or "").split())
+    return f": {text[:300]}" if text else ""
+
+
 def read_range(binding) -> dict:
     """The bound range as Ludus reports it; refuses any other range in the answer."""
     rid = binding["range_id"]
     code, body = _send(binding, "GET", "/api/v2/range", range_id=rid)
     if not _ok(code) or not isinstance(body, dict):
-        raise RangeBindingError(f"GET /range for {rid} answered HTTP {code}")
+        raise RangeBindingError(f"GET /range for {rid} answered HTTP {code}{_detail(body)}")
     if body.get("rangeID") != rid:
         raise RangeBindingError(f"Ludus answered for range {body.get('rangeID')!r}, not {rid}; refusing")
     vms = body.get("VMs")
@@ -176,7 +184,7 @@ def _snapshot_rows(binding) -> list:
 
 def _check_vm_result(operation, code, body, vmid):
     if not _ok(code):
-        raise RangeBindingError(f"{operation} answered HTTP {code}")
+        raise RangeBindingError(f"{operation} answered HTTP {code}{_detail(body)}")
     if isinstance(body, dict) and ("success" in body or "errors" in body):
         if body.get("errors") or list(body.get("success") or []) != [vmid]:
             raise RangeBindingError(f"{operation} did not report success for VM {vmid} alone")
@@ -250,11 +258,14 @@ def create(binding) -> dict:
         raise RangeBindingError(f"create needs non-admin Ludus user {binding['ludus_user']}")
     if record["bound_exists"]:
         raise RangeBindingError(f"range {binding['range_id']} already exists; create refused")
-    body = {"name": binding["range_name"], "rangeID": binding["range_id"],
+    # Ludus 2.0.6 `CreateRange` grants access only to the users named in `userID`; without it the range is created
+    # with no user, and its creator cannot read it back.
+    body = {"name": binding["range_name"], "rangeID": binding["range_id"], "userID": [binding["ludus_user"]],
             "description": binding.get("range_description", ""), "purpose": binding.get("range_purpose", "")}
     code, answer = _send(binding, "POST", "/api/v2/ranges/create", body=body)
     if not _ok(code):
-        raise RangeBindingError(f"range create answered HTTP {code}")
+        raise RangeBindingError(f"range create answered HTTP {code}{_detail(answer)}; read the range back "
+                                "independently before any retry")
     row = read_range(binding)
     return {"created": row["rangeID"], "range_number": row.get("rangeNumber")}
 
@@ -270,10 +281,10 @@ def put_config(binding, config_path) -> dict:
     content = Path(config_path).read_bytes()
     read_range(binding)
     raw, content_type = _multipart("file", Path(config_path).name, content)
-    code, _ = _send(binding, "PUT", "/api/v2/range/config", range_id=binding["range_id"],
-                    raw_body=raw, content_type=content_type)
+    code, answer = _send(binding, "PUT", "/api/v2/range/config", range_id=binding["range_id"],
+                         raw_body=raw, content_type=content_type)
     if not _ok(code):
-        raise RangeBindingError(f"config upload answered HTTP {code}")
+        raise RangeBindingError(f"config upload answered HTTP {code}{_detail(answer)}")
     code, stored = _send(binding, "GET", "/api/v2/range/config", range_id=binding["range_id"])
     text = stored.get("result") if isinstance(stored, dict) else None
     if not _ok(code) or not isinstance(text, str):
@@ -288,9 +299,9 @@ def put_config(binding, config_path) -> dict:
 
 def deploy(binding) -> dict:
     read_range(binding)
-    code, _ = _send(binding, "POST", "/api/v2/range/deploy", range_id=binding["range_id"], body={})
+    code, answer = _send(binding, "POST", "/api/v2/range/deploy", range_id=binding["range_id"], body={})
     if not _ok(code):
-        raise RangeBindingError(f"deploy answered HTTP {code}")
+        raise RangeBindingError(f"deploy answered HTTP {code}{_detail(answer)}")
     return {"deploy": "started"}
 
 

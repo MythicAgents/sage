@@ -242,6 +242,7 @@ def test_create_posts_the_bound_range_and_reads_it_back(fake):
     assert MODULE.create(_binding()) == {"created": BOUND, "range_number": 9}
     [post] = server.mutations()
     assert post["path"] == "/api/v2/ranges/create" and post["body"]["rangeID"] == BOUND
+    assert post["body"]["userID"] == ["SAGEAD"]
     assert server.requests[-1]["path"] == "/api/v2/range" and server.requests[-1]["rangeID"] == BOUND
 
 
@@ -275,3 +276,18 @@ def test_preflight_records_other_ranges_and_detects_a_change(fake):
     changed = json.loads(json.dumps(first))
     changed["baseline"][OTHER]["vms"][0][2] = False
     assert MODULE.compare_baseline(first, changed) == [f"range {OTHER} changed"]
+
+
+def test_a_failed_create_reports_the_ludus_answer_and_asks_for_readback(fake, monkeypatch):
+    server = fake(bound_exists=False)
+    real = server.__call__
+
+    def bad_gateway(method, url, path, *args, **kwargs):
+        if path.startswith("/api/v2/ranges/create"):
+            server.requests.append({"method": method, "path": path, "rangeID": None, "body": None})
+            return 502, "upstream   unavailable\n"
+        return real(method, url, path, *args, **kwargs)
+
+    monkeypatch.setattr(MODULE.ludus, "_verified_call", bad_gateway)
+    with pytest.raises(MODULE.RangeBindingError, match="HTTP 502: upstream unavailable; read the range back"):
+        MODULE.create(_binding())
