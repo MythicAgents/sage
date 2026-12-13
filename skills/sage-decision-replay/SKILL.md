@@ -65,6 +65,13 @@ seeded spot-check sheet of `rule`-basis labels for the operator.
 - Credential files are read for one provider block; keys are sent only to that block's endpoint and never printed.
   TLS uses Sage's `ssl_bootstrap` selection, with the combined bundle written to `--scratch`.
 - Paid calls happen only in `score.py run`, inside a budget the plan or protocol names.
+- **A LiteLLM route has two budgets.** `score.py ready` proves the key and its models, not its money. A key with no
+  `max_budget` (`GET /key/info`) can still be refused by its owner's user budget (`GET /user/info`: `max_budget`,
+  `budget_duration`, `budget_reset_at`); LiteLLM then answers every inference with HTTP 422 `budget_exceeded` while
+  `GET /models` still passes, and `score.py run` stops after 10 consecutive errors. Before a long run, read both
+  budgets and size the run to the smaller headroom, leaving room for any other work that shares the route (a live
+  check on the same key). Learned 2026-12-12: an A/A sized only against the key used the user budget's last
+  US$200 a held-out range's baselines on the same route needed, and its val split stopped at 288 of 2,412 samples.
 - Runtime code never imports this skill.
 
 ## Limits
