@@ -72,6 +72,17 @@ seeded spot-check sheet of `rule`-basis labels for the operator.
   budgets and size the run to the smaller headroom, leaving room for any other work that shares the route (a live
   check on the same key). Learned 2026-12-12: an A/A sized only against the key used the user budget's last
   US$200 a held-out range's baselines on the same route needed, and its val split stopped at 288 of 2,412 samples.
+- **Held-out archives must stay out of the replay roots, and a shared container misfiles them.** `build_v1.py`
+  discovers runs by `reset-*` folder name under each `--archive-root` and has no held-out marker, so the only safe
+  exclusion is keeping held-out data out of the roots it is given. When a held-out range (B4) and a replay-source
+  lane (the data-only battery) share one Mythic container, every reset archives the *previous* run's state into the
+  resetting lane's own `.sage_history/runtime-db-archive/`; so the first reset after each lane switch files the other
+  lane's data under the wrong tree. Classify a doubtful archive by its Phoenix `installed/.phoenix/phoenix.db`:
+  `select count(*) from spans where span_kind='LLM'` is >0 for a model-driven GOAD solve and 0 for a 0-call
+  (symbolic or gate-only) held-out run; `decision_records/*.jsonl` count is a second signal. Move the misfiled folder
+  to the right tree and leave a `reset-*.MOVED.txt` marker (the move is reversible). Learned 2026-12-13: interleaving
+  B4 under a pause with the data-only lane misfiled one archive at each of four lane switches; one held-out run in
+  the replay root would have contaminated the A/A noise floor and MDE.
 - Runtime code never imports this skill.
 
 ## Limits
