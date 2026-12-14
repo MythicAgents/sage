@@ -413,8 +413,10 @@ def verify(items: list[dict], samples: list[dict], *, aa: tuple[str, str], k_of:
                         "observed": [[*key, count] for key, count in identity.most_common()]}
     gate["pinned_identity"] = bool(rows) and set(identity) == {(model, provider_pin, served_by, prompt)}
     if folders is not None:
-        gate["frozen_folders"] = sorted(set(folder.values())) == sorted(folders)
+        # Every item comes from the frozen folders; a frozen folder that yielded no test item is reported.
+        gate["frozen_folders"] = bool(folder) and set(folder.values()) <= set(folders)
         gate["folder_count"] = len(set(folders))
+        gate["frozen_folders_without_items"] = sorted(set(folders) - set(folder.values()))
     if control is not None:
         gate["positive_consumer_control"] = bool(control.get("pass"))
     gate_pass = all(value for name, value in gate.items() if isinstance(value, bool))

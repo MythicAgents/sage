@@ -97,7 +97,9 @@ def test_a_retried_unscorable_sample_is_complete_but_two_scorable_rows_are_not()
 
 def test_the_frozen_folders_and_the_positive_control_gate_the_attempt():
     assert _verify(_samples(), folders=["f1", "f2", "f3"], control={"pass": True})["gate_pass"] is True
-    assert _verify(_samples(), folders=["f1", "f2", "f4"])["gate"]["frozen_folders"] is False
+    assert _verify(_samples(), folders=["f1", "f2"])["gate"]["frozen_folders"] is False
+    spare = _verify(_samples(), folders=["f1", "f2", "f3", "f4"])
+    assert spare["gate_pass"] is True and spare["gate"]["frozen_folders_without_items"] == ["f4"]
     assert _verify(_samples(), control={"pass": False})["gate"]["positive_consumer_control"] is False
     assert _verify(_samples(), k_of={"i1": 16})["gate"]["depth_declared_for_every_item"] is False
 
