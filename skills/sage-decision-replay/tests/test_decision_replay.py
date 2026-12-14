@@ -353,6 +353,53 @@ def test_a_run_judges_every_sample_resumes_and_stops_at_its_ceiling(route, contr
     assert len(capped.read_text().splitlines()) == 3
 
 
+def test_a_run_sends_each_item_its_declared_depth_and_resumes(route, controls, tmp_path):
+    """Variable repeats: an item's depth (core 16, other 3 in the detectability A/A) sets its samples in every arm,
+    interleaved item-major; a resumed run re-sends nothing, and a stored sample beyond its item's depth refuses."""
+    items = sorted((dict(item, split="test") for item in controls[0].values()), key=lambda item: item["id"])
+    depth = {items[0]["id"]: 3, items[1]["id"]: 1}
+    out = tmp_path / "depth.jsonl"
+    summary = score.run(items, [("a1", "r"), ("a2", "r")], {"r": route}, {}, out, k=1, depth=depth, prompt=None,
+                        prompt_id="recorded", concurrency=1, timeout=10)
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert summary["r"]["calls"] == 8 and len(rows) == 8
+    for item_id, want in depth.items():
+        for arm in ("a1", "a2"):
+            assert sorted(row["sample"] for row in rows if row["item"] == item_id and row["arm"] == arm) == \
+                list(range(want))
+    assert [row["item"] for row in rows[:6]] == [items[0]["id"]] * 6          # item-major: arms interleaved per item
+    assert score.run(items, [("a1", "r"), ("a2", "r")], {"r": route}, {}, out, k=1, depth=depth, prompt=None,
+                     prompt_id="recorded", concurrency=1, timeout=10)["r"]["calls"] == 0
+    with pytest.raises(ValueError, match="sample index"):
+        score.run(items, [("a1", "r")], {"r": route}, {}, out, k=1, depth={items[0]["id"]: 2, items[1]["id"]: 1},
+                  prompt=None, prompt_id="recorded", concurrency=1, timeout=10)
+    with pytest.raises(ValueError, match="depth"):
+        score.run(items, [("a1", "r")], {"r": route}, {}, tmp_path / "partial.jsonl", k=1,
+                  depth={items[0]["id"]: 2}, prompt=None, prompt_id="recorded", concurrency=1, timeout=10)
+
+
+def test_a_retry_resends_only_unscorable_samples_and_keeps_their_rows(route, controls, tmp_path):
+    """A provider error leaves an unscorable row; `retry_unscorable` re-sends exactly those keys once more and keeps
+    the failed row (its call counts toward the ceiling); scorable rows are never re-sent."""
+    items = sorted((dict(item, split="test") for item in controls[0].values()), key=lambda item: item["id"])
+    good = _Route.replies[1]
+    _Route.replies = [(400, {"error": {"code": 400}}), good, good, good]
+    out = tmp_path / "retry.jsonl"
+    score.run(items, [("a1", "r")], {"r": route}, {}, out, k=2, prompt=None, prompt_id="recorded", concurrency=1,
+              timeout=10)
+    first = [json.loads(line) for line in out.read_text().splitlines()]
+    assert len(first) == 4 and sum(not row["scorable"] for row in first) == 1
+    assert score.run(items, [("a1", "r")], {"r": route}, {}, out, k=2, prompt=None, prompt_id="recorded",
+                     concurrency=1, timeout=10)["r"]["calls"] == 0
+    _Route.replies = [good]
+    summary = score.run(items, [("a1", "r")], {"r": route}, {}, out, k=2, prompt=None, prompt_id="recorded",
+                        concurrency=1, timeout=10, retry_unscorable=True)
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert summary["r"]["calls"] == 1 and len(rows) == 5
+    scorable = [(row["item"], row["sample"]) for row in rows if row["scorable"]]
+    assert len(scorable) == len(set(scorable)) == 4
+
+
 # ── analyzer ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 

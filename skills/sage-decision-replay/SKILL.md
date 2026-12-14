@@ -58,6 +58,31 @@ on `oracle_version`; a v1 sample also records its move class and failure class (
 different, answer not admissible, redundant read, other), and nothing leaves the denominator. The build also writes a
 seeded spot-check sheet of `rule`-basis labels for the operator.
 
+## Detectability: a grown test pool, variable repeats and the A/A verifier
+
+`detectability.py` grows the test pool and measures its noise floor without changing v1's labels or scoring:
+
+1. `sources --runs DIR ... --archive-root DIR ... --held-out-root DIR --search-items FILE --search-splits FILE`
+   proves which archive folder holds each graded battery run: the one folder whose Phoenix database holds exactly
+   the LLM span rows the grader recorded (`records.json`), whose decision records name only the run's channel, in no
+   held-out root and named by no prompt search's items or splits. It lists every run with its checks and the
+   eligible folders in chronological order. The time window `build_v1.run_of` uses can also admit a foreign
+   session archived just after a run; span identity cannot.
+2. `extend --v1 DIR --sources FILE --take N --runs DIR ... --out NEW` writes a new dataset version: every v1 item
+   unchanged plus `candidate_review` metadata (`continuation_answer`, `callbacks_read`: the operator-contested v1
+   label categories, reported apart and never scored), and test items from the first N eligible folders v1 lacks,
+   extracted and labelled by v1's own code. It refuses a pool missing v1's test folders or holding a train/val one.
+3. `core --samples pilot.jsonl --arm ARM --k 3` classifies core items from an independent incumbent pilot (rate
+   strictly between 0.2 and 0.8), and `depth --core core.json --k-core 16 --k-other 3` gives each item its repeats.
+   `score.py run --depth depth.json` sends each item its own depth per arm; `--retry-unscorable` re-sends only keys
+   whose rows are all unscorable (the failed rows stay and count toward the ceiling).
+4. `rescore` re-judges every stored sample's raw response with today's scorer (a changed verdict fails it; it is
+   the recorded positive control). `verify` reads the did-it-run gate first (the same items in both arms, complete
+   scorable output at the declared depth, one scorable row per key, the pinned model, provider, served backend and
+   prompt, the frozen folders, the positive control), then the equally weighted mean of paired item differences
+   with its folder-clustered CR1 SE and MDE `(t_0.975,G-1 + t_0.80,G-1) * SE`, against `--max-mde`. A failed gate
+   reads `not run` and prints no estimate.
+
 ## Safety and data
 
 - Archives are opened with SQLite `mode=ro`; nothing is written to them. The dataset holds engagement data: keep it

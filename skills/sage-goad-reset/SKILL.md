@@ -228,6 +228,21 @@ row counts without changing anything.
    It never starts Sage, in either mode: with Mythic's `REBUILD_ON_START`, `mythic-cli start` rebuilds the Sage
    image, which silently replaced the image under test. Step 5 brings back the intended Sage.
 
+   **A reset needs the container registry.** Services that use a build context (`*_USE_BUILD_CONTEXT="true"` in
+   Mythic's `.env`) are started with `compose up --build`, which looks up every base image on Docker Hub even when
+   the build is cached. If the host cannot reach `registry-1.docker.io` (symptom: the orchestrator stops at
+   `reset-mythic` with `failed to resolve source metadata ... TLS handshake timeout`), the reset has already removed
+   every Mythic container and Mythic stays down. Bring it back from the local images, then stop resetting until the
+   registry answers (`curl -sS -o /dev/null -w '%{http_code}' https://registry-1.docker.io/v2/` prints 401):
+
+```bash
+cd "$(dirname "$MYTHIC_CLI")" && docker compose up -d --no-build
+```
+
+   Check the registry before an unattended sequence of resets: a later reset fails the same way, and a sequence
+   that counts setup refusals stops after three. (Learned 2026-12-13: the first reset of a night failed this way
+   with the host's outbound TLS to Docker Hub and GitHub timing out; the night's source runs could not start.)
+
 4. Reset/verify GOAD, then wipe BloodHound and require zero domains before continuing:
 
 ```bash

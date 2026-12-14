@@ -3,7 +3,8 @@
 
   score.py ready  --route NAME=ENV_FILE:BLOCK:MODEL [...] [--certs-dir DIR]
   score.py run    --items items.jsonl --out samples.jsonl --arm ARM=ROUTE [...] --route ... [--split val]
-                  [--k 3] [--prompt supervisor=FILE] [--budget ROUTE=CALLS:PROMPT_TOKENS:COST_USD ...]
+                  [--k 3 | --depth depth.json] [--retry-unscorable] [--prompt supervisor=FILE]
+                  [--budget ROUTE=CALLS:PROMPT_TOKENS:COST_USD ...]
                   [--reserve ROUTE=PROMPT_TOKENS:COST_USD ...] [--price ROUTE=INPUT:OUTPUT ...]
                   [--require-provider-cost ROUTE ...] [--concurrency 4] [--timeout 120]
   score.py pseudo --items items.jsonl --out samples.jsonl --arm ARM [...] [--split val] [--k 3]
@@ -402,27 +403,34 @@ def load_items(path: Path, split: str | None) -> list[dict]:
     return [item for item in items if split is None or item.get("split") == split or split == "all"]
 
 
-def done_keys(out: Path) -> set[tuple[str, str, int]]:
+def done_keys(out: Path, retry_unscorable: bool = False) -> set[tuple[str, str, int]]:
+    """Keys already written. With `retry_unscorable`, a key whose only rows are unscorable is not done."""
     if not out.exists():
         return set()
     keys = set()
     for line in out.read_text(encoding="utf-8").splitlines():
         if line.strip():
             row = json.loads(line)
+            if retry_unscorable and not row.get("scorable"):
+                continue
             keys.add((row["item"], row["arm"], int(row["sample"])))
     return keys
 
 
 def plan_tasks(items: Iterable[dict], arms: list[tuple[str, str]], k: int,
-               done: set[tuple[str, str, int]]) -> list[tuple[dict, str, str, int]]:
-    """(item, arm, route, sample) in item-major order, arms in the given order within each item."""
-    return [(item, arm, route, index) for item in items for arm, route in arms for index in range(k)
+               done: set[tuple[str, str, int]], depth: dict[str, int] | None = None
+               ) -> list[tuple[dict, str, str, int]]:
+    """(item, arm, route, sample) in item-major order, arms in the given order within each item. `depth` gives each
+    item its own number of samples per arm (the detectability A/A's 16 core / 3 other); otherwise every item gets k."""
+    return [(item, arm, route, index) for item in items for arm, route in arms
+            for index in range(depth[item["id"]] if depth is not None else k)
             if (item["id"], arm, index) not in done]
 
 
 def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route], budgets: dict[str, Budget],
         out: Path, *, k: int, prompt: str | None, prompt_id: str, concurrency: int, timeout: float,
-        wall_seconds: float | None = None) -> dict:
+        wall_seconds: float | None = None, depth: dict[str, int] | None = None,
+        retry_unscorable: bool = False) -> dict:
     for _arm, route_name in arms:
         budgets.setdefault(route_name, Budget())
         budgets[route_name].validate()
@@ -430,7 +438,10 @@ def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route]
     if len(arm_routes) != len(arms):
         raise ValueError("arm names must be unique")
     ids = {item["id"] for item in items}
-    seen_existing: set[tuple[str, str, int]] = set()
+    if depth is not None and (set(depth) != ids or any(int(value) < 1 for value in depth.values())):
+        raise ValueError("depth must give every item exactly one positive sample count")
+    limit = {key: int(depth[key]) if depth is not None else k for key in ids}
+    scorable_existing: set[tuple[str, str, int]] = set()
     if out.exists():
         for line in out.read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -439,15 +450,18 @@ def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route]
             route_name = arm_routes.get(previous["arm"])
             if route_name is not None:
                 key = (previous["item"], previous["arm"], int(previous["sample"]))
-                if previous["item"] not in ids or not 0 <= int(previous["sample"]) < k or key in seen_existing:
+                # A key may repeat only after unscorable rows (a retry); no row may follow a scorable one.
+                if previous["item"] not in ids or not 0 <= int(previous["sample"]) < limit[previous["item"]] \
+                        or key in scorable_existing:
                     raise ValueError("existing sample has an unknown or duplicate item or sample index")
-                seen_existing.add(key)
+                if previous.get("scorable"):
+                    scorable_existing.add(key)
             if route_name is not None and budgets[route_name].strict:
                 if previous.get("route") != route_name or previous.get("model") != routes[route_name].model or \
                         previous.get("prompt") != prompt_id:
                     raise ValueError("existing sample has a different route, model or prompt")
                 budgets[route_name].restore(previous)
-    tasks = plan_tasks(items, arms, k, done_keys(out))
+    tasks = plan_tasks(items, arms, k, done_keys(out, retry_unscorable), depth)
     by_route: dict[str, list] = defaultdict(list)
     for task in tasks:
         by_route[task[2]].append(task)
@@ -545,6 +559,10 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--concurrency", type=int, default=4)
     run_parser.add_argument("--timeout", type=float, default=120.0)
     run_parser.add_argument("--wall-seconds", type=float, default=14400.0)
+    run_parser.add_argument("--depth", type=Path,
+                            help="JSON {item id: samples per arm} for every item (replaces --k per item)")
+    run_parser.add_argument("--retry-unscorable", action="store_true",
+                            help="re-send keys whose only rows are unscorable; their failed rows stay and count")
     pseudo_parser = sub.add_parser("pseudo")
     pseudo_parser.add_argument("--items", type=Path, required=True)
     pseudo_parser.add_argument("--out", type=Path, required=True)
@@ -606,9 +624,15 @@ def main(argv: list[str] | None = None) -> int:
         budgets[name].require_provider_cost = True
     if args.reserve and (args.concurrency > 4 or args.timeout > 120):
         parser.error("metered replay is limited to four workers per route and 120 seconds per request")
-    summary = run(load_items(args.items, args.split), arms, routes, budgets, args.out, k=args.k, prompt=prompt,
+    depth = {key: int(value) for key, value in json.loads(args.depth.read_text(encoding="utf-8")).items()} \
+        if args.depth else None
+    items = load_items(args.items, args.split)
+    if depth is not None:
+        items = [item for item in items if item["id"] in depth]
+    summary = run(items, arms, routes, budgets, args.out, k=args.k, prompt=prompt,
                   prompt_id=prompt_id, concurrency=args.concurrency, timeout=args.timeout,
-                  wall_seconds=args.wall_seconds if args.reserve else None)
+                  wall_seconds=args.wall_seconds if args.reserve else None, depth=depth,
+                  retry_unscorable=args.retry_unscorable)
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 
