@@ -362,8 +362,15 @@ def rescore(items: list[dict], samples: list[dict]) -> dict[str, Any]:
 def core(items: list[dict], samples: list[dict], *, arm: str, k: int) -> dict[str, Any]:
     """Core items from an independent pilot arm: every item needs k scorable samples; rate in (0.2, 0.8) is core."""
     ids = sorted(item["id"] for item in items)
-    table = analyze.rates([row for row in samples if row["arm"] == arm and row["item"] in set(ids)]).get(arm, {})
-    incomplete = [key for key in ids if (table.get(key) or {}).get("scorable") != k or (table.get(key) or {}).get("n") != k]
+    pilot = [row for row in samples if row["arm"] == arm and row["item"] in set(ids)]
+    table = analyze.rates(pilot).get(arm, {})
+    # Complete = one scorable sample at each index below k. A failed call that `--retry-unscorable` re-sent keeps its
+    # unscorable row (its charge counts); it does not make the item incomplete.
+    scored: dict[str, list[int]] = {}
+    for row in pilot:
+        if row.get("scorable"):
+            scored.setdefault(row["item"], []).append(int(row["sample"]))
+    incomplete = [key for key in ids if sorted(scored.get(key, [])) != list(range(k))]
     rates = {key: table[key]["rate"] for key in ids if key not in incomplete}
     core_ids = sorted(key for key, rate in rates.items() if CORE_LOW < rate < CORE_HIGH)
     return {"arm": arm, "k": k, "items": len(ids), "complete": not incomplete, "incomplete": incomplete,
@@ -407,11 +414,22 @@ def verify(items: list[dict], samples: list[dict], *, aa: tuple[str, str], k_of:
                 incomplete.append({"item": key, "arm": arm, "want": len(want), "scorable": len(got)})
     gate["no_duplicate_samples"] = not duplicates
     gate["complete_at_declared_depth"] = not incomplete
-    # Pinned identity on every sample.
-    identity = Counter((row.get("model"), row.get("provider_pin"), row.get("served_by"), row.get("prompt")) for row in rows)
+    # Pinned identity. Every row, failed calls included, was requested with the pinned model, pin and prompt. Every
+    # scorable row was served by the pinned backend. A failed call kept beside its retry has no provider payload
+    # (served_by None); a failed call served by another backend still fails the gate.
+    scored = [row for row in rows if row.get("scorable")]
+    identity = Counter((row.get("model"), row.get("provider_pin"), row.get("served_by"), row.get("prompt")) for row in scored)
+    requested = Counter((row.get("model"), row.get("provider_pin"), row.get("prompt")) for row in rows)
+    failed_backends = Counter(row.get("served_by") for row in rows if not row.get("scorable"))
+    every = Counter((row.get("model"), row.get("provider_pin"), row.get("served_by"), row.get("prompt")) for row in rows)
     gate["identity"] = {"expected": [model, provider_pin, served_by, prompt],
-                        "observed": [[*key, count] for key, count in identity.most_common()]}
-    gate["pinned_identity"] = bool(rows) and set(identity) == {(model, provider_pin, served_by, prompt)}
+                        "observed": [[*key, count] for key, count in every.most_common()],
+                        "observed_scorable": [[*key, count] for key, count in identity.most_common()],
+                        "requested": [[*key, count] for key, count in requested.most_common()],
+                        "unscorable_served_by": [[key, count] for key, count in failed_backends.most_common()]}
+    gate["pinned_identity"] = (bool(scored) and set(identity) == {(model, provider_pin, served_by, prompt)}
+                               and set(requested) == {(model, provider_pin, prompt)}
+                               and set(failed_backends) <= {served_by, None})
     if folders is not None:
         # Every item comes from the frozen folders; a frozen folder that yielded no test item is reported.
         gate["frozen_folders"] = bool(folder) and set(folder.values()) <= set(folders)

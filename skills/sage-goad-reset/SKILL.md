@@ -490,6 +490,15 @@ image (`mythic-cli build sage`) only when the image is missing or `--rebuild` is
 `docker restart` (`mythic-cli stop sage` removes the container) or `mythic-cli start` (which rebuilds under
 `REBUILD_ON_START`). It then proves parity and reports the deployment contract; it is `ready` only when both hold.
 
+**Without internet egress the container crash-loops.** Phoenix, which Sage starts in-process, downloads its sandbox
+WASM binary at startup. When outbound TLS hangs, the download outlasts Phoenix's start deadline, Sage exits with
+`RuntimeError: server took too long to start`, and the container keeps restarting
+(`docker inspect sage --format '{{.RestartCount}}'` climbs; the log shows `WASM sandbox binary pre-fetch failed`).
+`PHOENIX_ALLOW_EXTERNAL_RESOURCES=false` in the installed `.env` stops Phoenix's own downloads (Sage's prompts,
+tools and routes are unchanged); recreate the container to apply it, and remove it once egress is back.
+The same outage fails a Mythic reset's build (step 3). (Learned 2026-12-14: an unattended night found Sage
+restarting in a loop after the host lost outbound TLS to GitHub and Docker Hub.)
+
 `deploy --mode published` pulls `config.json`'s image and copies the image's own `/Mythic/` out of a created,
 never-started container, before changing anything. It then sets Mythic's settings for the image, mirrors that code
 into the installed copy (keeping `.env`, databases, `.sage_engagement*`, and the operator's `certs/` and `tools/`,

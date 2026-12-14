@@ -88,11 +88,29 @@ def test_an_incomplete_or_unpinned_attempt_is_not_run(mutate, failed):
     assert result["verdict"] == "not run" and "estimate" not in result
 
 
-def test_a_retried_unscorable_sample_is_complete_but_two_scorable_rows_are_not():
+def _failed(row: dict, **override) -> dict:
+    """A failed call as `score.sample_record` writes it: no provider payload, so no backend, usage or cost."""
+    return {**row, "scorable": False, "served_by": None, "cost": None, "prompt_tokens": None, "verdict": None,
+            "move_class": None, "pass": False, **override}
+
+
+def test_a_retried_failed_call_is_complete_but_two_scorable_rows_are_not():
     rows = _samples()
-    retried = [dict(rows[0], scorable=False, **{"pass": False})] + rows
-    assert _verify(retried)["gate_pass"] is True
+    retried = [_failed(rows[0])] + rows
+    result = _verify(retried)
+    assert result["gate_pass"] is True and result["verdict"] == "pass" and result["calls"]["a1"] == 58
     assert _verify(rows + [dict(rows[0])])["gate"]["no_duplicate_samples"] is False
+
+
+@pytest.mark.parametrize("bad", [
+    lambda rows: [dict(rows[0], served_by=None)] + rows[1:],                # a scorable sample with no backend
+    lambda rows: [_failed(rows[0], served_by="Other")] + rows,               # a failed call on another backend
+    lambda rows: [_failed(rows[0], model="other-model")] + rows,             # a failed call to another model
+    lambda rows: [_failed(rows[0], prompt="other.md")] + rows,               # a failed call with another prompt
+])
+def test_the_pin_still_binds_every_scorable_sample_and_every_request(bad):
+    result = _verify(bad(_samples()))
+    assert result["gate"]["pinned_identity"] is False and result["verdict"] == "not run"
 
 
 def test_the_frozen_folders_and_the_positive_control_gate_the_attempt():
@@ -114,6 +132,10 @@ def test_core_is_a_pilot_rate_strictly_between_0_2_and_0_8_and_needs_complete_pi
     result = detectability.core(items, pilot, arm="pilot", k=3)
     assert result["complete"] and result["core"] == ["i1", "i2"] and result["core_share"] == 0.5
     assert detectability.core(items, pilot[1:], arm="pilot", k=3)["complete"] is False
+    # A failed call kept beside its retry leaves the item complete; a failed call alone does not.
+    failed = dict(pilot[0], scorable=False, served_by=None, **{"pass": False})
+    assert detectability.core(items, [failed] + pilot, arm="pilot", k=3) == result
+    assert detectability.core(items, [failed] + pilot[1:], arm="pilot", k=3)["incomplete"] == ["i0"]
     depth = detectability.depth(items, result["core"], k_core=16, k_other=3)
     assert depth == {"i0": 3, "i1": 16, "i2": 16, "i3": 3}
     with pytest.raises(ValueError):
