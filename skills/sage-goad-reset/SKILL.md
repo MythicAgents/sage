@@ -240,8 +240,23 @@ cd "$(dirname "$MYTHIC_CLI")" && docker compose up -d --no-build
 ```
 
    Check the registry before an unattended sequence of resets: a later reset fails the same way, and a sequence
-   that counts setup refusals stops after three. (Learned 2026-12-13: the first reset of a night failed this way
-   with the host's outbound TLS to Docker Hub and GitHub timing out; the night's source runs could not start.)
+   that counts setup refusals stops after three. Setting `REBUILD_ON_START="false"` does not help: `mythic-cli`
+   still starts with `--build`.
+
+   If TCP connects but TLS hangs after the ClientHello, test for a path-MTU black hole: the handshake fails at
+   the default segment size and succeeds with a smaller one.
+
+```bash
+python3 -c 'import socket,ssl;s=socket.socket();s.setsockopt(socket.IPPROTO_TCP,socket.TCP_MAXSEG,1300);s.settimeout(10);s.connect(("github.com",443));print(ssl.create_default_context().wrap_socket(s,server_hostname="github.com").version())'
+```
+
+   If that prints a TLS version while a plain `curl https://github.com` times out, full-size packets are being
+   dropped on the way in (often a VPN tunnel on the VM's host, with no ICMP "fragmentation needed" coming back).
+   Fix it on the host, or on the VM until reboot (needs root):
+   `ip route change default via <gateway> dev <if> advmss 1300` and `sysctl -w net.ipv4.tcp_mtu_probing=1`.
+   (Learned 2026-12-13/14: a night's resets all failed on Docker Hub. TLS from the VM to GitHub and Docker Hub
+   hung for the whole night, while Cloudflare-fronted hosts recovered after about 4.5 s. The night produced no
+   source runs.)
 
 4. Reset/verify GOAD, then wipe BloodHound and require zero domains before continuing:
 
