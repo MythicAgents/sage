@@ -374,11 +374,13 @@ def install_role(binding, role_dir=ROLE_DIR) -> dict:
     code, listed = _send(binding, "GET", "/api/v2/ansible", range_id=binding["range_id"])
     rows = [row for row in listed if isinstance(row, dict)] if _ok(code) and isinstance(listed, list) else []
     mine = [row for row in rows if row.get("name") == role_dir.name and row.get("type") == "role"]
-    if len(mine) != 1 or mine[0].get("global") is not False:
+    # Ludus 2.0.6 lists roles as {name, version, type} with no scope; later servers add "global". The request
+    # asked for user scope, so a listing without the field is accepted and recorded as unreported.
+    if len(mine) != 1 or mine[0].get("global", False) is not False:
         raise RangeBindingError(f"after the install, Ludus lists {mine or 'no'} {role_dir.name} role for this user; "
                                 "deploy nothing until it is read and explained")
     return {"role": role_dir.name, "role_tar_sha256": hashlib.sha256(content).hexdigest(),
-            "listed": mine[0]}
+            "listed": mine[0], "requested_scope": "user", "scope_reported": "global" in mine[0]}
 
 
 def deploy(binding, *, tags=None, only_roles=None, node_only=False) -> dict:

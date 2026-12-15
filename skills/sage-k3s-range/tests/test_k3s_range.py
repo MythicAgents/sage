@@ -355,7 +355,26 @@ def test_the_role_installs_as_the_ludus_client_sends_it_and_is_read_back(fake):
     assert all(n.startswith("sage_poseidon_k3s/") for n in names)
 
 
-@pytest.mark.parametrize("roles", [[], [{"name": "sage_poseidon_k3s", "type": "role", "global": True}]])
+def test_ludus_2_0_6s_role_list_without_a_scope_is_accepted_and_recorded_as_unreported(fake):
+    # Recorded from Ludus 2.0.6 on 2026-12-15: GET /api/v2/ansible rows carry name, version and type only.
+    fake(roles=[{"name": "sage_poseidon_k3s", "version": "(unknown version)", "type": "role"},
+                {"name": "ansible.posix", "version": "1.6.2", "type": "collection"}])
+    result = MODULE.install_role(_binding())
+    assert result["requested_scope"] == "user" and result["scope_reported"] is False
+    assert MODULE.install_role(_binding())["scope_reported"] is False
+
+
+def test_a_reported_user_scope_is_recorded(fake):
+    fake()
+    assert MODULE.install_role(_binding())["scope_reported"] is True
+
+
+@pytest.mark.parametrize("roles", [
+    [],
+    [{"name": "sage_poseidon_k3s", "type": "role", "global": True}],
+    [{"name": "sage_poseidon_k3s", "type": "role"}, {"name": "sage_poseidon_k3s", "type": "role"}],
+    [{"name": "sage_poseidon_k3s", "type": "collection"}],
+])
 def test_a_role_ludus_does_not_list_for_this_user_alone_stops_the_build(fake, roles):
     fake(roles=roles)
     with pytest.raises(MODULE.RangeBindingError, match="deploy nothing"):
