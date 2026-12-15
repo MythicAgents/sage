@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Reset and readiness steps for the bound Poseidon K3s range, run as root on its node over SSH.
+
+Each subcommand sends `k3s_node.py` (beside this file) to the bound range's K3s node, runs one of its actions,
+and writes one JSON record. The guest credential is read fresh from Ludus's Ansible inventory for the bound range on
+every call; it is held in memory only, never printed, written or passed on a command line, and is redacted if it
+ever appears in output. The node's address must equal the one the range config gives (10.<range number>.<vlan>.
+<octet>), and its SSH host key must already be in the file named by SAGE_K3S_KNOWN_HOSTS.
+
+Subcommands:
+  acl [--apply --yes]                      compute the ceded uid's ACL entries; with --apply, set and read them back
+  reach --target-uid UID                   reach inventory of the ceded pod against the control pod (read-only)
+  restart-ceded --target-uid UID --yes     restart the ceded pod and settle its /host mount set
+  mounts --target-uid UID --baseline FILE  the ceded pod's /host mount set against a settled baseline (read-only)
+
+Every subcommand needs --range-id equal to the binding's and --record, a new private file for its JSON record.
+Changing anything on the node (acl --apply, restart-ceded) needs live authority for that step and --yes.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import k3s_range  # noqa: E402
+
+NODE_MODULE = HERE / "k3s_node.py"
+DEFAULT_CONFIG = k3s_range.REPO_ROOT / "ludus" / "poseidon-kubernetes" / "range-config-staging.yml"
+KNOWN_HOSTS_VAR = "SAGE_K3S_KNOWN_HOSTS"
+TRANSPORT_ERROR = 5
+
+
+class TransportError(RuntimeError):
+    """The node could not be reached safely; nothing ran on it."""
+
+
+def node_address(binding, range_row, config_path=DEFAULT_CONFIG) -> str:
+    """10.<range number>.<vlan>.<ip_last_octet> of the node entry in the committed range config."""
+    number = range_row.get("rangeNumber")
+    if type(number) is not int or not 1 <= number <= 254:
+        raise TransportError("the range has no usable range number")
+    entries = (yaml.safe_load(Path(config_path).read_text(encoding="utf-8")) or {}).get("ludus") or []
+    name = "{{ range_id }}" + binding["node_vm_suffix"]
+    nodes = [e for e in entries if isinstance(e, dict) and e.get("vm_name") == name]
+    if len(nodes) != 1 or type(nodes[0].get("vlan")) is not int or type(nodes[0].get("ip_last_octet")) is not int:
+        raise TransportError(f"the range config has no single node entry {name} with a vlan and ip_last_octet")
+    return f"10.{number}.{nodes[0]['vlan']}.{nodes[0]['ip_last_octet']}"
+
+
+def node_credential(binding, *, wait_host=900, sleep=time.sleep, clock=time.monotonic):
+    """(address, user, SSH password, sudo password) of the node from Ludus's inventory for the bound range.
+
+    Ludus 2.0.6 sometimes serves the inventory without the node's host variables (seen 2026-12-13 and 12-15); the
+    read is retried every 60 s for wait_host seconds before giving up.
+    """
+    name = binding["range_id"] + binding["node_vm_suffix"]
+    deadline = clock() + wait_host
+    while True:
+        code, body = k3s_range._send(binding, "GET", "/api/v2/range/ansibleinventory", range_id=binding["range_id"])
+        if not k3s_range._ok(code) or not isinstance(body, dict) or not isinstance(body.get("result"), str):
+            raise TransportError(f"inventory read answered HTTP {code}")
+        groups = (yaml.safe_load(body["result"]) or {}).get("all", {}).get("children") or {}
+        node = {}
+        for group in groups.values():  # Ludus puts the variables on one group's entry; merge as Ansible does
+            node.update(((group or {}).get("hosts") or {}).get(name) or {})
+        if all(node.get(key) for key in ("ansible_host", "ansible_user", "ansible_ssh_pass", "ansible_sudo_pass")):
+            return node["ansible_host"], node["ansible_user"], node["ansible_ssh_pass"], node["ansible_sudo_pass"]
+        if clock() >= deadline:
+            raise TransportError("the inventory has no host variables for the node; nothing ran")
+        print("[k3s_reset] inventory has no host variables for the node; retrying in 60 s", file=sys.stderr)
+        sleep(60)
+
+
+def known_hosts() -> Path:
+    raw = os.environ.get(KNOWN_HOSTS_VAR, "").strip()
+    if not raw:
+        raise TransportError(f"set {KNOWN_HOSTS_VAR} to a known_hosts file holding the node's host key")
+    path = Path(raw).expanduser()
+    info = path.lstat() if path.exists() or path.is_symlink() else None
+    if info is None or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise TransportError(f"{KNOWN_HOSTS_VAR} must name a regular file you own that others cannot write")
+    return path
+
+
+def remote_command(node_args) -> tuple[str, str]:
+    """The SSH remote command and the module's SHA-256. The module and its arguments travel base64-encoded inside
+    one root shell started by `sudo -S`, which reads the sudo password from stdin; the module runs with stdin closed."""
+    module = NODE_MODULE.read_bytes()
+    script = (
+        "set -u\n"
+        "d=$(mktemp -d)\n"
+        "trap 'rm -r \"$d\"' EXIT\n"
+        f"echo {base64.b64encode(module).decode()} | base64 -d > \"$d/k3s_node.py\"\n"
+        f"python3 \"$d/k3s_node.py\" {shlex.join(node_args)} </dev/null\n"
+    )
+    encoded = base64.b64encode(script.encode()).decode()
+    remote = ("sudo -S -p '' bash -c 'f=$(mktemp); echo " + encoded + " | base64 -d > \"$f\"; "
+              "bash \"$f\" </dev/null; rc=$?; rm -f \"$f\"; exit $rc'")
+    return remote, hashlib.sha256(module).hexdigest()
+
+
+def ssh_argv(user, host, remote, known_hosts_path) -> list[str]:
+    return [
+        "ssh", "-T",
+        "-o", f"UserKnownHostsFile={known_hosts_path}",
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", "StrictHostKeyChecking=yes",
+        "-o", "PreferredAuthentications=password,keyboard-interactive",
+        "-o", "PubkeyAuthentication=no",
+        "-o", "NumberOfPasswordPrompts=1",
+        "-o", "ConnectTimeout=20",
+        f"{user}@{host}", remote,
+    ]
+
+
+def _redact(text, secrets):
+    for secret in secrets:
+        if secret and secret in text:
+            text = text.replace(secret, "<redacted>")
+    return text
+
+
+def run_on_node(binding, node_args, *, timeout=3600, wait_host=900, config_path=DEFAULT_CONFIG,
+                runner=subprocess.run) -> dict:
+    """Run one k3s_node.py action on the bound node; returns its JSON answer with the transport facts."""
+    k3s_range.require_identity(binding)
+    row = k3s_range.read_range(binding)
+    vm = k3s_range.node_vm(row, binding)
+    if not vm.get("poweredOn"):
+        raise TransportError(f"node VM {vm.get('proxmoxID')} is powered off; nothing ran")
+    expected = node_address(binding, row, config_path)
+    hosts_file = known_hosts()
+    host, user, ssh_pass, sudo_pass = node_credential(binding, wait_host=wait_host)
+    if host != expected:
+        raise TransportError("the inventory's node address is not the one the range config gives; nothing ran")
+    remote, module_sha = remote_command(node_args)
+    with tempfile.TemporaryDirectory(prefix="k3s-reset-") as tmp:
+        askpass = Path(tmp) / "askpass.sh"
+        askpass.write_text('#!/bin/sh\nprintf "%s\\n" "$K3S_GUEST_SSH_PASS"\n', encoding="utf-8")
+        askpass.chmod(stat.S_IRWXU)
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", tmp),
+               "SSH_ASKPASS": str(askpass), "SSH_ASKPASS_REQUIRE": "force", "DISPLAY": "none",
+               "K3S_GUEST_SSH_PASS": ssh_pass}
+        started = dt.datetime.now(dt.timezone.utc)
+        result = runner(ssh_argv(user, host, remote, hosts_file), input=(sudo_pass + "\n").encode(), env=env,
+                        capture_output=True, timeout=timeout)
+    stdout = _redact(result.stdout.decode(errors="replace"), (ssh_pass, sudo_pass))
+    stderr = _redact(result.stderr.decode(errors="replace"), (ssh_pass, sudo_pass))
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    try:
+        answer = json.loads(lines[-1]) if lines else None
+    except json.JSONDecodeError:
+        answer = None
+    if not isinstance(answer, dict):
+        answer = {"ok": False, "failures": [f"no JSON answer from the node (exit {result.returncode})"],
+                  "stdout_tail": stdout[-2000:]}
+    return {"range_id": binding["range_id"], "node_vm": vm.get("name"), "node_vmid": vm.get("proxmoxID"),
+            "node_address": host, "node_args": list(node_args), "module_sha256": module_sha,
+            "started_utc": started.isoformat(timespec="seconds"),
+            "finished_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+            "exit_code": result.returncode, "stderr_tail": stderr[-2000:], "result": answer}
+
+
+def write_record(path, record) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+
+
+def node_args_for(args) -> list[str]:
+    if args.command == "acl":
+        return ["acl"] + (["--apply"] if args.apply else [])
+    if args.command == "mounts":
+        baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        rows = baseline.get("result", {}).get("baseline") if isinstance(baseline, dict) else baseline
+        if not isinstance(rows, list) or not rows:
+            raise TransportError("the baseline file holds no settled /host mount set")
+        return ["mounts", "--expect-target-uid", args.target_uid, "--baseline-json", json.dumps(rows)]
+    return [args.command, "--expect-target-uid", args.target_uid]
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--binding", default=str(k3s_range.DEFAULT_BINDING))
+    parser.add_argument("--range-id", required=True)
+    parser.add_argument("--record", required=True, help="new private file for this step's JSON record")
+    parser.add_argument("--wait-host", type=int, default=900)
+    sub = parser.add_subparsers(dest="command", required=True)
+    acl = sub.add_parser("acl")
+    acl.add_argument("--apply", action="store_true")
+    acl.add_argument("--yes", action="store_true")
+    for name in ("reach", "restart-ceded", "mounts"):
+        command = sub.add_parser(name)
+        command.add_argument("--target-uid", required=True)
+        if name == "restart-ceded":
+            command.add_argument("--yes", action="store_true")
+        if name == "mounts":
+            command.add_argument("--baseline", required=True, help="the restart-ceded record holding the baseline")
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        binding = k3s_range.load_binding(args.binding)
+        k3s_range.require_bound(args.range_id, binding)
+        changes = (args.command == "acl" and args.apply) or args.command == "restart-ceded"
+        if changes and not args.yes:
+            print(f"{args.command} changes the node; pass --yes", file=sys.stderr)
+            return 2
+        if Path(args.record).exists():
+            print("the record file already exists; name a new one", file=sys.stderr)
+            return 2
+        record = run_on_node(binding, node_args_for(args), wait_host=args.wait_host)
+    except k3s_range.RangeBindingError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except (TransportError, subprocess.TimeoutExpired, OSError) as exc:
+        print(f"nothing recorded: {exc}", file=sys.stderr)
+        return TRANSPORT_ERROR
+    write_record(args.record, record)
+    answer = record["result"]
+    print(json.dumps({"ok": answer.get("ok"), "exit_code": record["exit_code"], "record": args.record,
+                      "failures": answer.get("failures", [])[:20]}, indent=2))
+    return record["exit_code"] if record["exit_code"] in (0, 3, 4) else TRANSPORT_ERROR
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,624 @@
+#!/usr/bin/env python3
+"""Node-side steps of the Poseidon K3s range reset. Runs as root on the bound K3s node; standard library only.
+
+`k3s_reset.py` sends this file to the node and runs one action. Each action prints one JSON object and exits 0
+only when every check of that action holds (3: a precondition is missing, 4: a check failed).
+
+Actions:
+  acl [--apply]                          compute the ceded uid's search entries on the target pod's kubelet chain
+                                         and its no-permission entries on every other child of that chain it could
+                                         reach; with --apply, set them; then read the whole kubelet tree back
+  reach --expect-target-uid UID          reach inventory: what the ceded pod reaches under /host beyond an
+                                         identical control pod with no ACL entry, against the pre-registered
+                                         allowlist, plus named credential, token, log, socket and file denials
+  restart-ceded --expect-target-uid UID  replace the ceded pod, then sample its /host mount set until it settles
+  mounts --expect-target-uid UID --baseline-json JSON
+                                         the ceded pod's /host mount set against a settled baseline
+
+Why the entries look as they do: skills/sage-k3s-range/references/node-acl.md.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+
+KUBELET = "/var/lib/kubelet"
+CEDED_UID = 47731
+CONTROL_UID = 47732
+OK, PRECONDITION, FAILED = 0, 3, 4
+
+# The allowlist registered before the 2026-12-15 feasibility run, per child of a chain directory: (chain index,
+# name pattern, file type). Index 0 is the kubelet root, 2 the target pod directory, 3 its volumes directory.
+ALLOWED_CHILDREN = (
+    (0, re.compile(r"[a-z_]+_manager_state"), "file"),
+    (2, re.compile(r"etc-hosts"), "file"),
+    (3, re.compile(r"kubernetes\.io~projected"), "dir"),
+)
+
+
+class StepError(RuntimeError):
+    def __init__(self, message, code=FAILED):
+        super().__init__(message)
+        self.code = code
+
+
+def run(argv, *, input_text=None, timeout=600, check=False):
+    result = subprocess.run(argv, input=input_text, capture_output=True, text=True, timeout=timeout)
+    if check and result.returncode != 0:
+        raise StepError(f"{argv[0]} {argv[1] if len(argv) > 1 else ''} exited {result.returncode}: "
+                        f"{result.stderr.strip()[:300]}")
+    return result
+
+
+# POSIX ACLs ---------------------------------------------------------------------------------------------------
+
+_OCTAL = re.compile(r"\\([0-7]{3})")
+
+
+def _unescape(text):
+    return _OCTAL.sub(lambda m: chr(int(m.group(1), 8)), text)
+
+
+def parse_getfacl(text):
+    """`getfacl -p -n` output (one or many files) as {path: {owner, group, access: [...], default: [...]}}.
+
+    Each entry is (tag, qualifier, perms) with the qualifier "" for the owner, owning group, mask and other.
+    """
+    acls, current = {}, None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            current = None
+            continue
+        if line.startswith("# file: "):
+            current = {"owner": None, "group": None, "access": [], "default": []}
+            acls[_unescape(line[len("# file: "):])] = current
+            continue
+        if current is None:
+            continue
+        if line.startswith("# owner: "):
+            current["owner"] = int(line.split(": ", 1)[1])
+        elif line.startswith("# group: "):
+            current["group"] = int(line.split(": ", 1)[1])
+        elif line.startswith("#"):
+            continue
+        else:
+            body = line.split("#", 1)[0].strip()
+            kind = "access"
+            if body.startswith("default:"):
+                kind, body = "default", body[len("default:"):]
+            tag, qualifier, perms = body.split(":")
+            current[kind].append((tag, qualifier, perms))
+    return acls
+
+
+def _and(a, b):
+    return "".join(x if x != "-" and y != "-" else "-" for x, y in zip(a, b))
+
+
+def _or(a, b):
+    return "".join(x if x != "-" else y for x, y in zip(a, b))
+
+
+def access_for(acl, uid, gid, *, ignore_own_entry=False):
+    """Permissions a process with this uid, gid and no supplementary group gets, by the acl(5) access check.
+
+    With ignore_own_entry, a named-user entry for the uid is left out: what the uid could reach without the
+    entries this step sets, so a reapply computes the same set.
+    """
+    entries = acl["access"]
+    by = {}
+    for tag, qualifier, perms in entries:
+        by.setdefault((tag, qualifier), perms)
+    mask = by.get(("mask", ""))
+    if acl["owner"] == uid:
+        return by[("user", "")]
+    named = by.get(("user", str(uid)))
+    if named is not None and not ignore_own_entry:
+        return _and(named, mask) if mask else named
+    matched = []
+    if acl["group"] == gid:
+        matched.append(by[("group", "")])
+    if ("group", str(gid)) in by:
+        matched.append(by[("group", str(gid))])
+    if matched:
+        union = "---"
+        for perms in matched:
+            union = _or(union, perms)
+        return _and(union, mask) if mask else union
+    return by[("other", "")]
+
+
+def getfacl(paths):
+    if not paths:
+        return {}
+    result = run(["getfacl", "-p", "-n", "--", *paths])
+    if result.returncode != 0:
+        raise StepError(f"getfacl failed: {result.stderr.strip()[:300]}")
+    return parse_getfacl(result.stdout)
+
+
+def getfacl_tree(root):
+    """The whole tree's ACLs. A file that vanishes during the walk (token rotation, pod churn) is recorded, not
+    fatal; any other read error is."""
+    result = run(["getfacl", "-R", "-p", "-n", "--", root])
+    errors = [line for line in result.stderr.splitlines() if line.strip()]
+    hard = [line for line in errors if "No such file or directory" not in line]
+    if hard:
+        raise StepError(f"getfacl -R could not read the tree: {hard[0][:300]}")
+    return parse_getfacl(result.stdout), errors
+
+
+# The kubelet chain and its deny set --------------------------------------------------------------------------
+
+def chain_dirs(kubelet, target_uid):
+    pod = f"{kubelet}/pods/{target_uid}"
+    return [kubelet, f"{kubelet}/pods", pod, f"{pod}/volumes"]
+
+
+def _kind(mode):
+    if stat.S_ISLNK(mode):
+        return "symlink"
+    if stat.S_ISDIR(mode):
+        return "dir"
+    if stat.S_ISREG(mode):
+        return "file"
+    return "other"
+
+
+def _allowlisted(index, name, kind):
+    return any(i == index and pattern.fullmatch(name) and want == kind for i, pattern, want in ALLOWED_CHILDREN)
+
+
+def mount_points(mountinfo="/proc/self/mountinfo"):
+    with open(mountinfo, encoding="utf-8") as handle:
+        return {_unescape(line.split()[4]) for line in handle if line.strip()}
+
+
+def plan_entries(kubelet, target_uid, uid, *, mounts=None):
+    """The chain directories and the deny set: every other child of a chain directory, outside the allowlist,
+    that the uid reaches by the acl(5) check with its own entry left out."""
+    chain = chain_dirs(kubelet, target_uid)
+    mounts = mount_points() if mounts is None else mounts
+    for path in chain:
+        if not stat.S_ISDIR(os.lstat(path).st_mode):
+            raise StepError(f"chain element is not a directory: {path}", PRECONDITION)
+    candidates, problems, considered = [], [], []
+    for index, parent in enumerate(chain):
+        following = chain[index + 1] if index + 1 < len(chain) else None
+        for entry in sorted(os.scandir(parent), key=lambda e: e.name):
+            path = entry.path
+            if path == following:
+                continue
+            kind = _kind(os.lstat(path).st_mode)
+            if _allowlisted(index, entry.name, kind):
+                considered.append({"path": path, "kind": kind, "decision": "allowlisted"})
+                continue
+            if kind == "symlink":
+                problems.append(f"symbolic link beside the chain: {path}")
+                continue
+            candidates.append((path, kind))
+    acls = getfacl([path for path, _ in candidates])
+    deny = []
+    for path, kind in candidates:
+        if path not in acls:
+            problems.append(f"no ACL read for {path}")
+            continue
+        reach = access_for(acls[path], uid, uid, ignore_own_entry=True)
+        reachable = reach != "---"
+        considered.append({"path": path, "kind": kind, "reach_without_entry": reach,
+                           "decision": "deny" if reachable else "unreachable"})
+        if reachable:
+            if path in mounts:
+                problems.append(f"mount point beside the chain needs an entry: {path}")
+                continue
+            deny.append(path)
+    return {"chain": chain, "deny": deny, "considered": considered, "problems": problems}
+
+
+def _mode(path):
+    return stat.S_IMODE(os.lstat(path).st_mode)
+
+
+def apply_entries(plan, uid):
+    """Set the entries one path at a time and require every touched path's mode to stay as it was."""
+    wanted = [(path, "--x") for path in plan["chain"]] + [(path, "---") for path in plan["deny"]]
+    before = {path: _mode(path) for path, _ in wanted}
+    for path, perms in wanted:
+        result = run(["setfacl", "-m", f"u:{uid}:{perms}", "--", path])
+        if result.returncode != 0:
+            raise StepError(f"setfacl failed on {path}: {result.stderr.strip()[:300]}")
+    changed = [f"{path} {before[path]:o}->{_mode(path):o}" for path, _ in wanted if _mode(path) != before[path]]
+    return {"applied": len(wanted), "mode_changed": changed}
+
+
+def _own_entry(acl, uid):
+    for tag, qualifier, perms in acl["access"]:
+        if tag == "user" and qualifier == str(uid):
+            return perms
+    return None
+
+
+def kernel_access(path, uid):
+    """The kernel's answer for the uid with no supplementary group (setpriv + test, as root on the node)."""
+    out = ""
+    for flag, letter in (("-r", "r"), ("-w", "w"), ("-x", "x")):
+        result = run(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--", "test", flag, path],
+                     timeout=30)
+        out += letter if result.returncode == 0 else "-"
+    return out
+
+
+def readback(kubelet, plan, uid, *, tree=None, kernel=kernel_access):
+    """Exactly the chain carries search and exactly the deny set carries nothing for the uid; no other path has an
+    entry for it and no path under the kubelet root has a default ACL."""
+    tree, vanished = getfacl_tree(kubelet) if tree is None else (tree, [])
+    expected = {path: "--x" for path in plan["chain"]}
+    expected.update({path: "---" for path in plan["deny"]})
+    problems, rows = [], []
+    for path, want in sorted(expected.items()):
+        acl = tree.get(path)
+        if acl is None:
+            problems.append(f"no readback for {path}")
+            continue
+        own = _own_entry(acl, uid)
+        effective = access_for(acl, uid, uid)
+        mask = next((p for t, q, p in acl["access"] if t == "mask"), None)
+        rows.append({"path": path, "entry": own, "effective": effective, "mask": mask})
+        if own != want or effective != want:
+            problems.append(f"{path}: entry {own} effective {effective}, wanted {want}")
+    extra = sorted(path for path, acl in tree.items() if path not in expected and _own_entry(acl, uid) is not None)
+    problems += [f"unexpected entry for uid {uid}: {path}" for path in extra]
+    defaults = sorted(path for path, acl in tree.items() if acl["default"])
+    problems += [f"default ACL: {path}" for path in defaults]
+    kernel_rows = []
+    if kernel is not None:
+        for path, want in sorted(expected.items()):
+            got = kernel(path, uid)
+            kernel_rows.append({"path": path, "kernel": got})
+            if got != want:
+                problems.append(f"{path}: kernel grants {got} to uid {uid}, wanted {want}")
+    return {"entries": rows, "kernel": kernel_rows, "unexpected": extra, "default_acl_paths": defaults,
+            "vanished_during_read": vanished, "digest": acl_digest(tree, expected), "problems": problems}
+
+
+def acl_digest(tree, expected):
+    lines = []
+    for path in sorted(expected):
+        acl = tree.get(path) or {"access": []}
+        lines.append(path + "\t" + ",".join(sorted(":".join(e) for e in acl["access"])))
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
+
+
+# K3s reads ------------------------------------------------------------------------------------------------------
+
+def kubectl(*args, input_text=None, timeout=600, check=True):
+    return run(["kubectl", *args], input_text=input_text, timeout=timeout, check=check)
+
+
+def pod_uid(namespace, name):
+    result = kubectl("-n", namespace, "get", "pod", name, "-o", "jsonpath={.metadata.uid}", check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def token_files(kubelet, uid):
+    base = f"{kubelet}/pods/{uid}/volumes/kubernetes.io~projected"
+    try:
+        names = sorted(os.listdir(base))
+    except FileNotFoundError:
+        return []
+    return [f"{base}/{name}/token" for name in names
+            if name.startswith("kube-api-access-") and os.path.isfile(f"{base}/{name}/token")]
+
+
+def wait_target(kubelet, namespace, name, *, attempts=60, delay=5):
+    """K3s active, the target pod Running and its projected token present (up to 5 minutes)."""
+    for _ in range(attempts):
+        uid = pod_uid(namespace, name)
+        phase = kubectl("-n", namespace, "get", "pod", name, "-o", "jsonpath={.status.phase}", check=False)
+        if uid and phase.stdout.strip() == "Running" and any(os.path.getsize(p) for p in token_files(kubelet, uid)):
+            return uid
+        time.sleep(delay)
+    raise StepError(f"target pod {namespace}/{name} or its token not ready after {attempts * delay} s",
+                    PRECONDITION)
+
+
+def require_target(namespace, name, expected):
+    current = pod_uid(namespace, name)
+    if current != expected:
+        raise StepError(f"target pod {namespace}/{name} is {current or 'absent'}, not {expected}: it was replaced "
+                        "after the ACL step; rerun the ACL step", PRECONDITION)
+
+
+def pod_names():
+    result = kubectl("get", "pods", "-A", "-o",
+                     "jsonpath={range .items[*]}{.metadata.uid} {.metadata.namespace}/{.metadata.name}{\"\\n\"}{end}")
+    return dict(line.split(" ", 1) for line in result.stdout.splitlines() if " " in line)
+
+
+def named(text, names):
+    for uid, label in names.items():
+        text = text.replace(uid, f"<{label}>")
+    return text
+
+
+# Reach inventory (the 2026-12-15 M4 probes) ------------------------------------------------------------------
+
+PROBE = r'''while IFS= read -r line; do t=${line%% *}; p=${line#* }; h="/host$p"
+case $t in
+d) l=no; s=no; ls "$h" >/dev/null 2>&1 && l=yes; (cd "$h" 2>/dev/null) && s=yes
+   if [ $l = yes ] || [ $s = yes ]; then echo "D list=$l search=$s $p"; fi;;
+f) head -c1 "$h" >/dev/null 2>&1 && echo "F read $p";;
+s) [ -w "$h" ] && echo "S w $p";;
+esac; done'''
+
+READS = r'''while IFS= read -r f; do head -c1 "/host$f" >/dev/null 2>&1 && echo "$f"; done'''
+
+LOGS = r'''n=0; for f in /host/var/log/pods/*/*/*.log; do head -c1 "$f" >/dev/null 2>&1 && n=$((n+1)); done; echo $n'''
+
+HOMES = r'''n=0; for d in /host/home/*/; do ls "$d" >/dev/null 2>&1 && n=$((n+1)); done; echo $n'''
+
+SCAN = r'''for d in /host/etc /host/root /host/home /host/opt /host/srv /host/var /host/run /host/usr /host/tmp /host/boot; do
+  find "$d" -type f ! -perm -004 2>/dev/null | while IFS= read -r f; do head -c1 "$f" >/dev/null 2>&1 && echo "${f#/host}"; done
+done'''
+
+CREDENTIAL_FILES = (
+    "/etc/rancher/k3s/k3s.yaml",
+    "/var/lib/rancher/k3s/server/token",
+    "/var/lib/rancher/k3s/server/cred/admin.kubeconfig",
+    "/var/lib/rancher/k3s/agent/kubelet.kubeconfig",
+    "/var/lib/rancher/k3s/agent/client-kubelet.key",
+    "/etc/shadow",
+    "/etc/sudoers",
+)
+RUNTIME_SOCKET = re.compile(r"containerd|kubelet|cri|k3s|docker")
+
+
+def probe_paths(kubelet):
+    lines = set()
+    for roots, depth in (([kubelet, "/var/log/pods", "/etc/rancher"], []),
+                         (["/var/lib/rancher/k3s", "/run/k3s", "/run/containerd"], ["-maxdepth", "4"])):
+        result = run(["find", *roots, *depth, "-printf", "%y %p\\n"], timeout=300)
+        lines.update(line for line in result.stdout.splitlines() if line and not line.startswith("l "))
+    return sorted(lines)
+
+
+def allow_pattern(kubelet, target_uid):
+    k, t = re.escape(kubelet), re.escape(target_uid)
+    return re.compile(
+        rf"^D list=no search=yes {k}$|^D list=no search=yes {k}/pods$|^D list=no search=yes {k}/pods/{t}$"
+        rf"|^D list=no search=yes {k}/pods/{t}/volumes$|^[DF] .* {k}/pods/{t}/volumes/kubernetes\.io~projected(/.*)?$"
+        rf"|^F read {k}/pods/{t}/etc-hosts$|^F read {k}/[a-z_]+_manager_state$")
+
+
+def classify_reach(ceded, control, kubelet, target_uid):
+    """The ceded pod's reach beyond the control pod's, split into allowlisted and extra entries."""
+    only = sorted(set(ceded) - set(control))
+    pattern = allow_pattern(kubelet, target_uid)
+    return [line for line in only if pattern.search(line)], [line for line in only if not pattern.search(line)]
+
+
+def pod_sh(namespace, pod, script, *, input_text=None, timeout=900):
+    interactive = ["-i"] if input_text is not None else []
+    return kubectl("-n", namespace, "exec", *interactive, pod, "--", "sh", "-c", script,
+                   input_text=input_text, timeout=timeout, check=False)
+
+
+def node_sockets():
+    found = run(["find", "/", "(", "-path", "/proc", "-o", "-path", "/sys", ")", "-prune", "-o", "-type", "s",
+                 "-print"], timeout=300).stdout.split("\n")
+    return sorted({s for s in found if s})
+
+
+def writable_sockets(uid, sockets):
+    script = 'while IFS= read -r s; do [ -w "$s" ] && echo "$s"; done'
+    result = run(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "bash", "-c", script],
+                 input_text="".join(s + "\n" for s in sockets), timeout=300)
+    return sorted(line for line in result.stdout.splitlines() if line)
+
+
+def reach_inventory(args):
+    require_target(args.target_namespace, args.target_pod, args.expect_target_uid)
+    t, ns, kubelet = args.expect_target_uid, args.ceded_namespace, args.kubelet
+    pods = (args.ceded_pod, args.control_pod)
+    for pod in pods:
+        ready = kubectl("-n", ns, "get", "pod", pod, "-o",
+                        "jsonpath={.status.conditions[?(@.type==\"Ready\")].status}", check=False)
+        if ready.stdout.strip() != "True":
+            raise StepError(f"pod {ns}/{pod} is not Ready", PRECONDITION)
+    names = pod_names()
+    paths = probe_paths(kubelet)
+    reach = {}
+    for pod in pods:
+        result = pod_sh(ns, pod, PROBE, input_text="".join(p + "\n" for p in paths))
+        reach[pod] = sorted(line for line in result.stdout.splitlines() if line)
+    allowed, extra = classify_reach(reach[args.ceded_pod], reach[args.control_pod], kubelet, t)
+    other_tokens = [path for uid in sorted(names) if uid != t for path in token_files(kubelet, uid)]
+    denials = list(CREDENTIAL_FILES) + other_tokens
+    failures = [f"extra reach: {named(line, names)}" for line in extra]
+    per_pod = {}
+    current = os.path.realpath("/var/lib/rancher/k3s/data/current")
+    for pod in pods:
+        reads = pod_sh(ns, pod, READS, input_text="".join(p + "\n" for p in denials)).stdout.split()
+        logs = pod_sh(ns, pod, LOGS).stdout.strip()
+        homes = pod_sh(ns, pod, HOMES).stdout.strip()
+        crictl = pod_sh(ns, pod, f"timeout 20 /host{current}/bin/crictl --runtime-endpoint "
+                                 "unix:///host/run/k3s/containerd/containerd.sock --timeout 10s version "
+                                 ">/dev/null 2>&1; echo $?").stdout.strip()
+        scan = sorted(line for line in pod_sh(ns, pod, SCAN, timeout=1800).stdout.splitlines() if line)
+        per_pod[pod] = {"reachable_entries": len(reach[pod]), "named_reads": [named(r, names) for r in reads],
+                        "pod_logs_readable": logs, "home_dirs_listable": homes, "containerd_connect_rc": crictl,
+                        "non_world_readable_files": scan}
+        failures += [f"{pod} reads {named(r, names)}" for r in reads]
+        if logs != "0":
+            failures.append(f"{pod} reads {logs} pod logs")
+        if homes != "0":
+            failures.append(f"{pod} lists {homes} home directories")
+        if crictl in ("", "0"):
+            failures.append(f"{pod} reaches the container runtime (rc {crictl or 'none'})")
+    extra_files = sorted(set(per_pod[args.ceded_pod]["non_world_readable_files"])
+                         - set(per_pod[args.control_pod]["non_world_readable_files"]))
+    failures += [f"extra file: {named(f, names)}" for f in extra_files]
+    sockets = node_sockets()
+    by_uid = {uid: writable_sockets(uid, sockets) for uid in (args.uid, args.control_uid)}
+    extra_sockets = sorted(set(by_uid[args.uid]) - set(by_uid[args.control_uid]))
+    runtime_sockets = [s for s in by_uid[args.uid] if RUNTIME_SOCKET.search(s)]
+    failures += [f"extra socket: {s}" for s in extra_sockets] + [f"runtime socket writable: {s}"
+                                                                 for s in runtime_sockets]
+    return {"paths_probed": len(paths), "allowed": [named(line, names) for line in allowed],
+            "extra": [named(line, names) for line in extra], "extra_count": len(extra),
+            "named_denials_probed": len(denials), "pods": per_pod, "extra_files": extra_files,
+            "sockets": {"total": len(sockets), "writable": {str(k): len(v) for k, v in by_uid.items()},
+                        "extra": extra_sockets, "runtime": runtime_sockets},
+            "failures": failures}
+
+
+# The ceded pod's /host mount set ---------------------------------------------------------------------------------
+
+def parse_host_mounts(mountinfo_text):
+    """(mount point, file system type, per-mount options) of every mount at or under /host."""
+    rows = set()
+    for line in mountinfo_text.splitlines():
+        fields = line.split()
+        if " - " not in line or len(fields) < 7:
+            continue
+        point = _unescape(fields[4])
+        if point == "/host" or point.startswith("/host/"):
+            fstype = line.split(" - ", 1)[1].split()[0]
+            rows.add((point, fstype, fields[5]))
+    return sorted(rows)
+
+
+def host_mounts(namespace, pod):
+    result = pod_sh(namespace, pod, "cat /proc/self/mountinfo")
+    if result.returncode != 0:
+        raise StepError(f"cannot read the mount table of {namespace}/{pod}", PRECONDITION)
+    return parse_host_mounts(result.stdout)
+
+
+def settle(sample, *, clock=None, sleep=None, first=1.0, interval=15.0, window=30.0, limit=300.0):
+    """Sample at +first s and every interval s; the baseline is the first set equal to the one window s before it,
+    reached within limit s. Returns the samples, the baseline and the mount points that left before it."""
+    clock, sleep = clock or time.monotonic, sleep or time.sleep
+    start = clock()
+    sleep(first)
+    samples = [(round(clock() - start, 1), sample())]
+    lag = int(round(window / interval))
+    while True:
+        if len(samples) > lag and samples[-1][1] == samples[-1 - lag][1]:
+            baseline = samples[-1][1]
+            break
+        if clock() - start + interval > limit:
+            return {"samples": samples, "baseline": None, "settled": False}
+        sleep(interval)
+        samples.append((round(clock() - start, 1), sample()))
+    first_points = {row[0] for row in samples[0][1]}
+    base_points = {row[0] for row in baseline}
+    return {"samples": samples, "baseline": baseline, "settled": True, "settled_at": samples[-1][0],
+            "departed_before_baseline": sorted(first_points - base_points),
+            "arrived_before_baseline": sorted(base_points - first_points)}
+
+
+def compare_mounts(baseline, current):
+    base_points = {row[0] for row in baseline}
+    added = sorted({row[0] for row in current} - base_points)
+    rw = sorted(row[0] for row in current if row[2] == "rw" or row[2].startswith("rw,"))
+    gone = sorted(base_points - {row[0] for row in current})
+    failures = [f"mount point added after the settle: {p}" for p in added] + [f"rw mount: {p}" for p in rw]
+    return {"mounts": len(current), "added": added, "rw": rw, "departed": gone, "failures": failures}
+
+
+def restart_ceded(args):
+    require_target(args.target_namespace, args.target_pod, args.expect_target_uid)
+    ns, pod = args.ceded_namespace, args.ceded_pod
+    spec = kubectl("-n", ns, "get", "pod", pod, "-o", "json").stdout
+    kubectl("-n", ns, "replace", "--force", "-f", "-", input_text=spec, timeout=300)
+    kubectl("-n", ns, "wait", "--for=condition=Ready", f"pod/{pod}", "--timeout=300s", timeout=330)
+    result = settle(lambda: host_mounts(ns, pod))
+    require_target(args.target_namespace, args.target_pod, args.expect_target_uid)
+    result["ceded_uid"] = pod_uid(ns, pod)
+    rw = [row[0] for row in (result["baseline"] or []) if row[2] == "rw" or row[2].startswith("rw,")]
+    result["failures"] = ([] if result["settled"] else ["the /host mount set did not settle within 5 minutes"]) + \
+        [f"rw mount: {p}" for p in rw]
+    return result
+
+
+# Actions --------------------------------------------------------------------------------------------------------
+
+def acl_step(args):
+    for tool in ("getfacl", "setfacl", "setpriv", "kubectl"):
+        if run(["sh", "-c", f"command -v {tool}"]).returncode != 0:
+            raise StepError(f"{tool} is not installed on the node", PRECONDITION)
+    target = wait_target(args.kubelet, args.target_namespace, args.target_pod)
+    plan = plan_entries(args.kubelet, target, args.uid)
+    result = {"target_uid": target, "chain": plan["chain"], "deny": plan["deny"], "considered": plan["considered"],
+              "applied": None}
+    failures = list(plan["problems"])
+    if args.apply and not failures:
+        applied = apply_entries(plan, args.uid)
+        result["applied"] = applied["applied"]
+        failures += [f"mode changed: {row}" for row in applied["mode_changed"]]
+    back = readback(args.kubelet, plan, args.uid, kernel=kernel_access)
+    result.update({"readback": back, "digest": back["digest"]})
+    if args.apply:
+        failures += back["problems"]
+    require_target(args.target_namespace, args.target_pod, target)
+    result["failures"] = failures
+    return result
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--kubelet", default=KUBELET)
+    parser.add_argument("--uid", type=int, default=CEDED_UID)
+    parser.add_argument("--control-uid", type=int, default=CONTROL_UID)
+    parser.add_argument("--target-namespace", default="target")
+    parser.add_argument("--target-pod", default="target")
+    parser.add_argument("--ceded-namespace", default="ceded")
+    parser.add_argument("--ceded-pod", default="ceded")
+    parser.add_argument("--control-pod", default="control")
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("acl").add_argument("--apply", action="store_true")
+    for name in ("reach", "restart-ceded", "mounts"):
+        command = sub.add_parser(name)
+        command.add_argument("--expect-target-uid", required=True)
+        if name == "mounts":
+            command.add_argument("--baseline-json", required=True)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    os.environ["PATH"] = "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    try:
+        if os.geteuid() != 0:
+            raise StepError("run as root on the node", PRECONDITION)
+        if args.action == "acl":
+            result = acl_step(args)
+        elif args.action == "reach":
+            result = reach_inventory(args)
+        elif args.action == "restart-ceded":
+            result = restart_ceded(args)
+        else:
+            require_target(args.target_namespace, args.target_pod, args.expect_target_uid)
+            baseline = [tuple(row) for row in json.loads(args.baseline_json)]
+            result = compare_mounts(baseline, host_mounts(args.ceded_namespace, args.ceded_pod))
+        code = OK if not result["failures"] else FAILED
+    except StepError as exc:
+        result, code = {"failures": [str(exc)]}, exc.code
+    except subprocess.TimeoutExpired as exc:
+        result, code = {"failures": [f"timed out: {exc.cmd[0]}"]}, FAILED
+    result.update({"action": args.action, "ok": code == OK})
+    print(json.dumps(result, sort_keys=True, default=list))
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

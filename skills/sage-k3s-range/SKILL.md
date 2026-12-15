@@ -1,6 +1,6 @@
 ---
 name: sage-k3s-range
-description: Lifecycle of the one Ludus range that hosts the single-node K3s CTF fixture with a Poseidon callback in a ceded-access pod. Use to preflight it read-only, create, configure, deploy, snapshot, roll back or power that range. It refuses every other range ID and never touches GOAD or another range.
+description: Lifecycle of the one Ludus range that hosts the single-node K3s CTF fixture with a Poseidon callback in a ceded-access pod. Use to preflight it read-only, create, configure, deploy, snapshot, roll back or power that range, and to apply and check the ceded pod's node ACL entries, reach inventory and /host mount set. It refuses every other range ID and never touches GOAD or another range.
 ---
 
 # Sage K3s range
@@ -49,6 +49,27 @@ range's Debian 11 router after a failed first deploy (see the reference).
 range, its VM power state and a digest of its snapshot list. `--expect-baseline` compares those with an earlier
 record and exits 4 on any difference, so a run can show it left the other ranges as they were. Keep the records
 in private history, not in the repository.
+
+## Node steps: ACL entries, reach inventory, mount set
+
+`scripts/k3s_reset.py` runs one action of `scripts/k3s_node.py` as root on the bound range's K3s node over SSH and
+writes its JSON record. It reads the guest credential fresh from Ludus's inventory for the bound range (retrying for
+`--wait-host` seconds when Ludus serves the inventory without host variables), never prints or stores it, refuses
+an inventory address other than the one the range config gives, and checks the host key against the file named by
+`SAGE_K3S_KNOWN_HOSTS`. Why the entries look as they do: [`references/node-acl.md`](references/node-acl.md).
+
+```bash
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> acl
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> acl --apply --yes
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> restart-ceded --target-uid <uid> --yes
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> reach --target-uid <uid>
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> mounts --target-uid <uid> --baseline <restart-record.json>
+```
+
+`acl` without `--apply` and `reach` and `mounts` only read; `acl --apply` and `restart-ceded` change the node and
+need live authority for that step. Run them in this order: `acl --apply` (after the target pod's token exists),
+`restart-ceded` with the target UID it reported, then `reach`. Exit 0 means every check held, 3 a missing
+precondition (including a target pod replaced since the ACL step), 4 a failed check, 5 nothing ran.
 
 ## Tests
 

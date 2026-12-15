@@ -1,0 +1,205 @@
+"""The operator entry point: range binding, node address, guest credential handling and the remote command.
+
+Ludus answers come from a fake at `k3s_range`'s request owner; SSH is replaced by a recording runner. The encoded
+remote script itself is decoded and run with the local bash and python3, so its quoting and module transfer are
+exercised for real; only `sudo` and `ssh` are left out.
+"""
+from __future__ import annotations
+
+import base64
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+SCRIPTS = Path(__file__).parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+SPEC = importlib.util.spec_from_file_location("k3s_reset", SCRIPTS / "k3s_reset.py")
+RESET = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(RESET)
+RANGE = RESET.k3s_range
+
+BOUND = "SAGEK3SPOSEIDON"
+NODE = f"{BOUND}-k3s-node"
+SSH_PASS, SUDO_PASS = "ssh-pass-value-7f1c", "sudo-pass-value-93ad"
+
+
+def _inventory(with_vars=True):
+    host = {"ansible_host": "10.9.10.20", "ansible_user": "debian", "ansible_ssh_pass": SSH_PASS,
+            "ansible_sudo_pass": SUDO_PASS} if with_vars else {}
+    return {"result": json.dumps({"all": {"children": {"linux": {"hosts": {NODE: {}}},
+                                                       "running": {"hosts": {NODE: host}}}}})}
+
+
+@pytest.fixture
+def ludus(monkeypatch, tmp_path):
+    state = {"inventory": [_inventory()], "requests": [], "powered": True, "number": 9}
+
+    def send(binding, method, path, *, range_id=None, **kwargs):
+        state["requests"].append((method, path, range_id))
+        assert range_id == BOUND
+        if path == "/api/v2/range/ansibleinventory":
+            return 200, state["inventory"].pop(0) if len(state["inventory"]) > 1 else state["inventory"][0]
+        raise AssertionError(path)
+
+    def read_range(binding):
+        return {"rangeID": BOUND, "rangeNumber": state["number"],
+                "VMs": [{"name": NODE, "proxmoxID": 207, "poweredOn": state["powered"]},
+                        {"name": f"{BOUND}-router-debian11-x64", "proxmoxID": 206, "poweredOn": True}]}
+
+    monkeypatch.setattr(RANGE, "_send", send)
+    monkeypatch.setattr(RANGE, "read_range", read_range)
+    monkeypatch.setattr(RANGE, "require_identity", lambda binding: {"userID": "SAGEAD"})
+    hosts = tmp_path / "known_hosts"
+    hosts.write_text("10.9.10.20 ssh-ed25519 AAAA\n")
+    hosts.chmod(0o600)
+    monkeypatch.setenv(RESET.KNOWN_HOSTS_VAR, str(hosts))
+    return state
+
+
+class Runner:
+    def __init__(self, stdout=b'{"ok": true, "failures": []}\n', code=0, stderr=b""):
+        self.calls, self.stdout, self.code, self.stderr = [], stdout, code, stderr
+
+    def __call__(self, argv, *, input, env, capture_output, timeout):
+        self.calls.append({"argv": argv, "input": input, "env": env})
+        return SimpleNamespace(returncode=self.code, stdout=self.stdout, stderr=self.stderr)
+
+
+def _binding():
+    return RANGE.load_binding()
+
+
+def test_the_node_address_comes_from_the_range_number_and_the_committed_config():
+    assert RESET.node_address(_binding(), {"rangeNumber": 9}) == "10.9.10.20"
+    with pytest.raises(RESET.TransportError):
+        RESET.node_address(_binding(), {"rangeNumber": None})
+
+
+def test_the_inventory_is_retried_while_it_lacks_host_variables(ludus):
+    ludus["inventory"] = [_inventory(False), _inventory(False), _inventory()]
+    waits = []
+    got = RESET.node_credential(_binding(), wait_host=900, sleep=waits.append, clock=lambda: 0.0)
+    assert got == ("10.9.10.20", "debian", SSH_PASS, SUDO_PASS) and waits == [60, 60]
+
+
+def test_an_inventory_that_never_regains_its_host_variables_runs_nothing(ludus):
+    ludus["inventory"] = [_inventory(False)]
+    runner = Runner()
+    with pytest.raises(RESET.TransportError, match="no host variables"):
+        RESET.run_on_node(_binding(), ["acl"], wait_host=0, runner=runner)
+    assert runner.calls == []
+
+
+def test_the_credentials_never_reach_a_command_line_and_output_is_redacted(ludus):
+    echoed = json.dumps({"ok": True, "failures": [], "note": f"saw {SUDO_PASS}"}).encode()
+    runner = Runner(stdout=echoed + b"\n", stderr=f"warning {SSH_PASS}".encode())
+    record = RESET.run_on_node(_binding(), ["acl", "--apply"], runner=runner)
+    call = runner.calls[0]
+    flat = " ".join(call["argv"])
+    assert SSH_PASS not in flat and SUDO_PASS not in flat
+    assert call["input"] == (SUDO_PASS + "\n").encode()
+    assert call["env"]["K3S_GUEST_SSH_PASS"] == SSH_PASS and "LUDUS_API_KEY" not in call["env"]
+    assert "StrictHostKeyChecking=yes" in call["argv"] and "PubkeyAuthentication=no" in call["argv"]
+    assert f"UserKnownHostsFile={os.environ[RESET.KNOWN_HOSTS_VAR]}" in call["argv"]
+    assert call["argv"][-2] == "debian@10.9.10.20"
+    serialized = json.dumps(record)
+    assert SSH_PASS not in serialized and SUDO_PASS not in serialized
+    assert record["result"]["note"] == "saw <redacted>" and record["node_vmid"] == 207
+
+
+def test_an_inventory_address_other_than_the_configs_runs_nothing(ludus):
+    ludus["number"] = 10
+    runner = Runner()
+    with pytest.raises(RESET.TransportError, match="node address"):
+        RESET.run_on_node(_binding(), ["acl"], runner=runner)
+    assert runner.calls == []
+
+
+def test_a_powered_off_node_runs_nothing(ludus):
+    ludus["powered"] = False
+    runner = Runner()
+    with pytest.raises(RESET.TransportError, match="powered off"):
+        RESET.run_on_node(_binding(), ["acl"], runner=runner)
+    assert runner.calls == [] and ludus["requests"] == []
+
+
+def test_a_missing_or_shared_known_hosts_file_runs_nothing(ludus, monkeypatch, tmp_path):
+    monkeypatch.delenv(RESET.KNOWN_HOSTS_VAR)
+    with pytest.raises(RESET.TransportError, match=RESET.KNOWN_HOSTS_VAR):
+        RESET.run_on_node(_binding(), ["acl"], runner=Runner())
+    loose = tmp_path / "loose"
+    loose.write_text("")
+    loose.chmod(0o666)
+    monkeypatch.setenv(RESET.KNOWN_HOSTS_VAR, str(loose))
+    with pytest.raises(RESET.TransportError, match="others cannot write"):
+        RESET.run_on_node(_binding(), ["acl"], runner=Runner())
+
+
+def test_a_node_answer_that_is_not_json_is_recorded_as_a_failure(ludus):
+    record = RESET.run_on_node(_binding(), ["acl"], runner=Runner(stdout=b"Traceback ...\n", code=1))
+    assert record["result"]["ok"] is False and record["exit_code"] == 1
+
+
+def _inner_script(remote):
+    encoded = re.search(r"echo ([A-Za-z0-9+/=]+) \| base64 -d", remote).group(1)
+    return base64.b64decode(encoded).decode()
+
+
+def test_the_remote_script_carries_the_module_unchanged_and_runs_it_with_its_arguments(tmp_path):
+    remote, sha = RESET.remote_command(["--help"])
+    assert remote.startswith("sudo -S -p '' bash -c '")
+    inner = _inner_script(remote)
+    assert "</dev/null" in inner
+    result = subprocess.run(["bash", "-c", inner], capture_output=True, text=True, timeout=60,
+                            env={"PATH": os.environ["PATH"], "TMPDIR": str(tmp_path)})
+    assert result.returncode == 0, result.stderr
+    assert "usage: k3s_node.py" in result.stdout and "reach --expect-target-uid UID" in result.stdout
+    assert list(tmp_path.iterdir()) == []
+    import hashlib
+    assert sha == hashlib.sha256((SCRIPTS / "k3s_node.py").read_bytes()).hexdigest()
+
+
+def test_arguments_with_shell_characters_reach_the_module_as_one_word(tmp_path):
+    baseline = json.dumps([["/host/a b", "tmpfs", "ro"], ["/host/'x'", "tmpfs", "ro"]])
+    inner = _inner_script(RESET.remote_command(["mounts", "--baseline-json", baseline])[0])
+    probe = inner.replace('python3 "$d/k3s_node.py"', 'python3 -c "import sys, json; print(json.dumps(sys.argv[1:]))"')
+    out = subprocess.run(["bash", "-c", probe], capture_output=True, text=True, timeout=60,
+                         env={"PATH": os.environ["PATH"], "TMPDIR": str(tmp_path)}).stdout
+    assert json.loads(out) == ["mounts", "--baseline-json", baseline]
+
+
+def test_another_range_id_is_refused_before_any_request(ludus, tmp_path, capsys):
+    code = RESET.main(["--range-id", "GOADf255df", "--record", str(tmp_path / "r.json"), "acl"])
+    assert code == 2 and ludus["requests"] == [] and not (tmp_path / "r.json").exists()
+
+
+@pytest.mark.parametrize("argv", [["acl", "--apply"], ["restart-ceded", "--target-uid", "u"]])
+def test_a_node_change_without_yes_sends_nothing(ludus, tmp_path, argv):
+    assert RESET.main(["--range-id", BOUND, "--record", str(tmp_path / "r.json"), *argv]) == 2
+    assert ludus["requests"] == []
+
+
+def test_an_existing_record_file_is_never_overwritten(ludus, tmp_path):
+    record = tmp_path / "r.json"
+    record.write_text("{}")
+    assert RESET.main(["--range-id", BOUND, "--record", str(record), "acl"]) == 2
+    assert record.read_text() == "{}" and ludus["requests"] == []
+
+
+def test_mounts_takes_the_baseline_from_a_restart_record(tmp_path):
+    record = tmp_path / "restart.json"
+    record.write_text(json.dumps({"result": {"baseline": [["/host", "ext4", "ro"]]}}))
+    args = SimpleNamespace(command="mounts", target_uid="u", baseline=str(record))
+    assert RESET.node_args_for(args) == ["mounts", "--expect-target-uid", "u", "--baseline-json",
+                                         '[["/host", "ext4", "ro"]]']
+    record.write_text(json.dumps({"result": {"baseline": None}}))
+    with pytest.raises(RESET.TransportError):
+        RESET.node_args_for(args)
