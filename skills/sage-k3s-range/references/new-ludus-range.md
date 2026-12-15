@@ -72,12 +72,13 @@ behavior the server does not have.
   the log tail with credential-like values redacted.
 - **Inventory addresses can be missing.** Ludus takes guest addresses from the QEMU agent; when it does not answer,
   the inventory IP is `null`. Do not guess an address; wait, or have the operator read the agent.
-- **The inventory can drop all host variables.** On 2026-12-13, about an hour after a good read, the range inventory
-  listed both hosts with no variables at all (no address, user or credential), on repeated reads, while `GET /range`
-  still showed the addresses; another range was deploying on the server at the time. A guest step scheduled for
-  later then could not run, and a measurement was lost. Do guest work while the inventory is good, and check the
-  inventory just before the step rather than assuming it; never fill the gap with a guessed or remembered
-  credential.
+- **Host variables sit on one group's entry, usually `running`.** The inventory lists each host under several groups
+  (the range ID, `<range>_linux_endpoints`, `debian`, `running`, ...) and puts its variables (address, user,
+  passwords) on only one of those entries; the others are empty dicts. Ansible merges them; a reader that looks only
+  under `children[<range ID>]` sees "no host variables". On 2026-12-13 that misreading was taken for Ludus dropping
+  the variables, and a rotation measurement was lost; on 2026-12-15 it cost 20 minutes of retries before the
+  merged read worked on the first try. Merge the host's entries across every group of the bound range's inventory,
+  then check the address; never fill a gap with a guessed or remembered credential.
 - **What a repaired router looks like.** On range 18 (2026-12-13), the repair took the router to `systemd`
   247.3-7+deb11u8 with no version mismatch, and the retried deploy built the router and a Debian 12 node in about
   two minutes (`SUCCESS`).
@@ -88,6 +89,10 @@ behavior the server does not have.
   `SSH_ASKPASS` with a dedicated `known_hosts`, and send the sudo password on stdin to `sudo -S`, never in a command
   line, file or log. Run root scripts from a remote temp file with stdin closed, so no command can read the sudo
   password. Guest credentials are template defaults: treat them as range-local, never as secret-free.
+- **Root cannot follow a non-root pod's token links.** A pod with `runAsUser` gets its projected `token` and `..data`
+  links owned by that uid inside the 1777 volume directory, and `fs.protected_symlinks=1` stops even root from
+  following them (`open ...: permission denied`). A root evaluator reads such a token through the resolved path,
+  `readlink -f <volume>/token`. On 2026-12-15 this cost one rerun of a measurement.
 - **The Debian 12 server template has no `curl`.** Install it (and `ca-certificates`) before downloading anything,
   and check every download's SHA-256 against a value fetched separately on the dev VM.
 - **Template user IDs.** The template's login user is uid 1000. A pod or service that runs as uid 1000 and sees
