@@ -99,6 +99,10 @@ behavior the server does not have.
   the host filesystem reads that user's private files; pick an unused uid for fixtures.
 - **Keep what a failed write said.** Record the HTTP status and Ludus's error text for every failed change; a lost
   error text has cost a whole revision before.
+- **Ludus 2.0.6 does not report a role's scope.** `GET /api/v2/ansible` answers rows of `name`, `version` and `type`
+  only; the `global` field the current client shows comes from later servers. A readback can confirm that the role
+  is listed once for the user, not that the install stayed in user scope. On 2026-12-15 a readback that required
+  `global: false` refused a role it had just installed, and the install was run a second time.
 - **Read Ludus's schema and client, not its web pages.** The documentation site renders in the browser, so a fetch
   of a page returns an empty shell or 404. The range-config keys are in `https://docs.ludus.cloud/schemas/range-config.json`,
   and request shapes (role upload, deploy body, query parameters) are in the client source, `ludus-client/cmd/` and
