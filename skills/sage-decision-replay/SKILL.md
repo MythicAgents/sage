@@ -76,6 +76,14 @@ seeded spot-check sheet of `rule`-basis labels for the operator.
    strictly between 0.2 and 0.8), and `depth --core core.json --k-core 16 --k-other 3` gives each item its repeats.
    `score.py run --depth depth.json` sends each item its own depth per arm; `--retry-unscorable` re-sends only keys
    whose rows are all unscorable (the failed rows stay and count toward the ceiling).
+   **Choosing the depth.** A three-sample pilot cannot tell a varying item from a saturated one: an item that passes
+   90% of the time reads 3 of 3 in 73% of pilots. A 16/3 split from such a pilot leaves most of the A/A's noise on
+   the items at three samples. Size an A/A from a projection that draws each item's rate from a prior fitted across
+   all items, so that an item unanimous in a few samples still carries variance, and run it through `analyze.paired`
+   and `analyze.mde`. Use one depth for every item (`score.py run --k N`, `verify --k N`) unless that projection
+   shows an uneven allocation does as well. (Learned 2026-12-15: a 16/3 A/A on 582 items measured an MDE of 2.21
+   points against a 1.6 target, after a projection from point rates had given 1.23. It cost a paid pilot and A/A
+   of about US$36 and a day. Projected with a fitted prior, 16 on every item gives a median of about 1.28.)
 4. `rescore` re-judges every stored sample's raw response with today's scorer (a changed verdict fails it; it is
    the recorded positive control). `verify` reads the did-it-run gate first (the same items in both arms, complete
    scorable output at the declared depth, one scorable row per key, the pinned model, provider, served backend and
