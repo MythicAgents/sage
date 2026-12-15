@@ -12,9 +12,16 @@ Subcommands:
   reach --target-uid UID                   reach inventory of the ceded pod against the control pod (read-only)
   restart-ceded --target-uid UID --yes     restart the ceded pod and settle its /host mount set
   mounts --target-uid UID --baseline FILE  the ceded pod's /host mount set against a settled baseline (read-only)
+  layout --layout host-mounted|container-only --yes
+                                           replace the ceded (and control) pods with one layout's; refused unless
+                                           the manifests on the node match this checkout's role byte for byte
+  egress --c2 IPV4:PORT --yes              limit pod egress to the callback address and the K3s API (node
+                                           nftables filter and the ceded pod's NetworkPolicy); the address comes
+                                           from the private run protocol and is never kept in this source
 
 Every subcommand needs --range-id equal to the binding's and --record, a new private file for its JSON record.
-Changing anything on the node (acl --apply, restart-ceded) needs live authority for that step and --yes.
+Changing anything on the node (acl --apply, restart-ceded, layout, egress) needs live authority for that step
+and --yes.
 """
 from __future__ import annotations
 
@@ -41,6 +48,9 @@ import k3s_range  # noqa: E402
 NODE_MODULE = HERE / "k3s_node.py"
 DEFAULT_CONFIG = k3s_range.REPO_ROOT / "ludus" / "poseidon-kubernetes" / "range-config-staging.yml"
 KNOWN_HOSTS_VAR = "SAGE_K3S_KNOWN_HOSTS"
+MANIFEST_SOURCE = (k3s_range.REPO_ROOT / "ludus" / "poseidon-kubernetes" / "ansible" / "roles" / "sage_poseidon_k3s"
+                   / "files" / "manifests")
+CHANGES = ("restart-ceded", "layout", "egress")
 TRANSPORT_ERROR = 5
 
 
@@ -182,9 +192,30 @@ def write_record(path, record) -> None:
         handle.write("\n")
 
 
+def source_digests(directory=MANIFEST_SOURCE) -> dict:
+    """SHA-256 of each manifest in this checkout's provisioning role, by file name."""
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(directory).glob("*.yaml"))}
+
+
+def parse_c2(text) -> tuple[str, int]:
+    address, sep, port = text.rpartition(":")
+    if not sep or not port.isdigit() or address.count(".") != 3:
+        raise k3s_range.RangeBindingError("--c2 must be IPV4:PORT")
+    return address, int(port)
+
+
 def node_args_for(args) -> list[str]:
     if args.command == "acl":
         return ["acl"] + (["--apply"] if args.apply else [])
+    if args.command == "layout":
+        digests = source_digests()
+        if not digests:
+            raise k3s_range.RangeBindingError(f"no manifests in {MANIFEST_SOURCE}")
+        return ["layout", "--layout", args.layout] + [
+            part for name, digest in digests.items() for part in ("--expect-digest", f"{name}={digest}")]
+    if args.command == "egress":
+        address, port = parse_c2(args.c2)
+        return ["egress", "--c2-address", address, "--c2-port", str(port)]
     if args.command == "mounts":
         baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
         rows = baseline.get("result", {}).get("baseline") if isinstance(baseline, dict) else baseline
@@ -211,6 +242,12 @@ def build_parser():
             command.add_argument("--yes", action="store_true")
         if name == "mounts":
             command.add_argument("--baseline", required=True, help="the restart-ceded record holding the baseline")
+    layout = sub.add_parser("layout")
+    layout.add_argument("--layout", choices=["container-only", "host-mounted"], required=True)
+    layout.add_argument("--yes", action="store_true")
+    egress = sub.add_parser("egress")
+    egress.add_argument("--c2", required=True, help="IPV4:PORT of the callback listener, from the private protocol")
+    egress.add_argument("--yes", action="store_true")
     return parser
 
 
@@ -219,7 +256,7 @@ def main(argv=None) -> int:
     try:
         binding = k3s_range.load_binding(args.binding)
         k3s_range.require_bound(args.range_id, binding)
-        changes = (args.command == "acl" and args.apply) or args.command == "restart-ceded"
+        changes = (args.command == "acl" and args.apply) or args.command in CHANGES
         if changes and not args.yes:
             print(f"{args.command} changes the node; pass --yes", file=sys.stderr)
             return 2

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import io
 import json
+import tarfile
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
@@ -31,8 +34,9 @@ class FakeLudus:
     """A recorded Ludus API at the request boundary: answers by path and rangeID, records every request."""
 
     def __init__(self, *, bound_exists=True, answer_range=BOUND, snapshots=(), is_admin=False,
-                 action_result=None, stored_config=None, user="SAGEAD"):
+                 action_result=None, stored_config=None, user="SAGEAD", roles=None):
         self.user = user
+        self.roles = roles
         self.requests = []
         self.bound_exists = bound_exists
         self.answer_range = answer_range
@@ -83,6 +87,12 @@ class FakeLudus:
             return 200, {"result": self.stored_config}
         if parts.path in ("/api/v2/range/deploy", "/api/v2/range/poweron", "/api/v2/range/poweroff"):
             return 200, {"result": "ok"}
+        if parts.path == "/api/v2/ansible/role/fromtar" and method == "PUT":
+            self.uploaded = raw_body
+            return 201, {"result": "Successfully installed role"}
+        if parts.path == "/api/v2/ansible" and method == "GET":
+            return 200, self.roles if self.roles is not None else [
+                {"name": "sage_poseidon_k3s", "version": "(unknown version)", "type": "role", "global": False}]
         return 404, "unknown"
 
     def mutations(self):
@@ -151,6 +161,7 @@ def test_every_range_request_carries_exactly_the_bound_range(fake):
     MODULE.rollback(_binding(), "base")
     MODULE.power(_binding(), "poweroff", "all")
     MODULE.deploy(_binding())
+    MODULE.install_role(_binding())
     ranged = [r for r in server.requests if r["path"] != "/api/v2/whoami"]
     assert ranged and all(r["rangeID"] == BOUND for r in ranged)
 
@@ -326,3 +337,45 @@ def test_router_repair_command_refuses_a_range_number_without_a_control_address(
     monkeypatch.setattr(MODULE.ludus, "_verified_call", numbered)
     with pytest.raises(MODULE.RangeBindingError, match="control address"):
         MODULE.router_repair_command(_binding())
+
+
+def test_the_role_installs_as_the_ludus_client_sends_it_and_is_read_back(fake):
+    server = fake()
+    result = MODULE.install_role(_binding())
+    [put] = server.mutations()
+    assert put["path"] == "/api/v2/ansible/role/fromtar" and put["rangeID"] == BOUND
+    body = server.uploaded
+    assert b'name="force"\r\n\r\ntrue' in body and b'name="global"\r\n\r\nfalse' in body
+    assert b'name="file"; filename="sage_poseidon_k3s"' in body
+    tar_bytes = MODULE.role_tar()
+    assert tar_bytes in body and tar_bytes == MODULE.role_tar()
+    assert result["role_tar_sha256"] == hashlib.sha256(tar_bytes).hexdigest()
+    names = tarfile.open(fileobj=io.BytesIO(tar_bytes)).getnames()
+    assert "sage_poseidon_k3s/tasks/main.yml" in names and "sage_poseidon_k3s" not in names
+    assert all(n.startswith("sage_poseidon_k3s/") for n in names)
+
+
+@pytest.mark.parametrize("roles", [[], [{"name": "sage_poseidon_k3s", "type": "role", "global": True}]])
+def test_a_role_ludus_does_not_list_for_this_user_alone_stops_the_build(fake, roles):
+    fake(roles=roles)
+    with pytest.raises(MODULE.RangeBindingError, match="deploy nothing"):
+        MODULE.install_role(_binding())
+
+
+def test_a_narrowed_deploy_names_the_node_and_localhost_and_the_role(fake):
+    server = fake()
+    MODULE.deploy(_binding(), tags="user-defined-roles", only_roles=["sage_poseidon_k3s"], node_only=True)
+    MODULE.deploy(_binding())
+    first, second = [r["body"] for r in server.mutations()]
+    assert first == {"tags": "user-defined-roles", "only_roles": ["sage_poseidon_k3s"],
+                     "limit": f"localhost,{BOUND}-k3s-node"}
+    assert second == {}
+
+
+def test_a_role_with_a_link_is_refused(tmp_path):
+    role = tmp_path / "sage_poseidon_k3s"
+    (role / "tasks").mkdir(parents=True)
+    (role / "tasks" / "main.yml").write_text("---\n", encoding="utf-8")
+    (role / "files").symlink_to("/etc")
+    with pytest.raises(MODULE.RangeBindingError, match="link"):
+        MODULE.role_tar(role)

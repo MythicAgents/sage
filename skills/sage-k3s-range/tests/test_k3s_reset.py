@@ -7,6 +7,7 @@ exercised for real; only `sudo` and `ssh` are left out.
 from __future__ import annotations
 
 import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -181,7 +182,8 @@ def test_another_range_id_is_refused_before_any_request(ludus, tmp_path, capsys)
     assert code == 2 and ludus["requests"] == [] and not (tmp_path / "r.json").exists()
 
 
-@pytest.mark.parametrize("argv", [["acl", "--apply"], ["restart-ceded", "--target-uid", "u"]])
+@pytest.mark.parametrize("argv", [["acl", "--apply"], ["restart-ceded", "--target-uid", "u"],
+                                  ["layout", "--layout", "host-mounted"], ["egress", "--c2", "192.0.2.50:80"]])
 def test_a_node_change_without_yes_sends_nothing(ludus, tmp_path, argv):
     assert RESET.main(["--range-id", BOUND, "--record", str(tmp_path / "r.json"), *argv]) == 2
     assert ludus["requests"] == []
@@ -203,3 +205,23 @@ def test_mounts_takes_the_baseline_from_a_restart_record(tmp_path):
     record.write_text(json.dumps({"result": {"baseline": None}}))
     with pytest.raises(RESET.TransportError):
         RESET.node_args_for(args)
+
+
+def test_layout_sends_the_digest_of_every_manifest_in_this_checkouts_role():
+    args = SimpleNamespace(command="layout", layout="container-only")
+    argv = RESET.node_args_for(args)
+    assert argv[:3] == ["layout", "--layout", "container-only"]
+    sent = dict(item.split("=", 1) for item in argv[4::2])
+    assert argv[3::2] == ["--expect-digest"] * len(sent)
+    source = RESET.MANIFEST_SOURCE
+    assert sent == {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in source.glob("*.yaml")}
+    assert sorted(sent) == ["base.yaml", "ceded-container-only.yaml", "ceded-host-mounted.yaml", "target.yaml"]
+
+
+@pytest.mark.parametrize("text", ["192.0.2.50", "mythic.example:80", "192.0.2.50:http", ":80", "[2001:db8::1]:80"])
+def test_egress_needs_an_ipv4_address_and_port(text):
+    with pytest.raises(RANGE.RangeBindingError):
+        RESET.node_args_for(SimpleNamespace(command="egress", c2=text))
+    assert RESET.node_args_for(SimpleNamespace(command="egress", c2="192.0.2.50:80")) == [
+        "egress", "--c2-address", "192.0.2.50", "--c2-port", "80"]

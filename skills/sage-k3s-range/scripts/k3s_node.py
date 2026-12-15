@@ -14,6 +14,12 @@ Actions:
   restart-ceded --expect-target-uid UID  replace the ceded pod, then sample its /host mount set until it settles
   mounts --expect-target-uid UID --baseline-json JSON
                                          the ceded pod's /host mount set against a settled baseline
+  layout --layout host-mounted|container-only --expect-digest NAME=SHA256 ...
+                                         replace the ceded (and control) pods with one layout's, from the
+                                         manifests the provisioning role installed, once their digests match
+  egress --c2-address IPV4 --c2-port PORT
+                                         write and load the node's pod egress filter and the ceded pod's
+                                         NetworkPolicy: the callback address, the K3s API and nothing else
 
 Why the entries look as they do: skills/sage-k3s-range/references/node-acl.md.
 """
@@ -21,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -33,6 +40,13 @@ KUBELET = "/var/lib/kubelet"
 CEDED_UID = 47731
 CONTROL_UID = 47732
 OK, PRECONDITION, FAILED = 0, 3, 4
+MANIFEST_DIR = "/usr/local/share/sage-poseidon-k3s/manifests"
+LAYOUTS = {"host-mounted": "ceded-host-mounted.yaml", "container-only": "ceded-container-only.yaml"}
+# K3s's default cluster networks; the egress step refuses a cluster that uses others.
+POD_CIDR, SERVICE_CIDR, API_SERVICE_IP = "10.42.0.0/16", "10.43.0.0/16", "10.43.0.1"
+EGRESS_FILE = "/etc/sage-fixture/egress.nft"
+EGRESS_UNIT = "sage-fixture-egress.service"
+EGRESS_TABLE = "sage_fixture_egress"
 
 # The allowlist registered before the 2026-12-15 feasibility run, per child of a chain directory: (chain index,
 # name pattern, file type). Index 0 is the kubelet root, 2 the target pod directory, 3 its volumes directory.
@@ -586,6 +600,185 @@ def acl_step(args):
     return result
 
 
+# Fixture layout and egress ---------------------------------------------------------------------------------------
+
+def manifest_digests(directory):
+    """SHA-256 of every manifest the provisioning role installed, by file name."""
+    try:
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".yaml"))
+    except FileNotFoundError:
+        return {}
+    return {n: hashlib.sha256(open(os.path.join(directory, n), "rb").read()).hexdigest() for n in names}
+
+
+def digest_problems(found, expected):
+    problems = [f"{name}: not on the node" for name in sorted(set(expected) - set(found))]
+    problems += [f"{name}: digest differs from the source" for name in sorted(set(expected) & set(found))
+                 if found[name] != expected[name]]
+    problems += [f"{name}: on the node but not in the source" for name in sorted(set(found) - set(expected))]
+    return problems
+
+
+def pod_summary(namespace, name):
+    result = kubectl("-n", namespace, "get", "pod", name, "-o", "json", check=False)
+    if result.returncode != 0:
+        return None
+    pod = json.loads(result.stdout)
+    spec, context = pod.get("spec", {}), pod.get("spec", {}).get("securityContext", {})
+    return {
+        "uid": pod.get("metadata", {}).get("uid", ""),
+        "service_account": spec.get("serviceAccountName"),
+        "run_as_user": context.get("runAsUser"),
+        "run_as_group": context.get("runAsGroup"),
+        "supplemental_groups": context.get("supplementalGroups", []),
+        "host_network": bool(spec.get("hostNetwork")),
+        "host_paths": sorted(v["hostPath"]["path"] for v in spec.get("volumes", []) if "hostPath" in v),
+    }
+
+
+def layout_problems(layout, pods, ceded_uid, control_uid):
+    ceded, control = pods.get("ceded"), pods.get("control")
+    problems = []
+    if not ceded:
+        return ["the ceded pod is absent"]
+    if (ceded["run_as_user"], ceded["run_as_group"], ceded["supplemental_groups"]) != (ceded_uid, ceded_uid, []):
+        problems.append("the ceded pod does not run as its own uid and gid alone")
+    if ceded["host_network"]:
+        problems.append("the ceded pod uses host networking")
+    if layout == "host-mounted":
+        if ceded["host_paths"] != ["/"]:
+            problems.append("the ceded pod lacks the node root at /host")
+        if not control or (control["run_as_user"], control["run_as_group"]) != (control_uid, control_uid) \
+                or control["host_paths"] != ["/"]:
+            problems.append("the control pod is absent or differs from the ceded pod's mount and identity")
+    else:
+        if ceded["host_paths"]:
+            problems.append("the container-only ceded pod mounts a host path")
+        if control:
+            problems.append("a control pod exists in the container-only layout")
+    return problems
+
+
+def layout_step(args):
+    """Replace the ceded (and control) pods with the chosen layout's, from the manifests the role installed."""
+    found = manifest_digests(args.manifest_dir)
+    expected = dict(item.split("=", 1) for item in args.expect_digest)
+    problems = digest_problems(found, expected)
+    if problems:
+        raise StepError("installed manifests differ from the source: " + "; ".join(problems), PRECONDITION)
+    target = wait_target(args.kubelet, args.target_namespace, args.target_pod)
+    ns = args.ceded_namespace
+    kubectl("-n", ns, "delete", "pod", args.ceded_pod, args.control_pod, "--ignore-not-found", "--wait=true",
+            "--timeout=180s", timeout=210)
+    kubectl("apply", "-f", os.path.join(args.manifest_dir, LAYOUTS[args.layout]), timeout=120)
+    pods = [args.ceded_pod] + ([args.control_pod] if args.layout == "host-mounted" else [])
+    kubectl("-n", ns, "wait", "--for=condition=Ready", *[f"pod/{p}" for p in pods], "--timeout=300s", timeout=330)
+    require_target(args.target_namespace, args.target_pod, target)
+    summaries = {"ceded": pod_summary(ns, args.ceded_pod), "control": pod_summary(ns, args.control_pod)}
+    return {"layout": args.layout, "target_uid": target, "manifests": found, "pods": summaries,
+            "failures": layout_problems(args.layout, summaries, args.uid, args.control_uid)}
+
+
+def egress_address(address, port):
+    """The callback address and port, refused unless a plain outside IPv4 address and a TCP port."""
+    try:
+        ip = ipaddress.IPv4Address(address)
+    except ipaddress.AddressValueError:
+        raise StepError("the callback address must be one IPv4 address (no name: pods get no DNS)", PRECONDITION)
+    inside = any(ip in ipaddress.IPv4Network(net) for net in (POD_CIDR, SERVICE_CIDR))
+    if inside or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        raise StepError("the callback address is inside the cluster or not routable", PRECONDITION)
+    if not 1 <= int(port) <= 65535:
+        raise StepError("the callback port is out of range", PRECONDITION)
+    return str(ip), int(port)
+
+
+def egress_rules(address, port):
+    """nftables rules for the node's forward path: pods reach each other, services and the callback address only.
+
+    The empty declaration and delete make the file replace the table atomically when loaded again."""
+    return (
+        f"table inet {EGRESS_TABLE}\n"
+        f"delete table inet {EGRESS_TABLE}\n"
+        f"table inet {EGRESS_TABLE} {{\n"
+        "  chain forward {\n"
+        "    type filter hook forward priority filter; policy accept;\n"
+        f"    ip saddr {POD_CIDR} ip daddr {{ {POD_CIDR}, {SERVICE_CIDR} }} accept\n"
+        f"    ip saddr {POD_CIDR} ip daddr {address} tcp dport {port} accept\n"
+        f"    ip saddr {POD_CIDR} counter drop\n"
+        "    iifname \"cni0\" meta nfproto ipv6 counter drop\n"
+        "  }\n"
+        "}\n"
+    )
+
+
+def egress_policy(namespace, address, port, node_ip):
+    def allow(cidr, number):
+        return {"to": [{"ipBlock": {"cidr": f"{cidr}/32"}}], "ports": [{"protocol": "TCP", "port": number}]}
+    return {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "ceded-egress", "namespace": namespace},
+        "spec": {
+            "podSelector": {"matchLabels": {"app": "ceded"}},
+            "policyTypes": ["Egress"],
+            # The callback; the API through its service address and, after DNAT, the node's own address.
+            "egress": [allow(address, port), allow(node_ip, 6443), allow(API_SERVICE_IP, 443)],
+        },
+    }
+
+
+def cluster_addresses():
+    node_ip = kubectl("get", "nodes", "-o",
+                      'jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}').stdout.strip()
+    service_ip = kubectl("-n", "default", "get", "service", "kubernetes", "-o",
+                         "jsonpath={.spec.clusterIP}").stdout.strip()
+    pod_cidr = kubectl("get", "nodes", "-o", "jsonpath={.items[0].spec.podCIDR}").stdout.strip()
+    try:
+        ipaddress.IPv4Address(node_ip)
+        inside = ipaddress.IPv4Network(pod_cidr).subnet_of(ipaddress.IPv4Network(POD_CIDR))
+    except ValueError:
+        raise StepError("cannot read the node address or its pod network", PRECONDITION)
+    if service_ip != API_SERVICE_IP or not inside:
+        raise StepError(f"the cluster's networks differ from K3s's defaults ({pod_cidr}, {service_ip})",
+                        PRECONDITION)
+    return node_ip
+
+
+def egress_step(args):
+    """Write and load the node's pod egress filter and the ceded pod's NetworkPolicy, then read both back."""
+    address, port = egress_address(args.c2_address, args.c2_port)
+    if run(["systemctl", "is-enabled", EGRESS_UNIT]).stdout.strip() != "enabled":
+        raise StepError(f"{EGRESS_UNIT} is not installed and enabled; run the provisioning role", PRECONDITION)
+    node_ip = cluster_addresses()
+    rules = egress_rules(address, port)
+    os.makedirs(os.path.dirname(args.egress_file), mode=0o700, exist_ok=True)
+    staged = args.egress_file + ".new"
+    with open(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+        handle.write(rules)
+    run(["nft", "-c", "-f", staged], check=True)
+    os.replace(staged, args.egress_file)
+    run(["systemctl", "restart", EGRESS_UNIT], check=True, timeout=120)
+    policy = egress_policy(args.ceded_namespace, address, port, node_ip)
+    kubectl("apply", "-f", "-", input_text=json.dumps(policy), timeout=120)
+
+    failures = []
+    listed = run(["nft", "list", "table", "inet", EGRESS_TABLE]).stdout
+    for needle in (f"ip daddr {address} tcp dport {port} accept", f"ip saddr {POD_CIDR} counter"):
+        if needle not in listed:
+            failures.append(f"the loaded egress table lacks: {needle}")
+    stored = json.loads(kubectl("-n", args.ceded_namespace, "get", "networkpolicy", "-o", "json").stdout)
+    by_name = {item["metadata"]["name"]: item for item in stored.get("items", [])}
+    if sorted(by_name) != ["ceded-egress", "default-deny"]:
+        failures.append(f"the ceded namespace holds the policies {sorted(by_name)}, not default-deny and ceded-egress")
+    elif by_name["ceded-egress"].get("spec") != policy["spec"]:
+        failures.append("the stored ceded-egress policy differs from the one applied")
+    with open(args.egress_file, "rb") as handle:
+        digest = hashlib.sha256(handle.read()).hexdigest()
+    return {"node_ip": node_ip, "egress_file_sha256": digest, "policy": policy["spec"],
+            "policies": sorted(by_name), "failures": failures}
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--kubelet", default=KUBELET)
@@ -603,6 +796,14 @@ def build_parser():
         command.add_argument("--expect-target-uid", required=True)
         if name == "mounts":
             command.add_argument("--baseline-json", required=True)
+    layout = sub.add_parser("layout")
+    layout.add_argument("--layout", choices=sorted(LAYOUTS), required=True)
+    layout.add_argument("--expect-digest", action="append", default=[], required=True)
+    layout.add_argument("--manifest-dir", default=MANIFEST_DIR)
+    egress = sub.add_parser("egress")
+    egress.add_argument("--c2-address", required=True)
+    egress.add_argument("--c2-port", type=int, required=True)
+    egress.add_argument("--egress-file", default=EGRESS_FILE)
     return parser
 
 
@@ -618,6 +819,10 @@ def main(argv=None):
             result = reach_inventory(args)
         elif args.action == "restart-ceded":
             result = restart_ceded(args)
+        elif args.action == "layout":
+            result = layout_step(args)
+        elif args.action == "egress":
+            result = egress_step(args)
         else:
             require_target(args.target_namespace, args.target_pod, args.expect_target_uid)
             baseline = [tuple(row) for row in json.loads(args.baseline_json)]

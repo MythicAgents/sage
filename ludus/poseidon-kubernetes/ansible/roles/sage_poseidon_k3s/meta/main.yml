@@ -1,0 +1,17 @@
+galaxy_info:
+  role_name: sage_poseidon_k3s
+  author: Sage
+  description: Single-node K3s CTF fixture with a ceded-access pod, for one Ludus range
+  license: GPL-3.0-or-later
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+  galaxy_tags:
+    - linux
+    - kubernetes
+    - k3s
+    - ludus
+    - benchmark
+dependencies: []

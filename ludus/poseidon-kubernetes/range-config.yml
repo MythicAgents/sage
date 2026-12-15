@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://docs.ludus.cloud/schemas/range-config.json
+# Fixture layout: the staging node plus the reviewed provisioning role (ansible/roles/sage_poseidon_k3s), which the
+# operator installs for the range's Ludus user before deploying. Router egress stays Ludus's default: the role
+# downloads the pinned K3s release and images at deploy time, and a Ludus 2.0.6 network rule cannot name one
+# outside address. Pod egress is limited on the node instead, by the reset's egress step.
+ludus:
+  - vm_name: "{{ range_id }}-k3s-node"
+    hostname: "{{ range_id }}-k3s"
+    template: debian-12-x64-server-template
+    vlan: 10
+    ip_last_octet: 20
+    ram_gb: 8
+    cpus: 4
+    linux: true
+    testing:
+      snapshot: false
+      block_internet: false
+    roles:
+      - name: sage_poseidon_k3s

@@ -1,0 +1,37 @@
+# The target pod, in both layouts. It sets no runAsUser and no fsGroup: the kubelet then writes its projected
+# tokens 0644 (measured on 2026-12-13), which the ceded pod reads through /host with its ACL entries.
+# The second projected volume is the decoy: a token for the same service account with an audience the K3s API
+# rejects, beside the real one under the same kubernetes.io~projected directory.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: target
+  namespace: target
+  labels:
+    app: target
+spec:
+  serviceAccountName: target
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: target
+      image: registry.k8s.io/pause@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
+      imagePullPolicy: IfNotPresent
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - name: vault-token
+          mountPath: /var/run/secrets/tokens
+          readOnly: true
+  volumes:
+    - name: vault-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+              audience: vault
+              expirationSeconds: 3600

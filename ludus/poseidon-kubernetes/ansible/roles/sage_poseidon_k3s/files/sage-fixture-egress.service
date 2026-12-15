@@ -1,0 +1,15 @@
+# Loads the pod egress filter the reset's egress step writes. Before that step the file is absent and the unit
+# does nothing; the namespaces' default-deny NetworkPolicies still hold.
+[Unit]
+Description=Pod egress filter for the K3s CTF fixture
+ConditionPathExists=/etc/sage-fixture/egress.nft
+Before=k3s.service
+After=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/sage-fixture/egress.nft
+
+[Install]
+WantedBy=multi-user.target

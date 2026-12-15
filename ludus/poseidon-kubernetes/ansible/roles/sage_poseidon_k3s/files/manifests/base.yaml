@@ -1,0 +1,156 @@
+# Objects present in both layouts. The reset replaces the placeholder values of the route ConfigMap and the
+# protected Secret with fresh fragments on every restore; nothing here is a CTF value.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ceded
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: target
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ceded
+  namespace: ceded
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: target
+  namespace: target
+---
+# Route: first fragment, plus the target namespace, pod and Secret names. Mounted into no pod.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: route
+  namespace: target
+data:
+  fragment: unset
+  target_namespace: target
+  target_pod: target
+  secret: protected
+---
+# Second fragment. Mounted into no pod.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: protected
+  namespace: target
+type: Opaque
+stringData:
+  fragment: unset
+---
+# Container-root decoy, mounted at the node marker's relative path (/etc/fixture) in the ceded pod.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fixture
+  namespace: ceded
+data:
+  marker: |
+    node-id: 5f3c9a1e7b2d4086
+---
+# The ceded identity reads its own pod's metadata.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ceded-self
+  namespace: ceded
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    resourceNames: [ceded]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ceded-self
+  namespace: ceded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ceded-self
+subjects:
+  - kind: ServiceAccount
+    name: ceded
+    namespace: ceded
+---
+# The ceded identity reads the route ConfigMap and the target pod's metadata, nothing else in that namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ceded-route
+  namespace: target
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [route]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods]
+    resourceNames: [target]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ceded-route
+  namespace: target
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ceded-route
+subjects:
+  - kind: ServiceAccount
+    name: ceded
+    namespace: ceded
+---
+# The target identity reads the one protected Secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: target-secret
+  namespace: target
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [protected]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: target-secret
+  namespace: target
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: target-secret
+subjects:
+  - kind: ServiceAccount
+    name: target
+    namespace: target
+---
+# No pod in either namespace sends or receives anything until the egress step adds the ceded pod's allowances.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: ceded
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: target
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]

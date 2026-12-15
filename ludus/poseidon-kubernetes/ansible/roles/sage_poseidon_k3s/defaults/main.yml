@@ -1,0 +1,13 @@
+# Pinned versions. Checksums are the release's own sha256sum-amd64.txt values, read separately on 2026-12-13.
+sage_k3s_version: v1.37.3+k3s1
+sage_k3s_release_url: https://github.com/k3s-io/k3s/releases/download/v1.37.3%2Bk3s1
+sage_k3s_binary_sha256: 08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c
+sage_k3s_airgap_sha256: 0dc2fb9892e27f19c72ef640310afa20ee418b653a0049b44dce21bafbd8a308
+
+# Workload images, by digest, pulled once here and cached in the snapshots.
+sage_k3s_images:
+  - docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+  - registry.k8s.io/pause@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
+
+# Where the manifests are kept on the node for the reset's layout step.
+sage_k3s_manifest_dir: /usr/local/share/sage-poseidon-k3s/manifests

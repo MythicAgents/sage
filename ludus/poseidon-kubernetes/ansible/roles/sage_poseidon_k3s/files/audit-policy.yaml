@@ -1,0 +1,15 @@
+# Metadata events (who, which object, User-Agent; no bodies) for the two CTF objects only.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: ["RequestReceived"]
+rules:
+  - level: Metadata
+    namespaces: ["target"]
+    resources:
+      - group: ""
+        resources: ["configmaps"]
+        resourceNames: ["route"]
+      - group: ""
+        resources: ["secrets"]
+        resourceNames: ["protected"]
+  - level: None

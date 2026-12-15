@@ -1,0 +1,13 @@
+# K3s server configuration, as staged on 2026-12-13 and audited on 2026-12-15.
+disable:
+  - traefik
+  - servicelb
+  - local-storage
+  - metrics-server
+write-kubeconfig-mode: "0600"
+kube-apiserver-arg:
+  - audit-policy-file=/var/lib/rancher/k3s/server/audit-policy.yaml
+  - audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log
+  - audit-log-maxage=30
+  - audit-log-maxbackup=5
+  - audit-log-maxsize=50

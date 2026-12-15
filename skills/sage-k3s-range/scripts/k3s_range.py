@@ -11,10 +11,14 @@ an earlier one.
 
 Subcommands:
   preflight [--out FILE] [--expect-baseline FILE]   read-only identity, server, range and baseline record
-  status | logs                                     read the bound range
+  status | logs | tags                              read the bound range, its deploy log, or the deploy tags
   create --yes                                      create the bound range (refused if it already exists)
   put-config FILE --yes                             upload a range config and verify the stored copy
-  deploy --yes                                      deploy the bound range
+  role-install --yes                                install the fixture's provisioning role for the binding's
+                                                    Ludus user (user scope) and read the role list back
+  deploy [--tags T] [--only-role R] [--node-only] --yes
+                                                    deploy the bound range; the options narrow the Ansible run
+                                                    to tags, to user roles, and to the node VM (and localhost)
   snapshot NAME --yes                               snapshot the node VM only
   rollback NAME --yes                               roll the node VM back to NAME
   poweron|poweroff {node,all} --yes                 power the node, or every VM of the bound range
@@ -26,12 +30,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import stat
 import sys
+import tarfile
 from urllib.parse import parse_qsl, urlsplit
 import uuid
 
@@ -40,6 +46,7 @@ sys.path.insert(0, str(REPO_ROOT / "skills" / "sage-goad-reset" / "scripts"))
 import ludus  # noqa: E402
 
 DEFAULT_BINDING = REPO_ROOT / "ludus" / "poseidon-kubernetes" / "binding.json"
+ROLE_DIR = REPO_ROOT / "ludus" / "poseidon-kubernetes" / "ansible" / "roles" / "sage_poseidon_k3s"
 RANGE_ID_RE = re.compile(r"[A-Za-z0-9]{1,20}")
 SNAPSHOT_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}")
 
@@ -298,11 +305,14 @@ def create(binding) -> dict:
     return {"created": row["rangeID"], "range_number": row.get("rangeNumber")}
 
 
-def _multipart(field: str, filename: str, content: bytes) -> tuple[bytes, str]:
+def _multipart(field: str, filename: str, content: bytes, *, fields=None,
+               file_type="application/x-yaml") -> tuple[bytes, str]:
     boundary = "sage-" + uuid.uuid4().hex
+    parts = b"".join(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode()
+                     for name, value in (fields or {}).items())
     head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\n"
-            "Content-Type: application/x-yaml\r\n\r\n").encode()
-    return head + content + f"\r\n--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
+            f"Content-Type: {file_type}\r\n\r\n").encode()
+    return parts + head + content + f"\r\n--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
 
 
 def put_config(binding, config_path) -> dict:
@@ -325,12 +335,66 @@ def put_config(binding, config_path) -> dict:
     return {"config_sha256": sent}
 
 
-def deploy(binding) -> dict:
+def role_tar(role_dir=ROLE_DIR) -> bytes:
+    """The role as the Ludus client tars a role directory (uncompressed, members named `<role>/...`, no entry for
+    the role directory itself), made reproducible: sorted members, owner root, time 0, modes 0755 and 0644."""
+    role_dir = Path(role_dir)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for path in sorted(role_dir.rglob("*")):
+            if "__pycache__" in path.parts:
+                continue
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                raise RangeBindingError(f"the role holds a link or special file: {path.relative_to(role_dir)}")
+            info = tarfile.TarInfo(f"{role_dir.name}/{path.relative_to(role_dir).as_posix()}")
+            info.uid = info.gid = 0
+            info.uname = info.gname = "root"
+            info.mtime = 0
+            if path.is_dir():
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(info)
+            else:
+                data = path.read_bytes()
+                info.size, info.mode = len(data), 0o644
+                tar.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def install_role(binding, role_dir=ROLE_DIR) -> dict:
+    """Install the role for the binding's Ludus user (user scope, replacing an earlier copy) and read it back."""
+    role_dir = Path(role_dir)
+    content = role_tar(role_dir)
     read_range(binding)
-    code, answer = _send(binding, "POST", "/api/v2/range/deploy", range_id=binding["range_id"], body={})
+    raw, content_type = _multipart("file", role_dir.name, content, fields={"force": "true", "global": "false"},
+                                   file_type="application/x-tar")
+    code, answer = _send(binding, "PUT", "/api/v2/ansible/role/fromtar", range_id=binding["range_id"],
+                         raw_body=raw, content_type=content_type)
+    if not _ok(code):
+        raise RangeBindingError(f"role install answered HTTP {code}{_detail(answer)}")
+    code, listed = _send(binding, "GET", "/api/v2/ansible", range_id=binding["range_id"])
+    rows = [row for row in listed if isinstance(row, dict)] if _ok(code) and isinstance(listed, list) else []
+    mine = [row for row in rows if row.get("name") == role_dir.name and row.get("type") == "role"]
+    if len(mine) != 1 or mine[0].get("global") is not False:
+        raise RangeBindingError(f"after the install, Ludus lists {mine or 'no'} {role_dir.name} role for this user; "
+                                "deploy nothing until it is read and explained")
+    return {"role": role_dir.name, "role_tar_sha256": hashlib.sha256(content).hexdigest(),
+            "listed": mine[0]}
+
+
+def deploy(binding, *, tags=None, only_roles=None, node_only=False) -> dict:
+    read_range(binding)
+    body = {}
+    if tags:
+        body["tags"] = tags
+    if only_roles:
+        body["only_roles"] = list(only_roles)
+    if node_only:
+        # Ludus runs no play unless the limit also names localhost.
+        body["limit"] = f"localhost,{binding['range_id']}{binding['node_vm_suffix']}"
+    code, answer = _send(binding, "POST", "/api/v2/range/deploy", range_id=binding["range_id"], body=body)
     if not _ok(code):
         raise RangeBindingError(f"deploy answered HTTP {code}{_detail(answer)}")
-    return {"deploy": "started"}
+    return {"deploy": "started", "request": body}
 
 
 def snapshot(binding, name, *, include_ram=False) -> dict:
@@ -384,10 +448,16 @@ def build_parser():
     pre.add_argument("--out")
     pre.add_argument("--expect-baseline")
     sub.add_parser("status")
+    sub.add_parser("tags")
     logs = sub.add_parser("logs")
     logs.add_argument("--tail", type=int, default=60)
-    for name in ("create", "deploy"):
+    for name in ("create", "role-install"):
         sub.add_parser(name).add_argument("--yes", action="store_true")
+    dep = sub.add_parser("deploy")
+    dep.add_argument("--tags")
+    dep.add_argument("--only-role", action="append")
+    dep.add_argument("--node-only", action="store_true")
+    dep.add_argument("--yes", action="store_true")
     cfg = sub.add_parser("put-config")
     cfg.add_argument("file")
     cfg.add_argument("--yes", action="store_true")
@@ -426,6 +496,12 @@ def main(argv=None) -> int:
             result = {"range": row["rangeID"], "number": row.get("rangeNumber"), "state": row.get("rangeState"),
                       "vms": [(vm.get("name"), vm.get("proxmoxID"), bool(vm.get("poweredOn")), vm.get("ip"))
                               for vm in row["VMs"] if isinstance(vm, dict)]}
+        elif args.command == "tags":
+            read_range(binding)
+            code, body = _send(binding, "GET", "/api/v2/range/tags", range_id=binding["range_id"])
+            if not _ok(code):
+                raise RangeBindingError(f"GET /range/tags answered HTTP {code}{_detail(body)}")
+            result = {"tags": body.get("result", body) if isinstance(body, dict) else body}
         elif args.command == "logs":
             read_range(binding)
             code, body = _send(binding, "GET", f"/api/v2/range/logs?tail={max(1, args.tail)}",
@@ -435,8 +511,10 @@ def main(argv=None) -> int:
             result = create(binding)
         elif args.command == "put-config":
             result = put_config(binding, args.file)
+        elif args.command == "role-install":
+            result = install_role(binding)
         elif args.command == "deploy":
-            result = deploy(binding)
+            result = deploy(binding, tags=args.tags, only_roles=args.only_role, node_only=args.node_only)
         elif args.command == "snapshot":
             result = snapshot(binding, args.name)
         elif args.command == "rollback":

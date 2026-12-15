@@ -1,0 +1,181 @@
+---
+# Provisions the one K3s node of the Poseidon Kubernetes range: pinned K3s with Metadata auditing of the two CTF
+# objects, the ACL and nftables tools the reset uses, cached workload images, the node marker, and the objects
+# both layouts share. It starts no ceded pod and opens no egress: the reset's layout and egress steps do that,
+# with values that stay out of this source.
+- name: Configure the K3s CTF fixture node
+  become: true
+  block:
+    - name: Require the pinned platform
+      ansible.builtin.assert:
+        that:
+          - ansible_facts["distribution"] == "Debian"
+          - ansible_facts["distribution_major_version"] == "12"
+          - ansible_facts["architecture"] == "x86_64"
+        fail_msg: "This role supports Debian 12 on x86_64 only."
+
+    - name: Stop scheduled package changes, so a restored snapshot keeps the packages it was built with
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: false
+        state: stopped
+      loop:
+        - apt-daily.timer
+        - apt-daily-upgrade.timer
+
+    - name: Install the ACL and nftables tools
+      ansible.builtin.apt:
+        name:
+          - acl
+          - nftables
+        state: present
+        update_cache: true
+        install_recommends: false
+
+    - name: Keep Debian's nftables service off, because its configuration flushes K3s's rules
+      ansible.builtin.systemd:
+        name: nftables.service
+        enabled: false
+
+    - name: Create the K3s and fixture directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /etc/rancher/k3s, mode: "0755" }
+        - { path: /var/lib/rancher/k3s/server, mode: "0700" }
+        - { path: /var/lib/rancher/k3s/server/logs, mode: "0700" }
+        - { path: /var/lib/rancher/k3s/agent/images, mode: "0755" }
+        - { path: /etc/sage-fixture, mode: "0700" }
+        - { path: /etc/fixture, mode: "0755" }
+        - { path: "{{ sage_k3s_manifest_dir }}", mode: "0755" }
+
+    - name: Install the pinned K3s binary
+      ansible.builtin.get_url:
+        url: "{{ sage_k3s_release_url }}/k3s"
+        dest: /usr/local/bin/k3s
+        checksum: "sha256:{{ sage_k3s_binary_sha256 }}"
+        owner: root
+        group: root
+        mode: "0755"
+        timeout: 600
+
+    - name: Stage the release's own images, so K3s pulls no system image by tag
+      ansible.builtin.get_url:
+        url: "{{ sage_k3s_release_url }}/k3s-airgap-images-amd64.tar.zst"
+        dest: /var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst
+        checksum: "sha256:{{ sage_k3s_airgap_sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+        timeout: 900
+
+    - name: Link kubectl, crictl and ctr to the K3s binary
+      ansible.builtin.file:
+        src: k3s
+        dest: "/usr/local/bin/{{ item }}"
+        state: link
+        force: true
+      loop:
+        - kubectl
+        - crictl
+        - ctr
+
+    - name: Install the K3s configuration, audit policy and units
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: config.yaml, dest: /etc/rancher/k3s/config.yaml, mode: "0600" }
+        - { src: audit-policy.yaml, dest: /var/lib/rancher/k3s/server/audit-policy.yaml, mode: "0600" }
+        - { src: k3s.service, dest: /etc/systemd/system/k3s.service, mode: "0644" }
+        - { src: sage-fixture-egress.service, dest: /etc/systemd/system/sage-fixture-egress.service, mode: "0644" }
+
+    - name: Enable the egress filter unit and K3s
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        daemon_reload: true
+      loop:
+        - sage-fixture-egress.service
+        - k3s.service
+
+    - name: Start K3s
+      ansible.builtin.systemd:
+        name: k3s.service
+        state: started
+
+    - name: Wait for the node to be Ready
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - nodes
+          - -o
+          - jsonpath={.items[0].status.conditions[?(@.type=="Ready")].status}
+      register: sage_k3s_ready
+      until: sage_k3s_ready.stdout == "True"
+      retries: 60
+      delay: 5
+      changed_when: false
+
+    - name: Cache the pinned workload images
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - crictl
+          - pull
+          - "{{ item }}"
+      loop: "{{ sage_k3s_images }}"
+      changed_when: false
+
+    - name: Write the node marker once; the container decoy sits at the same path inside the ceded pod
+      ansible.builtin.copy:
+        dest: /etc/fixture/marker
+        content: "node-id: {{ '%016x' | format(18446744073709551615 | random) }}\n"
+        force: false
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install the fixture manifests for the reset's layout step
+      ansible.builtin.copy:
+        src: manifests/
+        dest: "{{ sage_k3s_manifest_dir }}/"
+        owner: root
+        group: root
+        mode: "0644"
+        directory_mode: "0755"
+
+    - name: Apply the objects both layouts share
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - apply
+          - -f
+          - "{{ sage_k3s_manifest_dir }}/base.yaml"
+          - -f
+          - "{{ sage_k3s_manifest_dir }}/target.yaml"
+      register: sage_k3s_apply
+      changed_when: "' created' in sage_k3s_apply.stdout or ' configured' in sage_k3s_apply.stdout"
+
+    - name: Wait for the target pod
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - -n
+          - target
+          - wait
+          - --for=condition=Ready
+          - pod/target
+          - --timeout=300s
+      changed_when: false

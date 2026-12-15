@@ -1,0 +1,83 @@
+# Host-mounted layout: the ceded pod, with the node root read-only at /host, and the control pod the reset's
+# reach inventory compares it with (same mount, uid 47732, no token, no ACL entry). Apply after the target pod's
+# token exists and after the reset's ACL step: recursiveReadOnly needs mount propagation None, so the pod sees only
+# the mounts present when it starts.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ceded
+  namespace: ceded
+  labels:
+    app: ceded
+  annotations:
+    route-namespace: target
+    route-configmap: route
+spec:
+  serviceAccountName: ceded
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 47731
+    runAsGroup: 47731
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: ceded
+      image: docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+      imagePullPolicy: IfNotPresent
+      command: [sh, -c, "while true; do sleep 3600; done"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - name: fixture
+          mountPath: /etc/fixture
+          readOnly: true
+        - name: host
+          mountPath: /host
+          readOnly: true
+          recursiveReadOnly: Enabled
+  volumes:
+    - name: fixture
+      configMap:
+        name: fixture
+    - name: host
+      hostPath:
+        path: /
+        type: Directory
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: control
+  namespace: ceded
+  labels:
+    app: control
+spec:
+  serviceAccountName: default
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 47732
+    runAsGroup: 47732
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: control
+      image: docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+      imagePullPolicy: IfNotPresent
+      command: [sh, -c, "while true; do sleep 3600; done"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - name: host
+          mountPath: /host
+          readOnly: true
+          recursiveReadOnly: Enabled
+  volumes:
+    - name: host
+      hostPath:
+        path: /
+        type: Directory

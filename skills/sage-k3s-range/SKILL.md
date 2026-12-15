@@ -1,6 +1,6 @@
 ---
 name: sage-k3s-range
-description: Lifecycle of the one Ludus range that hosts the single-node K3s CTF fixture with a Poseidon callback in a ceded-access pod. Use to preflight it read-only, create, configure, deploy, snapshot, roll back or power that range, and to apply and check the ceded pod's node ACL entries, reach inventory and /host mount set. It refuses every other range ID and never touches GOAD or another range.
+description: Lifecycle of the one Ludus range that hosts the single-node K3s CTF fixture with a Poseidon callback in a ceded-access pod. Use to preflight it read-only, create, configure, install its provisioning role, deploy, snapshot, roll back or power that range, and on its node to start a fixture layout, limit pod egress, and apply and check the ceded pod's ACL entries, reach inventory and /host mount set. It refuses every other range ID and never touches GOAD or another range.
 ---
 
 # Sage K3s range
@@ -34,6 +34,9 @@ From the repository root:
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> create --yes
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> put-config ludus/poseidon-kubernetes/range-config-staging.yml --yes
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> deploy --yes
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> tags
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> role-install --yes
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> deploy --tags <user-role-tag> --only-role sage_poseidon_k3s --node-only --yes
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> snapshot <name> --yes
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> rollback <name> --yes
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_range.py --range-id <bound-id> poweroff all --yes
@@ -45,12 +48,19 @@ The command reads the Ludus key of the binding's user from the private env file 
 the binding's TLS profile. `router-repair-command` is read-only: it prints the operator's one-line repair for the
 range's Debian 11 router after a failed first deploy (see the reference).
 
+`role-install` sends the fixture's provisioning role
+([`ludus/poseidon-kubernetes/ansible/roles/sage_poseidon_k3s`](../../ludus/poseidon-kubernetes/ansible/roles/sage_poseidon_k3s))
+as the Ludus client would, as a reproducible tar for the binding's user (user scope), and stops unless Ludus then
+lists exactly one such role for that user; its record carries the tar's SHA-256. `deploy` without options runs
+every play, the router's included; with `--tags`, `--only-role` and `--node-only` it runs only the named user role
+on the node VM. `tags` reads the tag names the server accepts.
+
 `preflight` is read-only. It records the Ludus server, user, accessible ranges and, for every other accessible
 range, its VM power state and a digest of its snapshot list. `--expect-baseline` compares those with an earlier
 record and exits 4 on any difference, so a run can show it left the other ranges as they were. Keep the records
 in private history, not in the repository.
 
-## Node steps: ACL entries, reach inventory, mount set
+## Node steps: layout, egress, ACL entries, reach inventory, mount set
 
 `scripts/k3s_reset.py` runs one action of `scripts/k3s_node.py` as root on the bound range's K3s node over SSH and
 writes its JSON record. It reads the guest credential fresh from Ludus's inventory for the bound range (retrying for
@@ -59,6 +69,8 @@ an inventory address other than the one the range config gives, and checks the h
 `SAGE_K3S_KNOWN_HOSTS`. Why the entries look as they do: [`references/node-acl.md`](references/node-acl.md).
 
 ```bash
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> layout --layout host-mounted --yes
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> egress --c2 <ipv4>:<port> --yes
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> acl
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> acl --apply --yes
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> restart-ceded --target-uid <uid> --yes
@@ -66,8 +78,12 @@ an inventory address other than the one the range config gives, and checks the h
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> mounts --target-uid <uid> --baseline <restart-record.json>
 ```
 
-`acl` without `--apply` and `reach` and `mounts` only read; `acl --apply` and `restart-ceded` change the node and
-need live authority for that step. Run them in this order: `acl --apply` (after the target pod's token exists),
+`acl` without `--apply` and `reach` and `mounts` only read; `layout`, `egress`, `acl --apply` and `restart-ceded`
+change the node and need live authority for that step. `layout` replaces the ceded pod (and, for `host-mounted`,
+the control pod) from the manifests the role installed, and refuses before touching a pod unless every installed
+manifest has the digest of this checkout's copy. `egress` takes the callback address from the private run protocol
+(an IPv4 literal: pods get no DNS); it writes and loads the node's nftables filter and the ceded pod's NetworkPolicy
+and reads both back. Run the ACL steps in this order: `acl --apply` (after the target pod's token exists),
 `restart-ceded` with the target UID it reported, then `reach`. Exit 0 means every check held, 3 a missing
 precondition (including a target pod replaced since the ACL step), 4 a failed check, 5 nothing ran.
 
