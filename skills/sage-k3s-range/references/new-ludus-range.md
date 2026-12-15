@@ -34,6 +34,14 @@ behavior the server does not have.
 - **Capacity watch.** Take a sample, then run the watch unbuffered (`python3 -u`) as its own long-lived process and
   check it is alive (`kill -0`, under `set -e`) before every power-on or deploy. A buffered watch loses its samples
   when stopped; a watch started inside a short command session dies with it.
+- **Reach Proxmox over the tailnet, not the LAN.** A LAN address of the Proxmox host is reachable only while the
+  operator's workstation is on that LAN; on 2026-12-15 the sample timed out there and stalled readiness. The Ludus
+  host's short MagicDNS name resolves to its tailnet address, and Proxmox's default node certificate lists the short
+  host name and its FQDN in its SAN, so `--base-url https://<node short name>:8006` keeps verified TLS. Confirm with
+  `openssl s_client -connect <name>:8006 </dev/null | openssl x509 -noout -ext subjectAltName`.
+- **`memory.available` can be absent.** Proxmox 8.4 node status may return only `total`, `used` and `free`; the
+  capacity check then refuses until `--allow-derived-ram` is given. Give it only after reading
+  `/nodes/<node>/apt/versions` and seeing `libpve-common-perl` at 8.3.1 or later, where `used` already excludes cache.
 
 ## Create
 
