@@ -465,3 +465,16 @@ def test_the_restart_action_replaces_the_ceded_pod_and_settles(k3s):
     result = NODE.restart_ceded(k3s.args("restart-ceded", "--expect-target-uid", TARGET))
     assert result["settled"] and result["failures"] == [] and result["ceded_uid"] == "c-uid-new"
     assert result["baseline"] == [("/host", "ext4", "ro,relatime")]
+
+
+def test_token_files_resolve_links_without_following_them(kubelet):
+    """On the node a non-root pod's token links cannot be followed by root (fs.protected_symlinks); the resolved
+    data-directory path must be found from the links alone. A dangling link is skipped, not an error."""
+    tokens = f"{kubelet}/pods/{TARGET}/volumes/kubernetes.io~projected/{TOKEN_DIR}"
+    assert NODE.token_files(kubelet, TARGET) == [f"{tokens}/{DATA_DIR}/token"]
+    assert NODE.token_files(kubelet, TARGET, links=True) == [f"{tokens}/token", f"{tokens}/{DATA_DIR}/token"]
+    other = f"{kubelet}/pods/{OTHER_POD}/volumes/kubernetes.io~projected/{TOKEN_DIR}"
+    os.chmod(other, 0o1777)
+    os.unlink(f"{other}/..data")
+    os.symlink("..gone", f"{other}/..data")
+    assert NODE.token_files(kubelet, OTHER_POD) == []

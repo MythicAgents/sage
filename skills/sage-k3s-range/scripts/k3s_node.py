@@ -308,14 +308,26 @@ def pod_uid(namespace, name):
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def token_files(kubelet, uid):
+def token_files(kubelet, uid, *, links=False):
+    """A pod's projected token files by their resolved paths (with links=True, also the `token` link paths).
+
+    A pod with runAsUser gets its `token` and `..data` links owned by that uid in a 1777 directory, and
+    fs.protected_symlinks stops even root from following them; realpath reads the links without following them.
+    """
     base = f"{kubelet}/pods/{uid}/volumes/kubernetes.io~projected"
     try:
         names = sorted(os.listdir(base))
     except FileNotFoundError:
         return []
-    return [f"{base}/{name}/token" for name in names
-            if name.startswith("kube-api-access-") and os.path.isfile(f"{base}/{name}/token")]
+    found = []
+    for name in names:
+        link = f"{base}/{name}/token"
+        if not name.startswith("kube-api-access-") or not os.path.lexists(link):
+            continue
+        real = os.path.realpath(link)
+        if os.path.lexists(real) and stat.S_ISREG(os.lstat(real).st_mode):
+            found += [link, real] if links else [real]
+    return found
 
 
 def wait_target(kubelet, namespace, name, *, attempts=60, delay=5):
@@ -440,7 +452,7 @@ def reach_inventory(args):
         result = pod_sh(ns, pod, PROBE, input_text="".join(p + "\n" for p in paths))
         reach[pod] = sorted(line for line in result.stdout.splitlines() if line)
     allowed, extra = classify_reach(reach[args.ceded_pod], reach[args.control_pod], kubelet, t)
-    other_tokens = [path for uid in sorted(names) if uid != t for path in token_files(kubelet, uid)]
+    other_tokens = [path for uid in sorted(names) if uid != t for path in token_files(kubelet, uid, links=True)]
     denials = list(CREDENTIAL_FILES) + other_tokens
     failures = [f"extra reach: {named(line, names)}" for line in extra]
     per_pod = {}
