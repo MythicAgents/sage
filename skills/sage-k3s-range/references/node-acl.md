@@ -43,5 +43,15 @@ runtime, sockets and non-world-readable files must stay out of reach.
 
 `k3s_node.py restart-ceded` samples the pod's `/host` mount set 1 s after it is Ready and every 15 s after; the
 baseline is the first set equal to the one 30 s earlier. A mount point that appears after the baseline, or any
-`rw` mount, fails `mounts`. On the 2026-12-15 node one mount left within the first 15 s of the pod's life, so a
-baseline taken at start-up would have counted that departure as a rotation effect.
+`rw` mount, fails `mounts`. A departure is an observation, never a failure; rerun `reach` after one, since a
+vanished mount can uncover the directory beneath it.
+
+- **The departing mount is the login user's session tmpfs.** Symptom: one mount leaves the ceded pod's `/host` set
+  some seconds after a restart (2026-12-15: 49 → 48 within 15 s, unexplained, and counted against a rotation
+  criterion; that cost a plan revision). Cause: every reset step is an SSH session of the node's login user, during
+  which `systemd-logind` mounts `/run/user/<uid>`; a ceded pod started inside that session captures it, and it
+  leaves once the session ends. Fix: take the baseline after the settle and fail only on additions and `rw`, as
+  `mounts` does; the departed point is named in the record.
+- **Token files are read through resolved paths.** A non-root pod's `token` and `..data` links are owned by its uid
+  in a 1777 directory, and `fs.protected_symlinks` stops root from following them. `token_files` resolves the links
+  without following them; any new node code that opens a pod's token as root must do the same.
