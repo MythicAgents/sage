@@ -127,6 +127,15 @@ seeded spot-check sheet of `rule`-basis labels for the operator.
   every line parses, and `budget_stop` is empty. Learned 2026-12-15: an A/A's 12-hour wall came within an hour
   of its projected time, and a network move would have ended it on errors. Each needed a stop and resume, and a
   wall stop would have lost the attempt as `not run`.
+- **A wrapper around a metered run must resume through the same command.** A check script that runs `score.py run`
+  usually gates the first paid call: an attempt gate (`sage-line check-attempt`, which refuses once the time box
+  ends) and a key-headroom check sized to the whole cost ceiling. When the rows file already exists, the run is a
+  resume. Skip the attempt gate, which already ran at the start. Size the headroom to the ceiling minus the
+  `charge_cost` already in the rows, keeping the same floor. Refuse to start while another scorer writes the same
+  file. Match it with a pattern that cannot match the shell doing the check, such as `pgrep -f 'score[.]py run'`
+  or the file's `--out` argument. Learned 2026-12-15: a check script that repeated both gates on every rerun would
+  have refused to resume after a few dollars were spent, or after the time box. The cold review blocked it, which
+  cost a fix and a second review pass before the A/A could start.
 - Runtime code never imports this skill.
 
 ## Limits
