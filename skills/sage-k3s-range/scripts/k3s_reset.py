@@ -145,13 +145,23 @@ def _redact(text, secrets):
 
 
 def run_on_node(binding, node_args, *, timeout=3600, wait_host=900, config_path=DEFAULT_CONFIG,
-                runner=subprocess.run) -> dict:
-    """Run one k3s_node.py action on the bound node; returns its JSON answer with the transport facts."""
+                runner=subprocess.run, sleep=time.sleep, clock=time.monotonic) -> dict:
+    """Run one k3s_node.py action on the bound node; returns its JSON answer with the transport facts.
+
+    A power-on returns before Ludus reports the VM running (seen 2026-12-15), so the power state is read again every
+    10 s for wait_host seconds before giving up.
+    """
     k3s_range.require_identity(binding)
-    row = k3s_range.read_range(binding)
-    vm = k3s_range.node_vm(row, binding)
-    if not vm.get("poweredOn"):
-        raise TransportError(f"node VM {vm.get('proxmoxID')} is powered off; nothing ran")
+    deadline = clock() + wait_host
+    while True:
+        row = k3s_range.read_range(binding)
+        vm = k3s_range.node_vm(row, binding)
+        if vm.get("poweredOn"):
+            break
+        if clock() >= deadline:
+            raise TransportError(f"node VM {vm.get('proxmoxID')} is powered off; nothing ran")
+        print("[k3s_reset] Ludus reports the node powered off; reading again in 10 s", file=sys.stderr)
+        sleep(10)
     expected = node_address(binding, row, config_path)
     hosts_file = known_hosts()
     host, user, ssh_pass, sudo_pass = node_credential(binding, wait_host=wait_host)

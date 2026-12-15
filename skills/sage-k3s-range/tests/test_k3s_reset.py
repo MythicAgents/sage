@@ -126,10 +126,32 @@ def test_an_inventory_address_other_than_the_configs_runs_nothing(ludus):
 
 def test_a_powered_off_node_runs_nothing(ludus):
     ludus["powered"] = False
-    runner = Runner()
+    runner, waits, now = Runner(), [], [0.0]
+
+    def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
     with pytest.raises(RESET.TransportError, match="powered off"):
-        RESET.run_on_node(_binding(), ["acl"], runner=runner)
-    assert runner.calls == [] and ludus["requests"] == []
+        RESET.run_on_node(_binding(), ["acl"], runner=runner, wait_host=30, sleep=sleep, clock=lambda: now[0])
+    assert runner.calls == [] and ludus["requests"] == [] and waits == [10, 10, 10]
+
+
+def test_a_node_still_powering_on_is_waited_for_before_anything_is_read(ludus, monkeypatch):
+    # Recorded 2026-12-15: a layout step sent seconds after `poweron node` found Ludus still reporting it off.
+    states = [False, False, True]
+    reads = []
+
+    def read_range(binding):
+        reads.append(ludus["requests"][:])
+        return {"rangeID": BOUND, "rangeNumber": ludus["number"],
+                "VMs": [{"name": NODE, "proxmoxID": 207, "poweredOn": states.pop(0)}]}
+
+    monkeypatch.setattr(RANGE, "read_range", read_range)
+    runner, waits = Runner(), []
+    RESET.run_on_node(_binding(), ["acl"], runner=runner, sleep=waits.append, clock=lambda: 0.0)
+    assert waits == [10, 10] and len(runner.calls) == 1
+    assert all(seen == [] for seen in reads)  # no inventory (credential) read before the node is running
 
 
 def test_a_missing_or_shared_known_hosts_file_runs_nothing(ludus, monkeypatch, tmp_path):

@@ -82,6 +82,14 @@ behavior the server does not have.
 - **What a repaired router looks like.** On range 18 (2026-12-13), the repair took the router to `systemd`
   247.3-7+deb11u8 with no version mismatch, and the retried deploy built the router and a Debian 12 node in about
   two minutes (`SUCCESS`).
+- **A power-on returns before the VM shows running.** A node step sent seconds after `poweron node` found Ludus
+  still reporting the node off and stopped with exit 5 ("nothing ran"); on 2026-12-15 that cost a stop-rule judgement
+  in a live build. `k3s_reset.py` now reads the power state again every 10 s for `--wait-host` seconds before it reads
+  any credential.
+- **One timed-out capacity request ends the watch.** The capacity watch exits nonzero on the first failed sample
+  (`status request failed: curl exit 28`), and a contract that names a failed sample as a stop then stops the run,
+  even when the next sample, taken by hand, is fine. On 2026-12-15 this stopped a snapshot build between two steps.
+  Take every snapshot only after a clean shutdown, so a stop leaves a disk that a resume can snapshot unchanged.
 - **Snapshots honor `vmids` on 2.0.6.** A snapshot sent with `vmids: [node]` created it on the node VM alone; the
   router got none. Rollback takes the same list.
 - **Guest access after deploy.** `GET /api/v2/range/ansibleinventory?rangeID=<id>` returns YAML text under
