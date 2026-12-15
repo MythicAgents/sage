@@ -258,6 +258,24 @@ python3 -c 'import socket,ssl;s=socket.socket();s.setsockopt(socket.IPPROTO_TCP,
    hung for the whole night, while Cloudflare-fronted hosts recovered after about 4.5 s. The night produced no
    source runs.)
 
+   When the range is reached over a Tailscale subnet router, a reset can also fail on a slow or broken tailnet
+   path while the internet answers. One probe that times out ends the wait by design, so a brief stall is enough:
+   the orchestrator blocks at `wait-range-ips` ("readiness probe failed: TimeoutError") or at `sync-range-time`
+   (a WinRM `ReadTimeout`), or the next reset refuses at setup. Before rerunning, check the VM's own node and the
+   path to the router:
+
+```bash
+tailscale status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["Self"]["Online"], d.get("Health"))'
+tailscale ping -c 3 <subnet-router>
+```
+
+   `False` with "hasn't received a network map from the coordination server" means the VM's uplink is dropping
+   long-lived connections. Short HTTPS requests can still succeed, so a working `curl` proves nothing here. Wait
+   until the node is online and the ping answers, then rerun. `via DERP(...)` in the ping means traffic is relayed
+   (about 100-300 ms). Resets usually still succeed through a relay, but are more exposed to stalls.
+   (Learned 2026-12-14: an evening of a flapping uplink gave two failed resets, one setup refusal and two stopped
+   sequences in about an hour. An unrelated LAN address that also timed out was not on the tailnet route.)
+
 4. Reset/verify GOAD, then wipe BloodHound and require zero domains before continuing:
 
 ```bash
