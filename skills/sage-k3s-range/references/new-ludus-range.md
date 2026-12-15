@@ -99,6 +99,10 @@ behavior the server does not have.
   the host filesystem reads that user's private files; pick an unused uid for fixtures.
 - **Keep what a failed write said.** Record the HTTP status and Ludus's error text for every failed change; a lost
   error text has cost a whole revision before.
+- **Read Ludus's schema and client, not its web pages.** The documentation site renders in the browser, so a fetch
+  of a page returns an empty shell or 404. The range-config keys are in `https://docs.ludus.cloud/schemas/range-config.json`,
+  and request shapes (role upload, deploy body, query parameters) are in the client source, `ludus-client/cmd/` and
+  `ludus-client/rest/` in the Ludus GitLab repository. On 2026-12-15 the page fetches cost one research round.
 
 ## After
 
