@@ -108,6 +108,17 @@ seeded spot-check sheet of `rule`-basis labels for the operator.
   to the right tree and leave a `reset-*.MOVED.txt` marker (the move is reversible). Learned 2026-12-13: interleaving
   B4 under a pause with the data-only lane misfiled one archive at each of four lane switches; one held-out run in
   the replay root would have contaminated the A/A noise floor and MDE.
+- **A metered run's stops are permanent, so a long run must never reach one by accident.** With `--reserve`, a
+  stop (cost, token or call ceiling, the `--wall-seconds` deadline, or 10 consecutive errors) is written into every
+  row that settles after it as `budget_stop`, and a resumed run restores it and sends nothing. The retry pass in
+  the same file is blocked too. Only a stop by signal writes no stop row: `kill -TERM <score.py pid>` (a bare
+  SIGINT waits for the whole queue) leaves complete rows, and rerunning the same command resumes from them.
+  Before a long run, set `--wall-seconds` well above the projected time (throughput can fall by half during
+  the day). Stop by `SIGTERM` before anything that could cut the network, such as a laptop move, VPN change or
+  sleep on the VM's host. Ten failed calls in a row would end the run for good. Check the rows afterwards:
+  every line parses, and `budget_stop` is empty. Learned 2026-12-15: an A/A's 12-hour wall came within an hour
+  of its projected time, and a network move would have ended it on errors. Each needed a stop and resume, and a
+  wall stop would have lost the attempt as `not run`.
 - Runtime code never imports this skill.
 
 ## Limits
