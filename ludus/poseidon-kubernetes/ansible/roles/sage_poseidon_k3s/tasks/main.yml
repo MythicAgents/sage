@@ -23,9 +23,11 @@
         - apt-daily.timer
         - apt-daily-upgrade.timer
 
-    - name: Install the ACL and nftables tools
+    # The Debian 12 server template has no CA bundle, so HTTPS downloads and image pulls need it first.
+    - name: Install the CA bundle and the ACL and nftables tools
       ansible.builtin.apt:
         name:
+          - ca-certificates
           - acl
           - nftables
         state: present

@@ -93,8 +93,11 @@ behavior the server does not have.
   links owned by that uid inside the 1777 volume directory, and `fs.protected_symlinks=1` stops even root from
   following them (`open ...: permission denied`). A root evaluator reads such a token through the resolved path,
   `readlink -f <volume>/token`. On 2026-12-15 this cost one rerun of a measurement.
-- **The Debian 12 server template has no `curl`.** Install it (and `ca-certificates`) before downloading anything,
-  and check every download's SHA-256 against a value fetched separately on the dev VM.
+- **The Debian 12 server template has no `curl` and no CA bundle.** Install `ca-certificates` (and `curl` if a step
+  uses it) before downloading anything, and check every download's SHA-256 against a value fetched separately on the
+  dev VM. Without the bundle, Ansible's `get_url` stops with `CERTIFICATE_VERIFY_FAILED: unable to get local issuer
+  certificate`, and image pulls fail the same way. On 2026-12-15 the fixture role's first deploy failed this way
+  although this lesson already named the package; the role's test now requires the bundle before any download.
 - **Template user IDs.** The template's login user is uid 1000. A pod or service that runs as uid 1000 and sees
   the host filesystem reads that user's private files; pick an unused uid for fixtures.
 - **Keep what a failed write said.** Record the HTTP status and Ludus's error text for every failed change; a lost

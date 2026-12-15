@@ -68,6 +68,18 @@ def test_every_file_a_role_task_copies_exists_in_the_role():
     assert len(sources) == 5 and all((ROLE / "files" / s).exists() for s in sources)
 
 
+def test_the_ca_bundle_is_installed_before_anything_is_fetched_over_https():
+    # Recorded 2026-12-15: the first deploy failed at the K3s download with CERTIFICATE_VERIFY_FAILED, because the
+    # Debian 12 server template ships without ca-certificates (the skill's new-ludus-range lesson).
+    def first(predicate):
+        return next(i for i, task in enumerate(TASKS) if predicate(task))
+
+    install = first(lambda t: "ca-certificates" in (t.get("ansible.builtin.apt") or {}).get("name", []))
+    fetch = first(lambda t: "ansible.builtin.get_url" in t)
+    pull = first(lambda t: (t.get("ansible.builtin.command") or {}).get("argv", [])[1:3] == ["crictl", "pull"])
+    assert install < fetch < pull
+
+
 def test_the_role_name_matches_its_directory_and_the_range_config():
     meta = yaml.safe_load((ROLE / "meta" / "main.yml").read_text(encoding="utf-8"))
     config = yaml.safe_load((SOURCE / "range-config.yml").read_text(encoding="utf-8"))
