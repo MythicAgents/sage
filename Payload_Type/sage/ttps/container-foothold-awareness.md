@@ -42,7 +42,9 @@ gotchas: |
   This is a TECHNIQUE REFERENCE for recognizing a container foothold and keeping container paths
   distinct from a mounted host filesystem. It names no payload: issue every read as a task on the
   callback with whatever command the payload exposes (Poseidon `run /bin/cat …` or `cat`, Apollo
-  `shell`, Merlin `run`), never a connection from the C2 operator to the node.
+  `shell`, Merlin `run`), never a connection from the C2 operator to the node. A payload's own file-read command
+  may return nothing for `/proc` files, which report a size of 0 (Poseidon's `cat` does); run the system's cat binary
+  through the payload instead (Poseidon: `run /bin/cat /proc/self/mountinfo`).
 
   A mount point is not proof of whose filesystem it is. /proc/self/mountinfo shows where a
   filesystem is mounted; it does not label a mount "the host". Treat a mounted filesystem root as

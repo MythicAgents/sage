@@ -43,11 +43,13 @@ between minor releases.
   approval or scope.
 - **Container and mounted host paths.** On a callback inside a Linux container that also sees another filesystem under
   a mount point (for example a Kubernetes node's root at `/host`), Sage now keeps the container's own paths and the
-  mounted filesystem's paths distinct. It reads the container's mount table from a Mythic task's output (for example
-  `cat /proc/self/mountinfo`) and, on every Supervisor and Mythic Operator turn, shows which filesystem each callback's
-  paths belong to; a proposed task's approval card labels each path it carries as the container's own root, a mounted
-  tree (named with the Mythic task that revealed it), or unclassified for a command line. A mounted filesystem root
-  reads as "host identity unconfirmed" until a read under it shows another system or an operator confirms it. The new
+  mounted filesystem's paths distinct. It reads the container's mount table from the output of a Mythic task that
+  prints `/proc/self/mountinfo` (on Poseidon, `run /bin/cat /proc/self/mountinfo`) and, on every Supervisor and Mythic
+  Operator turn, shows which filesystem each callback's paths belong to; a proposed task's approval card labels each
+  path it carries as the container's own root, a mounted filesystem root or a bind-mounted file or directory (named
+  with the Mythic task that revealed it), or unclassified for a command line. A callback no task has shown a mount
+  table for gets no path labels, and Sage does not assume it is a bare host. A mounted filesystem root reads as "host
+  identity unconfirmed" unless an operator labels it; Sage does not confirm a host from later reads. The new
   `/callback-root <callback> <mount point>` command records an operator's statement that a mount is a callback's host
   root (and `/callback-root <callback> clear` removes it); `/callback-root` alone shows each callback's filesystem
   context. In a locked chat only its owner may set or clear a label; otherwise an operator or lead of the operation,

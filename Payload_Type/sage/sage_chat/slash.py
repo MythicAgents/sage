@@ -531,7 +531,7 @@ def _render_callback_contexts(tools: Any, notice: str = "") -> str:
     lines = [notice] if notice else []
     if not contexts:
         lines.append("No callback in this operation has filesystem context yet: no mount table read by a Mythic task "
-                     "(for example `cat /proc/self/mountinfo` on the callback) and no operator label.")
+                     "(a task that prints `/proc/self/mountinfo` on the callback) and no operator label.")
         return "\n\n".join(lines)
     rows = ["| Callback | Mount table | Mounted filesystem roots | Operator label |", "|---|---|---|---|"]
     for context in contexts:
