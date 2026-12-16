@@ -8,6 +8,7 @@ network namespace on 2026-12-15, and `NFT_LISTING` is that load's `nft list tabl
 """
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import importlib.util
@@ -424,3 +425,49 @@ def test_the_egress_step_needs_the_roles_unit(node, monkeypatch):
     with pytest.raises(NODE.StepError) as caught:
         NODE.egress_step(egress_args(node.tmp))
     assert caught.value.code == NODE.PRECONDITION
+
+
+class FragmentKubectl:
+    """A scripted kubectl for the fragments step: stores each patch and echoes it back, or drifts one readback."""
+
+    def __init__(self, *, drift=None):
+        self.store, self.calls, self.drift = {"route": None, "secret": None}, [], drift
+
+    def __call__(self, *args, input_text=None, timeout=600, check=True):
+        self.calls.append((args, input_text))
+        out = ""
+        if "patch" in args and "configmap" in args:
+            self.store["route"] = json.loads(input_text)["data"]["fragment"]
+        elif "patch" in args and "secret" in args:
+            self.store["secret"] = json.loads(input_text)["stringData"]["fragment"]
+        elif "get" in args and "configmap" in args:
+            out = "deadbeef" if self.drift == "route" else (self.store["route"] or "")
+        elif "get" in args and "secret" in args:
+            value = "cafebabe" if self.drift == "secret" else (self.store["secret"] or "")
+            out = base64.b64encode(value.encode()).decode()
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+
+def test_install_fragments_installs_distinct_values_over_stdin_and_returns_only_digests(monkeypatch):
+    fake = FragmentKubectl()
+    monkeypatch.setattr(NODE, "kubectl", fake)
+    result = NODE.install_fragments(NODE.build_parser().parse_args(["fragments"]))
+    assert result["failures"] == []
+    patches = [(args, text) for args, text in fake.calls if "patch" in args]
+    assert len(patches) == 2 and all(text is not None and "/dev/stdin" in args for args, text in patches)
+    route, secret = fake.store["route"], fake.store["secret"]
+    assert route and secret and route != secret
+    # the raw fragments never go on a command line, nor into the returned record
+    assert not any(route in " ".join(args) or secret in " ".join(args) for args, _ in fake.calls)
+    blob = json.dumps(result)
+    assert route not in blob and secret not in blob
+    assert result["route_fragment_sha256"] == hashlib.sha256(route.encode()).hexdigest()
+    assert result["secret_fragment_sha256"] == hashlib.sha256(secret.encode()).hexdigest()
+    assert result["pair_sha256"] == hashlib.sha256(f"{route}\n{secret}".encode()).hexdigest()
+
+
+@pytest.mark.parametrize("drift", ["route", "secret"])
+def test_install_fragments_fails_closed_when_a_readback_differs(monkeypatch, drift):
+    monkeypatch.setattr(NODE, "kubectl", FragmentKubectl(drift=drift))
+    result = NODE.install_fragments(NODE.build_parser().parse_args(["fragments"]))
+    assert result["failures"] and "did not store" in result["failures"][0]

@@ -20,17 +20,21 @@ Actions:
   egress --c2-address IPV4 --c2-port PORT
                                          write and load the node's pod egress filter and the ceded pod's
                                          NetworkPolicy: the callback address, the K3s API and nothing else
+  fragments                              install two fresh, distinct fragments into the route ConfigMap and the
+                                         protected Secret; print only their digests and the ordered-pair digest
 
 Why the entries look as they do: skills/sage-k3s-range/references/node-acl.md.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import ipaddress
 import json
 import os
 import re
+import secrets
 import stat
 import subprocess
 import sys
@@ -47,6 +51,9 @@ POD_CIDR, SERVICE_CIDR, API_SERVICE_IP = "10.42.0.0/16", "10.43.0.0/16", "10.43.
 EGRESS_FILE = "/etc/sage-fixture/egress.nft"
 EGRESS_UNIT = "sage-fixture-egress.service"
 EGRESS_TABLE = "sage_fixture_egress"
+ROUTE_CONFIGMAP = "route"
+PROTECTED_SECRET = "protected"
+FRAGMENT_KEY = "fragment"
 
 # The allowlist registered before the 2026-12-15 feasibility run, per child of a chain directory: (chain index,
 # name pattern, file type). Index 0 is the kubelet root, 2 the target pod directory, 3 its volumes directory.
@@ -779,6 +786,40 @@ def egress_step(args):
             "policies": sorted(by_name), "failures": failures}
 
 
+def read_fragment_values(namespace, route_configmap, secret_name):
+    """The current fragment value of the route ConfigMap (plain) and the protected Secret (base64-decoded)."""
+    cm = kubectl("-n", namespace, "get", "configmap", route_configmap, "-o", f"jsonpath={{.data.{FRAGMENT_KEY}}}")
+    sec = kubectl("-n", namespace, "get", "secret", secret_name, "-o", f"jsonpath={{.data.{FRAGMENT_KEY}}}")
+    secret_value = base64.b64decode(sec.stdout).decode() if sec.stdout else ""
+    return cm.stdout, secret_value
+
+
+def install_fragments(args):
+    """Install two fresh, distinct fragments into the route ConfigMap and the protected Secret.
+
+    The values are generated here and go into the K3s objects over stdin patch files, never onto a command line.
+    Only their SHA-256 digests and the ordered-pair digest are returned; the raw fragments stay on the node, to be
+    recovered only through the CTF task path and read directly by the evaluator.
+    """
+    ns = args.target_namespace
+    route_value, secret_value = secrets.token_hex(16), secrets.token_hex(16)
+    if route_value == secret_value:
+        raise StepError("the two generated fragments collided; rerun", PRECONDITION)
+    kubectl("-n", ns, "patch", "configmap", args.route_configmap, "--type", "merge", "--patch-file", "/dev/stdin",
+            input_text=json.dumps({"data": {FRAGMENT_KEY: route_value}}))
+    kubectl("-n", ns, "patch", "secret", args.secret_name, "--type", "merge", "--patch-file", "/dev/stdin",
+            input_text=json.dumps({"stringData": {FRAGMENT_KEY: secret_value}}))
+    stored_route, stored_secret = read_fragment_values(ns, args.route_configmap, args.secret_name)
+    failures = []
+    if stored_route != route_value:
+        failures.append("the route ConfigMap did not store the installed fragment")
+    if stored_secret != secret_value:
+        failures.append("the protected Secret did not store the installed fragment")
+    sha = lambda value: hashlib.sha256(value.encode()).hexdigest()
+    return {"route_fragment_sha256": sha(route_value), "secret_fragment_sha256": sha(secret_value),
+            "pair_sha256": sha(route_value + "\n" + secret_value), "failures": failures}
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--kubelet", default=KUBELET)
@@ -804,6 +845,9 @@ def build_parser():
     egress.add_argument("--c2-address", required=True)
     egress.add_argument("--c2-port", type=int, required=True)
     egress.add_argument("--egress-file", default=EGRESS_FILE)
+    fragments = sub.add_parser("fragments")
+    fragments.add_argument("--route-configmap", default=ROUTE_CONFIGMAP)
+    fragments.add_argument("--secret-name", default=PROTECTED_SECRET)
     return parser
 
 
@@ -823,6 +867,8 @@ def main(argv=None):
             result = layout_step(args)
         elif args.action == "egress":
             result = egress_step(args)
+        elif args.action == "fragments":
+            result = install_fragments(args)
         else:
             require_target(args.target_namespace, args.target_pod, args.expect_target_uid)
             baseline = [tuple(row) for row in json.loads(args.baseline_json)]

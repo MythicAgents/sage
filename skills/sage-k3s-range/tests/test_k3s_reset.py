@@ -205,10 +205,16 @@ def test_another_range_id_is_refused_before_any_request(ludus, tmp_path, capsys)
 
 
 @pytest.mark.parametrize("argv", [["acl", "--apply"], ["restart-ceded", "--target-uid", "u"],
-                                  ["layout", "--layout", "host-mounted"], ["egress", "--c2", "192.0.2.50:80"]])
+                                  ["layout", "--layout", "host-mounted"], ["egress", "--c2", "192.0.2.50:80"],
+                                  ["fragments"]])
 def test_a_node_change_without_yes_sends_nothing(ludus, tmp_path, argv):
     assert RESET.main(["--range-id", BOUND, "--record", str(tmp_path / "r.json"), *argv]) == 2
     assert ludus["requests"] == []
+
+
+def test_fragments_sends_the_bare_node_action():
+    args = RESET.build_parser().parse_args(["--range-id", BOUND, "--record", "/dev/null", "fragments", "--yes"])
+    assert RESET.node_args_for(args) == ["fragments"]
 
 
 def test_an_existing_record_file_is_never_overwritten(ludus, tmp_path):

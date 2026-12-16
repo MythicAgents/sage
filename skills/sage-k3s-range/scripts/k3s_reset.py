@@ -18,10 +18,12 @@ Subcommands:
   egress --c2 IPV4:PORT --yes              limit pod egress to the callback address and the K3s API (node
                                            nftables filter and the ceded pod's NetworkPolicy); the address comes
                                            from the private run protocol and is never kept in this source
+  fragments --yes                          install two fresh, distinct CTF fragments into the route ConfigMap and
+                                           the protected Secret; the record keeps only their digests, never values
 
 Every subcommand needs --range-id equal to the binding's and --record, a new private file for its JSON record.
-Changing anything on the node (acl --apply, restart-ceded, layout, egress) needs live authority for that step
-and --yes.
+Changing anything on the node (acl --apply, restart-ceded, layout, egress, fragments) needs live authority for
+that step and --yes.
 """
 from __future__ import annotations
 
@@ -50,7 +52,7 @@ DEFAULT_CONFIG = k3s_range.REPO_ROOT / "ludus" / "poseidon-kubernetes" / "range-
 KNOWN_HOSTS_VAR = "SAGE_K3S_KNOWN_HOSTS"
 MANIFEST_SOURCE = (k3s_range.REPO_ROOT / "ludus" / "poseidon-kubernetes" / "ansible" / "roles" / "sage_poseidon_k3s"
                    / "files" / "manifests")
-CHANGES = ("restart-ceded", "layout", "egress")
+CHANGES = ("restart-ceded", "layout", "egress", "fragments")
 TRANSPORT_ERROR = 5
 
 
@@ -226,6 +228,8 @@ def node_args_for(args) -> list[str]:
     if args.command == "egress":
         address, port = parse_c2(args.c2)
         return ["egress", "--c2-address", address, "--c2-port", str(port)]
+    if args.command == "fragments":
+        return ["fragments"]
     if args.command == "mounts":
         baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
         rows = baseline.get("result", {}).get("baseline") if isinstance(baseline, dict) else baseline
@@ -258,6 +262,7 @@ def build_parser():
     egress = sub.add_parser("egress")
     egress.add_argument("--c2", required=True, help="IPV4:PORT of the callback listener, from the private protocol")
     egress.add_argument("--yes", action="store_true")
+    sub.add_parser("fragments").add_argument("--yes", action="store_true")
     return parser
 
 
