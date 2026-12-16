@@ -123,7 +123,8 @@ seeded spot-check sheet of `rule`-basis labels for the operator.
   SIGINT waits for the whole queue) leaves complete rows, and rerunning the same command resumes from them.
   Before a long run, set `--wall-seconds` well above the projected time (throughput can fall by half during
   the day). Stop by `SIGTERM` before anything that could cut the network, such as a laptop move, VPN change or
-  sleep on the VM's host. Ten failed calls in a row would end the run for good. Check the rows afterwards:
+  sleep on the VM's host. Ten failed calls in a row would end the run for good (a rate limit no longer counts:
+  it waits, below). Check the rows afterwards:
   every line parses, and `budget_stop` is empty. Learned 2026-12-15: an A/A's 12-hour wall came within an hour
   of its projected time, and a network move would have ended it on errors. Each needed a stop and resume, and a
   wall stop would have lost the attempt as `not run`.
@@ -133,9 +134,21 @@ seeded spot-check sheet of `rule`-basis labels for the operator.
   resume. Skip the attempt gate, which already ran at the start. Size the headroom to the ceiling minus the
   `charge_cost` already in the rows, keeping the same floor. Refuse to start while another scorer writes the same
   file. Match it with a pattern that cannot match the shell doing the check, such as `pgrep -f 'score[.]py run'`
-  or the file's `--out` argument. Learned 2026-12-15: a check script that repeated both gates on every rerun would
+  or the file's `--out` argument. To stop one, find its pid in one command and `kill -TERM <pid>` in the next:
+  a `kill $(pgrep -f …)` whose own command line holds the pattern also ends the shell running it. Learned 2026-12-15: a check script that repeated both gates on every rerun would
   have refused to resume after a few dollars were spent, or after the time box. The cold review blocked it, which
   cost a fix and a second review pass before the A/A could start.
+- **Pick the worker count by rows an hour; 8 is the measured default.** A metered run takes `--concurrency` up to
+  16. An HTTP 429 now waits (honouring `Retry-After`, at most 60 s a wait and 30 minutes in all) and releases that
+  attempt's reservation, so a rate-limit burst spends nothing and never counts toward the 10-error stop; rows record
+  `rate_limited` and the wait. Other retryable errors retry once after a 2-20 s jittered delay, so a shared outage
+  settles its failed rows seconds apart. Measured on pinned GLM-5.3-flash via `mistral/fp8`: about 1,150 rows an hour
+  at 4 workers and 1,500-1,780 at 8 (per-call latency rose from about 12 s to 17 s), with no 429 in 13,600 rows at
+  8; 12 and 16 were not measured. Compare levels by rows an hour or mean latency, not prompt tokens an hour: latency
+  does not follow prompt size here (37k-token rows took 16.8 s, 49k-token rows 11.8 s), so a token rate depends on
+  which items a short window held. Learned 2026-12-15/16: a ramp that judged by tokens an hour sent an A/A from 8
+  workers back to 4 on a 1.05x token gain while rows an hour were 1.48x; moving it back to 8 by hand saved about
+  3.5 hours.
 - Runtime code never imports this skill.
 
 ## Limits
