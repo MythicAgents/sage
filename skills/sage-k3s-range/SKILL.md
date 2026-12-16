@@ -129,6 +129,24 @@ The payload build, the fresh operation and the private files belong to the live-
 
 `k3s_reset.py ready --layout <layout> [--c2 IPV4:PORT]` runs the node `ready` step on its own (read-only).
 
+## Verifying a live-check sequence
+
+`scripts/k3s_verify.py <sequence-dir>` reads the records of a four-restore live check and decides the plan's
+did-it-run gate and each acceptance criterion **without touching the range**. The sequence directory holds one
+subdirectory per restore (in order), each with the reset's `run.json` and step records, a `witness.json` and an
+`evidence.json`. It prints the gate and, if the gate passed, each criterion with the evidence it rested on, and
+exits 0 (gate passed and every criterion holds), 3 (the gate failed, so the sequence did not run) or 4 (the gate
+passed but a criterion failed). `--allow-partial` checks per-restore criteria without requiring the full
+host-mounted → container-only → host-mounted → container-only order.
+
+```bash
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_verify.py <sequence-dir> --out <verdict.json>
+```
+
+Because it decides from the records alone, it is the plan's dry-run instrument: run it on captured setup and
+readiness records with deliberate mutations and confirm the gate and positive controls pass while each changed
+criterion fails.
+
 ## Tests
 
 ```bash
