@@ -133,8 +133,11 @@ counts as failed and its text is never read as data. The API address comes from 
 
 `evidence` is read-only: it runs the node `probe` (RBAC matrix, both fragments as digests, audit events, the ceded
 pod's egress) plus the `acl`/`reach`/`mounts` re-read in the host-mounted layout, queries the operation's Poseidon
-callback count, compares the other ranges against `--expect-baseline`, and writes `evidence.json`. The verifier fails
-a restore whose evidence holds no baseline comparison, so always pass `--expect-baseline`. Both
+callback count, compares the other ranges against `--expect-baseline`, and writes `evidence.json`. That comparison
+is an observation only: other ranges change with unrelated use. What isolates the run is its write scope: the reset
+records its two range writes as sent (the rollback's VM IDs, the power-on's machine names), and the verifier fails a
+restore whose writes name anything but the registry's range, its node VM for the rollback and its own two machines
+for the power-on. Both
 refuse unless the run directory already holds a `run.json`; `witness` needs `--yes` because it tasks a live callback.
 `k3s_verify.py` then reads the sequence of run directories and decides the gate and criteria (below).
 

@@ -403,6 +403,7 @@ async def reset(args, binding, registry, entry, mythic, *, now=now_utc, sleep=as
                 settle=30.0, poll=5.0) -> int:
     run = Run(args.run_dir, {"range_id": binding["range_id"], "snapshot": args.snapshot, "layout": args.layout,
                              "operation": args.operation, "node_vm": registry["node_vm"],
+                             "router_vm": registry["router_vm"],
                              "started_utc": now().isoformat(timespec="seconds")})
     ready_record = await readiness(args, binding, registry, entry, mythic, now=now)
     checks = ready_record["checks"]
@@ -420,7 +421,11 @@ async def reset(args, binding, registry, entry, mythic, *, now=now_utc, sleep=as
         restored_at = now()
         rolled = k3s_range.rollback(binding, args.snapshot)
         powered = k3s_range.power(binding, "poweron", "all")
-        run.step(step, {"started_utc": restored_at.isoformat(), "rollback": rolled, "poweron": powered}, True)
+        # The run's only range writes, as sent; the verifier checks that they name the bound range's VMs alone.
+        writes = [{"call": "snapshot rollback", "vmids": [rolled.get("vmid")]},
+                  {"call": "range poweron", "machines": list(powered.get("poweron") or [])}]
+        run.step(step, {"started_utc": restored_at.isoformat(), "rollback": rolled, "poweron": powered}, True,
+                 writes=writes)
 
         step = "ready"
         record, answer, ok = node_step(binding, k3s_reset.ready_args(args.layout, c2_digest),

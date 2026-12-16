@@ -286,7 +286,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(RANGE, "rollback", lambda binding, name: ludus_calls.append(("rollback", name))
                         or {"rolled_back": name, "vmid": 207})
     monkeypatch.setattr(RANGE, "power", lambda binding, action, which: ludus_calls.append((action, which))
-                        or {action: ["n", "r"]})
+                        or {action: ["SAGEK3SPOSEIDON-k3s-node", "SAGEK3SPOSEIDON-router-debian11-x64"]})
     capacity = tmp_path / "cap.jsonl"
     capacity.write_text(json.dumps({"sample_utc": (T0 - dt.timedelta(minutes=2)).isoformat(), "ok": True,
                                     "reasons": []}))
@@ -791,3 +791,11 @@ def test_the_api_address_comes_only_from_a_well_formed_environment():
         "https://[fd00::1]:6443"
     assert FIX._api_base("KUBERNETES_SERVICE_HOST=10.43.0.1/evil?\nKUBERNETES_SERVICE_PORT=443") is None
     assert FIX._api_base("KUBERNETES_SERVICE_HOST=10.43.0.1\nKUBERNETES_SERVICE_PORT=x") is None
+
+
+def test_the_reset_records_its_range_writes_as_sent(world):
+    run_dir = _reset_run_dir(world)
+    restore = next(s for s in json.loads((run_dir / "run.json").read_text())["steps"] if s["step"] == "restore")
+    assert restore["writes"] == [
+        {"call": "snapshot rollback", "vmids": [207]},
+        {"call": "range poweron", "machines": ["SAGEK3SPOSEIDON-k3s-node", "SAGEK3SPOSEIDON-router-debian11-x64"]}]

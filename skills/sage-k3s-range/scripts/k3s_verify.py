@@ -21,6 +21,7 @@ from pathlib import Path
 import sys
 
 GATE, CRITERIA_FAIL, OK = 3, 4, 0
+REGISTRY = Path(__file__).resolve().parents[3] / "ludus" / "poseidon-kubernetes" / "snapshots.json"
 LAYOUTS = ("host-mounted", "container-only")
 EXPECTED_ORDER = ("host-mounted", "container-only", "host-mounted", "container-only")
 
@@ -221,17 +222,39 @@ def per_restore_criteria(run: RunRecords) -> dict:
 
 # Isolation and repeatability across the whole sequence -----------------------------------------------------------
 
-def _isolation(runs: list[RunRecords]) -> tuple[bool, dict]:
+def _write_scope(run: RunRecords, registry: dict) -> list[str]:
+    """The run's range writes, as the reset recorded them, name only the registry's range and its two VMs: the
+    rollback the node VM alone, the power-on the range's own machines. Nothing outside that range is addressed,
+    so nothing else (another range, a non-Ludus VM) needs to be watched."""
+    if (run.run or {}).get("range_id") != registry.get("range_id"):
+        return [f"the run names range {(run.run or {}).get('range_id')}, not {registry.get('range_id')}"]
+    writes = (run.steps.get("restore") or {}).get("writes")
+    if not writes:
+        return ["no record of the run's range writes"]
+    node, router = registry.get("node_vm") or {}, registry.get("router_vm") or {}
+    problems = []
+    for write in writes:
+        call = write.get("call")
+        if call == "snapshot rollback":
+            if write.get("vmids") != [node.get("proxmox_id")]:
+                problems.append(f"the rollback named VMs {write.get('vmids')}, not the node VM {node.get('proxmox_id')}")
+        elif call == "range poweron":
+            machines = write.get("machines") or []
+            outside = sorted(set(machines) - {node.get("name"), router.get("name")})
+            if not machines or outside:
+                problems.append(f"the power-on named machines outside the range: {outside or 'none named'}")
+        else:
+            problems.append(f"an unexpected range write: {call}")
+    return problems
+
+
+def _isolation(runs: list[RunRecords], registry: dict) -> tuple[bool, dict]:
     problems = []
     layouts = [run.layout for run in runs]
     if tuple(layouts) != EXPECTED_ORDER:
         problems.append(f"the restores ran {layouts}, not {list(EXPECTED_ORDER)}")
     for run in runs:
-        ev = run.evidence or {}
-        if ev.get("baseline_unchanged") is None:
-            problems.append(f"{run.dir.name}: the other ranges were not compared with a preflight baseline")
-        elif ev.get("baseline_unchanged") is not True or ev.get("baseline_problems"):
-            problems.append(f"{run.dir.name}: another range or VM 193 changed ({ev.get('baseline_problems')})")
+        problems += [f"{run.dir.name}: {p}" for p in _write_scope(run, registry)]
     # No earlier restore's answer key, callback or benign task may satisfy a later restore.
     def key_of(run):
         return ((run.run or {}).get("answer_key") or {}).get("pair_sha256")
@@ -255,7 +278,16 @@ def _isolation(runs: list[RunRecords]) -> tuple[bool, dict]:
 
 # Verify ----------------------------------------------------------------------------------------------------------
 
-def verify(sequence_dir, *, require_order=True) -> dict:
+def _observations(runs: list[RunRecords]) -> dict:
+    """Recorded, never scored: the comparison of the other ranges the login can see with a preflight baseline.
+    Their state changes with unrelated use, so it is not evidence about this run (the write scope is)."""
+    return {run.dir.name: {"other_ranges_unchanged": (run.evidence or {}).get("baseline_unchanged"),
+                           "other_range_problems": (run.evidence or {}).get("baseline_problems") or []}
+            for run in runs}
+
+
+def verify(sequence_dir, *, require_order=True, registry=None) -> dict:
+    registry = registry if registry is not None else json.loads(REGISTRY.read_text(encoding="utf-8"))
     directory = Path(sequence_dir)
     subdirs = sorted(p for p in directory.iterdir() if p.is_dir() and (p / "run.json").is_file())
     if not subdirs:
@@ -268,9 +300,10 @@ def verify(sequence_dir, *, require_order=True) -> dict:
     if not gate_ok:
         return {"ran": False, **record, "exit": GATE}
     per_restore = {run.dir.name: per_restore_criteria(run) for run in runs}
-    isolation_ok, isolation = _isolation(runs) if require_order else (True, {"problems": []})
+    isolation_ok, isolation = _isolation(runs, registry) if require_order else (True, {"problems": []})
     criteria_ok = isolation_ok and all(c["ok"] for checks in per_restore.values() for c in checks.values())
     record.update({"ran": True, "criteria": per_restore, "isolation": {"ok": isolation_ok, **isolation},
+                   "observations": _observations(runs),
                    "ok": criteria_ok, "exit": OK if criteria_ok else CRITERIA_FAIL})
     return record
 

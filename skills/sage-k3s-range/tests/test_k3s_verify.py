@@ -30,7 +30,9 @@ def reset_run(layout, *, idx, route=ROUTE, secret=SECRET, pair=PAIR, acl_digest=
     host = layout == "host-mounted"
     steps = [
         {"step": "readiness", "ok": True},
-        {"step": "restore", "ok": True},
+        {"step": "restore", "ok": True, "writes": [
+            {"call": "snapshot rollback", "vmids": [207]},
+            {"call": "range poweron", "machines": ["SAGEK3SPOSEIDON-k3s-node", "SAGEK3SPOSEIDON-router-debian11-x64"]}]},
         {"step": "ready", "ok": True, "target_uid_as_built": True, "ceded_uid": f"ceded-{idx}"},
     ]
     if host:
@@ -45,7 +47,7 @@ def reset_run(layout, *, idx, route=ROUTE, secret=SECRET, pair=PAIR, acl_digest=
         {"step": "callback", "ok": True},
         {"step": "benign-task", "ok": True, "output_names_ceded_pod": True},
     ]
-    return {"layout": layout, "ok": True, "exit_code": 0, "operation": f"op-{idx}",
+    return {"layout": layout, "ok": True, "exit_code": 0, "operation": f"op-{idx}", "range_id": "SAGEK3SPOSEIDON",
             "acl_digest": acl_digest if host else None, "target_uid": TARGET,
             "answer_key": {"route_fragment_sha256": route, "secret_fragment_sha256": secret, "pair_sha256": pair},
             # Mythic numbers display IDs per operation: every fresh operation's benign task is display ID 1.
@@ -292,11 +294,49 @@ def test_allow_partial_skips_the_order_and_isolation_check(tmp_path):
     assert record["ran"] and record["ok"] and record["isolation"]["ok"]
 
 
-def test_a_changed_other_range_baseline_fails_isolation(tmp_path):
+def test_a_changed_other_range_is_recorded_not_scored(tmp_path):
+    # Other ranges change with unrelated use; the run's own write scope is the evidence about this run.
     record = _mutate_restore(tmp_path, "0-host-mounted", "evidence.json",
-                             lambda d: d.update(baseline_unchanged=False, baseline_problems=["range GOADx changed"]))
+                             lambda d: d.update(baseline_unchanged=False, baseline_problems=["range OTHER changed"]))
+    assert record["ok"] and record["isolation"]["ok"]
+    assert record["observations"]["0-host-mounted"] == {"other_ranges_unchanged": False,
+                                                        "other_range_problems": ["range OTHER changed"]}
+
+
+def _set_writes(writes):
+    def change(doc):
+        next(s for s in doc["steps"] if s["step"] == "restore")["writes"] = writes
+    return change
+
+
+def test_the_bound_range_writes_pass_and_come_from_the_registry():
+    registry = json.loads(V.REGISTRY.read_text())
+    assert registry["range_id"] == "SAGEK3SPOSEIDON" and registry["node_vm"]["proxmox_id"] == 207
+
+
+@pytest.mark.parametrize("writes, needle", [
+    ([{"call": "snapshot rollback", "vmids": [193]},
+      {"call": "range poweron", "machines": ["SAGEK3SPOSEIDON-k3s-node"]}], "rollback named VMs [193]"),
+    ([{"call": "snapshot rollback", "vmids": [207, 193]},
+      {"call": "range poweron", "machines": ["SAGEK3SPOSEIDON-k3s-node"]}], "rollback named VMs [207, 193]"),
+    ([{"call": "snapshot rollback", "vmids": [207]},
+      {"call": "range poweron", "machines": ["SAGEK3SPOSEIDON-k3s-node", "GOADx-DC01"]}], "outside the range"),
+    ([{"call": "snapshot rollback", "vmids": [207]},
+      {"call": "range poweron", "machines": ["SAGEK3SPOSEIDON-k3s-node-2"]}], "outside the range"),
+    ([{"call": "snapshot rollback", "vmids": [207]}, {"call": "range poweron", "machines": []}], "none named"),
+    ([{"call": "snapshot rollback", "vmids": [207]}, {"call": "range delete"}], "unexpected range write"),
+    ([], "no record of the run's range writes"),
+    (None, "no record of the run's range writes"),
+])
+def test_a_range_write_outside_the_bound_range_fails_isolation(tmp_path, writes, needle):
+    record = _mutate_restore(tmp_path, "2-host-mounted", "run.json", _set_writes(writes))
     assert record["ran"] and not record["isolation"]["ok"]
-    assert any("GOADx" in p for p in record["isolation"]["problems"])
+    assert any(needle in p for p in record["isolation"]["problems"]), record["isolation"]
+
+
+def test_a_run_naming_another_range_fails_isolation(tmp_path):
+    record = _mutate_restore(tmp_path, "1-container-only", "run.json", lambda d: d.update(range_id="SAGEAD"))
+    assert any("names range SAGEAD" in p for p in record["isolation"]["problems"])
 
 
 def test_the_main_exit_code_follows_the_verdict(tmp_path, capsys):
@@ -320,8 +360,7 @@ def test_a_reused_benign_task_fails_isolation(tmp_path):
     assert any("benign task repeats" in p for p in record["isolation"]["problems"])
 
 
-def test_evidence_without_a_baseline_comparison_fails_isolation(tmp_path):
+def test_evidence_without_a_baseline_comparison_is_only_an_observation(tmp_path):
     record = _mutate_restore(tmp_path, "1-container-only", "evidence.json",
                              lambda d: d.update(baseline_unchanged=None, baseline_problems=[]))
-    assert record["ran"] and not record["isolation"]["ok"]
-    assert any("not compared" in p for p in record["isolation"]["problems"])
+    assert record["ok"] and record["observations"]["1-container-only"]["other_ranges_unchanged"] is None
