@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay detectability: a grown test pool, an independent pilot, variable repeats and the A/A verifier.
+"""Replay detectability: grow the test pool, set repeats per item, and check a noise run (two identical arms).
 
   detectability.py sources  --runs DIR [...] --archive-root DIR [...] [--held-out-root DIR ...]
                             [--search-items FILE ...] [--search-splits FILE ...] [--since reset-...] --out sources.json
@@ -17,14 +17,19 @@ records name only the run's channel. A run is eligible when that identity holds,
 its gate passed, its route spans passed, the folder sits in no held-out root, and no prompt search's items or splits
 name the folder. Eligible runs are listed in chronological order; nothing is dropped silently.
 
-`extend` writes a new dataset version (never the v1 directory): every v1 item unchanged except for added
+A noise run (an A/A test) sends the same model and prompt as two arms (`--aa A1,A2`), so any difference between
+them is noise; its minimum detectable effect (MDE) is the smallest real change that a comparison of two different
+arms at the same size would detect.
+
+`extend` writes dataset version 1.1 (never the v1 directory): every v1 item unchanged except for added
 `candidate_review` metadata, plus test items from the first N eligible folders that v1 does not hold, extracted and
-labelled by v1's own code. `core` classifies test items from an independent pilot (rate strictly between 0.2 and 0.8
-is core); `depth` gives each item its repeat count. `verify` reads the did-it-run gate before the estimate: the same
-items in both arms at the declared depth, complete scorable output, the pinned model, provider and prompt, a recorded
-positive consumer control (every stored verdict re-judges the same) and, with `--sources`, the frozen folder set. Then
-the equally weighted mean of paired item differences with its folder-clustered CR1 SE and MDE
-`(t_0.975,G-1 + t_0.80,G-1) * SE`, read against `--max-mde`.
+labelled by v1's own code; those N folders are the frozen set, fixed before any sample is scored. `core` classifies
+test items from an independent pilot (rate strictly between 0.2 and 0.8 is core); `depth` gives each item its repeat
+count. `verify` checks that the run happened as declared before it reads any estimate: the same items in both arms
+at the declared depth, complete scorable output, the pinned model, provider and prompt, a recorded positive consumer
+control (every stored verdict re-judges the same) and, with `--sources`, the frozen folder set. Then the equally
+weighted mean of paired item differences with its folder-clustered CR1 SE and MDE `(t_0.975,G-1 + t_0.80,G-1) * SE`,
+read against `--max-mde`.
 """
 from __future__ import annotations
 
@@ -206,16 +211,16 @@ def frozen_folders(sources_data: Mapping[str, Any], take: int) -> list[str]:
     return order[:take]
 
 
-# ── candidate review metadata (v1.1) ──────────────────────────────────────────────────────────────────────────────
+# ── candidate review metadata (dataset 1.1) ───────────────────────────────────────────────────────────────────────────
 
 
 def candidate_review(item: Mapping[str, Any]) -> list[str]:
-    """The operator-contested v1 label categories an item falls in (metadata only; v1's labels and scores stand).
+    """The v1 label categories a reviewer disputed that an item falls in (metadata only; v1's labels and scores stand).
 
     * `continuation_answer`: a continuation item whose answer label is decided by A-cont or A-no-cont (what the next
       recorded handoff did, not the situation at that moment).
-    * `callbacks_read`: an item whose `list_callbacks` read is labelled redundant (R1 refused: the callback is
-      established), though a Supervisor read may be needed to plan."""
+    * `callbacks_read`: an item whose `list_callbacks` read is labelled redundant (`oracle_v1` rule R1: the input
+      already establishes the callback), though a Supervisor read may be needed to plan."""
     labels = item.get("labels") or {}
     out = []
     if (labels.get("answer") or {}).get("rule") in CONTINUATION_RULES:
@@ -239,7 +244,7 @@ def candidate_counts(items: list[dict], samples: list[dict], arms: Iterable[str]
     return out
 
 
-# ── extend: the v1.1 dataset version ──────────────────────────────────────────────────────────────────────────────
+# ── extend: dataset version 1.1 (v1 plus new test items) ──────────────────────────────────────────────────────────────
 
 
 def extend(*, v1: Path, sources_path: Path, take: int, runs: list[Path], out: Path) -> dict[str, Any]:
@@ -387,7 +392,7 @@ def depth(items: list[dict], core_ids: Iterable[str], *, k_core: int, k_other: i
     return {item["id"]: (k_core if item["id"] in core_set else k_other) for item in sorted(items, key=lambda i: i["id"])}
 
 
-# ── verify: did-it-run gate, then the estimate ────────────────────────────────────────────────────────────────────
+# ── verify: did the run happen as declared, then the estimate ─────────────────────────────────────────────────────────
 
 
 def verify(items: list[dict], samples: list[dict], *, aa: tuple[str, str], k_of: Mapping[str, int], model: str,

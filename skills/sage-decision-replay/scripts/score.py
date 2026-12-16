@@ -276,7 +276,7 @@ def sample_record(item: dict, arm: str, model: str, prompt_id: str, index: int, 
     choice = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
     if not isinstance(choice, dict) or payload.get("error"):
         # Scorable means the model answered: a 2xx response carrying a choice. Anything else counts toward the
-        # route's consecutive-error stop and against G3.
+        # route's consecutive-error stop and against analyze.py's scorable share (`G3`).
         error = meta.get("error") or ("provider error in a 2xx response" if payload.get("error")
                                       else "no choice in the response")
         record.update({"scorable": False, "pass": False, "verdict": {"admitted": False, "errors": [error]},
@@ -488,7 +488,8 @@ def plan_tasks(items: Iterable[dict], arms: list[tuple[str, str]], k: int,
                done: set[tuple[str, str, int]], depth: dict[str, int] | None = None
                ) -> list[tuple[dict, str, str, int]]:
     """(item, arm, route, sample) in item-major order, arms in the given order within each item. `depth` gives each
-    item its own number of samples per arm (the detectability A/A's 16 core / 3 other); otherwise every item gets k."""
+    item its own number of samples per arm (for example 16 for items whose pass rate varies and 3 for the rest);
+    otherwise every item gets k."""
     return [(item, arm, route, index) for item in items for arm, route in arms
             for index in range(depth[item["id"]] if depth is not None else k)
             if (item["id"], arm, index) not in done]

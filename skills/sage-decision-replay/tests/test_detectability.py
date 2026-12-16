@@ -1,7 +1,7 @@
-"""Replay detectability: the A/A verifier at mixed depth (checked against a hand calculation), its did-it-run gate,
-span-identity source matching, the pilot's core rule and the v1.1 candidate metadata. Archives, runs and samples here
-are synthetic (labelled so); the statistics are checked by an independent calculation, and labels come from v1's own
-`oracle_v1.label_item`.
+"""Replay detectability: the noise-run check (two identical arms) at mixed depth (checked against a hand
+calculation), its check that the run happened as declared, span-identity source matching, the pilot's core rule and
+dataset 1.1's candidate metadata. Archives, runs and samples here are synthetic (labelled so); the statistics are
+checked by an independent calculation, and labels come from v1's own `oracle_v1.label_item`.
 """
 from __future__ import annotations
 
@@ -259,7 +259,7 @@ def test_the_frozen_test_takes_the_first_eligible_folders_and_refuses_a_short_po
         detectability.frozen_folders(data, 84)
 
 
-# ── v1.1 candidate metadata ───────────────────────────────────────────────────────────────────────────────────────
+# ── dataset 1.1 candidate metadata ────────────────────────────────────────────────────────────────────────────────────
 
 CONT = ("Internal Supervisor continuation: assess the available specialist results against the current operator "
         "request.")
@@ -289,7 +289,7 @@ def test_candidate_review_marks_continuation_answers_and_redundant_callback_read
     assert "continuation_answer" in detectability.candidate_review(_item(oracle=PLAIN, continuation=True))  # A-no-cont
     assert "continuation_answer" not in detectability.candidate_review(_item(oracle=PLAIN, continuation=False))
     assert "callbacks_read" in detectability.candidate_review(
-        _item(oracle=PLAIN, continuation=False, verdict=ADMITTED_ON_2, bound="2"))     # established: R1 refuses
+        _item(oracle=PLAIN, continuation=False, verdict=ADMITTED_ON_2, bound="2"))     # established: rule R1 refuses
     assert "callbacks_read" not in detectability.candidate_review(
         _item(oracle=PLAIN, continuation=False, verdict=ADMITTED_ON_2))                # unestablished: R1 admits
 
@@ -307,7 +307,7 @@ def test_candidate_counts_report_items_and_responses_apart_from_the_estimate():
 
 
 def _control_archive(root: Path) -> Path:
-    """The recorded G5 controls as a miniature archive (as test_decision_replay builds it)."""
+    """The recorded control handoffs as a miniature archive (as test_decision_replay builds it)."""
     for control in json.loads(FIXTURE.read_text(encoding="utf-8"))["controls"].values():
         base = root / control["folder"] / "installed"
         (base / ".phoenix").mkdir(parents=True)
@@ -331,7 +331,7 @@ def _control_archive(root: Path) -> Path:
 
 
 def test_recorded_control_items_get_metadata_from_their_v1_labels(tmp_path):
-    """Recorded: the two G5 controls, extracted and labelled by v1's own code. Both are operator turns (A-no-turn),
+    """Recorded: the two control handoffs, extracted and labelled by v1's own code. Both are operator turns (A-no-turn),
     so neither is a continuation answer; the read category follows each item's recorded R1 label."""
     import consumer
     import extract

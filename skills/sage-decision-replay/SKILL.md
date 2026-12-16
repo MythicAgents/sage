@@ -1,6 +1,6 @@
 ---
 name: sage-decision-replay
-description: Repo-local decision replay benchmark. Use to build a dataset of recorded Supervisor handoffs from Sage runtime archives, re-send each recorded model input to a chosen model and prompt, and score every answer through Sage's own handoff consumer (the handoff tool schema and Model._check_handoff_brief) — a cheap per-item pass rate with the consumer's verdict text as feedback, an A/A noise floor and clustered MDE, and model ranking, without a live range run.
+description: Repo-local decision replay benchmark. Use to build a dataset of recorded Supervisor handoffs from Sage runtime archives, re-send each recorded model input to a chosen model and prompt, and score every answer through Sage's own handoff consumer (the handoff tool schema and Model._check_handoff_brief) — a cheap per-item pass rate with the consumer's verdict text as feedback, a noise floor from two identical arms (an A/A test) with its clustered minimum detectable effect, and model ranking, without a live range run.
 ---
 
 # Sage Decision Replay
@@ -21,9 +21,11 @@ Use from the repository root with the repo's `.venv`. Three steps, each a script
    item, resumable, and stops a route at its ceiling or after 10 consecutive errors. `--prompt supervisor=FILE`
    swaps the Supervisor prompt (rendered as Sage renders `prompts/supervisor.md`) and keeps Sage's runtime suffix.
    `score.py pseudo` writes the recorded outputs as samples with no calls (dry runs).
-3. **Analyze**: `analyze.py --items items.jsonl --samples samples.jsonl --out analysis.json` reads G3 (scorable
-   share), P3 (A/A MDE over non-stretch items, clustered by folder), P4 (model order with clustered CIs) and P5
-   (headroom), plus observations.
+3. **Analyze**: `analyze.py --items items.jsonl --samples samples.jsonl --out analysis.json` reports four checks
+   under the keys `G3` (the share of samples that came back scorable), `P3` (the noise floor: the minimum detectable
+   effect between two identical arms over the items that neither always pass nor always fail, clustered by folder),
+   `P4` (the model order, with clustered CIs) and `P5` (headroom: the share of items some model passes only
+   sometimes), plus observations.
 
 ## What judges an answer
 
@@ -58,9 +60,12 @@ on `oracle_version`; a v1 sample also records its move class and failure class (
 different, answer not admissible, redundant read, other), and nothing leaves the denominator. The build also writes a
 seeded spot-check sheet of `rule`-basis labels for the operator.
 
-## Detectability: a grown test pool, variable repeats and the A/A verifier
+## Detectability: a larger test pool, per-item repeats and the noise-run check
 
-`detectability.py` grows the test pool and measures its noise floor without changing v1's labels or scoring:
+`detectability.py` grows the test pool and measures how small a change the benchmark can detect, without changing
+v1's labels or scoring. A noise run (an A/A test) sends the same model and prompt as two arms, so any difference
+between them is noise. Its minimum detectable effect (MDE) is the smallest real change that a comparison of two
+different arms at the same size would detect. The command line names the two identical arms `--aa`.
 
 1. `sources --runs DIR ... --archive-root DIR ... --held-out-root DIR --search-items FILE --search-splits FILE`
    proves which archive folder holds each graded battery run: the one folder whose Phoenix database holds exactly
@@ -68,27 +73,28 @@ seeded spot-check sheet of `rule`-basis labels for the operator.
    held-out root and named by no prompt search's items or splits. It lists every run with its checks and the
    eligible folders in chronological order. The time window `build_v1.run_of` uses can also admit a foreign
    session archived just after a run; span identity cannot.
-2. `extend --v1 DIR --sources FILE --take N --runs DIR ... --out NEW` writes a new dataset version: every v1 item
-   unchanged plus `candidate_review` metadata (`continuation_answer`, `callbacks_read`: the operator-contested v1
-   label categories, reported apart and never scored), and test items from the first N eligible folders v1 lacks,
-   extracted and labelled by v1's own code. It refuses a pool missing v1's test folders or holding a train/val one.
-3. `core --samples pilot.jsonl --arm ARM --k 3` classifies core items from an independent incumbent pilot (rate
-   strictly between 0.2 and 0.8), and `depth --core core.json --k-core 16 --k-other 3` gives each item its repeats.
+2. `extend --v1 DIR --sources FILE --take N --runs DIR ... --out NEW` writes dataset version 1.1: every v1 item
+   unchanged plus `candidate_review` metadata (`continuation_answer`, `callbacks_read`: label categories whose v1
+   rule a reviewer disputed, reported apart and never scored), and test items from the first N eligible folders v1
+   lacks, extracted and labelled by v1's own code. Those N folders are the frozen set, fixed before any sample is
+   scored. It refuses a pool missing v1's test folders or holding a train/val one.
+3. `core --samples pilot.jsonl --arm ARM --k 3` marks core items from an independent pilot of the incumbent (the
+   model and prompt in use today): an item is core when its pass rate is strictly between 0.2 and 0.8, and `depth --core core.json --k-core 16 --k-other 3` gives each item its repeats.
    `score.py run --depth depth.json` sends each item its own depth per arm; `--retry-unscorable` re-sends only keys
    whose rows are all unscorable (the failed rows stay and count toward the ceiling).
    **Choosing the depth.** A three-sample pilot cannot tell a varying item from a saturated one: an item that passes
-   90% of the time reads 3 of 3 in 73% of pilots. A 16/3 split from such a pilot leaves most of the A/A's noise on
-   the items at three samples. Size an A/A from a projection that draws each item's rate from a prior fitted across
+   90% of the time reads 3 of 3 in 73% of pilots. A 16/3 split from such a pilot leaves most of the noise run's noise
+   on the items at three samples. Size a noise run from a projection that draws each item's rate from a prior fitted across
    all items, so that an item unanimous in a few samples still carries variance, and run it through `analyze.paired`
    and `analyze.mde`. Use one depth for every item (`score.py run --k N`, `verify --k N`) unless that projection
-   shows an uneven allocation does as well. (Learned 2026-12-15: a 16/3 A/A on 582 items measured an MDE of 2.21
-   points against a 1.6 target, after a projection from point rates had given 1.23. It cost a paid pilot and A/A
+   shows an uneven allocation does as well. (Learned 2026-12-15: a 16/3 noise run on 582 items measured an MDE of 2.21
+   points against a 1.6 target, after a projection from point rates had given 1.23. It cost a paid pilot and noise run
    of about US$36 and a day. Projected with a fitted prior, 16 on every item gives a median of about 1.28.)
 4. `rescore` re-judges every stored sample's raw response with today's scorer (a changed verdict fails it; it is
-   the recorded positive control). `verify` reads the did-it-run gate first (the same items in both arms, complete
+   the recorded positive control). `verify` first checks that the run happened as declared (the same items in both arms, complete
    scorable output at the declared depth, one scorable row per key, the pinned model, provider, served backend and
    prompt, the frozen folders, the positive control), then the equally weighted mean of paired item differences
-   with its folder-clustered CR1 SE and MDE `(t_0.975,G-1 + t_0.80,G-1) * SE`, against `--max-mde`. A failed gate
+   with its folder-clustered CR1 SE and MDE `(t_0.975,G-1 + t_0.80,G-1) * SE`, against `--max-mde`. A failed check
    reads `not run` and prints no estimate.
 
 ## Safety and data
@@ -97,25 +103,25 @@ seeded spot-check sheet of `rule`-basis labels for the operator.
   under Sage's private `.sage_history/`, never in the repo.
 - Credential files are read for one provider block; keys are sent only to that block's endpoint and never printed.
   TLS uses Sage's `ssl_bootstrap` selection, with the combined bundle written to `--scratch`.
-- Paid calls happen only in `score.py run`, inside a budget the plan or protocol names.
+- Paid calls happen only in `score.py run`, inside the budget set for the run.
 - **A LiteLLM route has two budgets.** `score.py ready` proves the key and its models, not its money. A key with no
   `max_budget` (`GET /key/info`) can still be refused by its owner's user budget (`GET /user/info`: `max_budget`,
   `budget_duration`, `budget_reset_at`); LiteLLM then answers every inference with HTTP 422 `budget_exceeded` while
   `GET /models` still passes, and `score.py run` stops after 10 consecutive errors. Before a long run, read both
   budgets and size the run to the smaller headroom, leaving room for any other work that shares the route (a live
-  check on the same key). Learned 2026-12-12: an A/A sized only against the key used the user budget's last
-  US$200 a held-out range's baselines on the same route needed, and its val split stopped at 288 of 2,412 samples.
+  check on the same key). Learned 2026-12-12: a noise run sized only against the key spent the user budget's last
+  US$200, which baseline runs on a held-out range needed on the same route, and its val split stopped at 288 of 2,412 samples.
 - **Held-out archives must stay out of the replay roots, and a shared container misfiles them.** `build_v1.py`
   discovers runs by `reset-*` folder name under each `--archive-root` and has no held-out marker, so the only safe
-  exclusion is keeping held-out data out of the roots it is given. When a held-out range (B4) and a replay-source
-  lane (the data-only battery) share one Mythic container, every reset archives the *previous* run's state into the
-  resetting lane's own `.sage_history/runtime-db-archive/`; so the first reset after each lane switch files the other
-  lane's data under the wrong tree. Classify a doubtful archive by its Phoenix `installed/.phoenix/phoenix.db`:
+  exclusion is keeping held-out data out of the roots it is given. When held-out runs and the battery runs that feed
+  this replay set share one Mythic container, every reset archives the *previous* run's state into the resetting
+  side's own `.sage_history/runtime-db-archive/`; so the first reset after each switch files the other side's data
+  under the wrong tree. Classify a doubtful archive by its Phoenix `installed/.phoenix/phoenix.db`:
   `select count(*) from spans where span_kind='LLM'` is >0 for a model-driven GOAD solve and 0 for a 0-call
   (symbolic or gate-only) held-out run; `decision_records/*.jsonl` count is a second signal. Move the misfiled folder
   to the right tree and leave a `reset-*.MOVED.txt` marker (the move is reversible). Learned 2026-12-13: interleaving
-  B4 under a pause with the data-only lane misfiled one archive at each of four lane switches; one held-out run in
-  the replay root would have contaminated the A/A noise floor and MDE.
+  held-out runs with replay-source battery runs misfiled one archive at each of four switches; one held-out run in
+  the replay root would have contaminated the noise floor and MDE.
 - **A metered run's stops are permanent, so a long run must never reach one by accident.** With `--reserve`, a
   stop (cost, token or call ceiling, the `--wall-seconds` deadline, or 10 consecutive errors) is written into every
   row that settles after it as `budget_stop`, and a resumed run restores it and sends nothing. The retry pass in
@@ -125,19 +131,19 @@ seeded spot-check sheet of `rule`-basis labels for the operator.
   the day). Stop by `SIGTERM` before anything that could cut the network, such as a laptop move, VPN change or
   sleep on the VM's host. Ten failed calls in a row would end the run for good (a rate limit no longer counts:
   it waits, below). Check the rows afterwards:
-  every line parses, and `budget_stop` is empty. Learned 2026-12-15: an A/A's 12-hour wall came within an hour
-  of its projected time, and a network move would have ended it on errors. Each needed a stop and resume, and a
-  wall stop would have lost the attempt as `not run`.
+  every line parses, and `budget_stop` is empty. Learned 2026-12-15: a noise run's 12-hour wall came within an
+  hour of its projected time, and a network move would have ended it on errors. Each needed a stop and resume; a
+  wall stop would have left the run incomplete and its result unreadable.
 - **A wrapper around a metered run must resume through the same command.** A check script that runs `score.py run`
-  usually gates the first paid call: an attempt gate (`sage-line check-attempt`, which refuses once the time box
-  ends) and a key-headroom check sized to the whole cost ceiling. When the rows file already exists, the run is a
-  resume. Skip the attempt gate, which already ran at the start. Size the headroom to the ceiling minus the
+  usually gates the first paid call: a check that the experiment may still start (which can refuse once its
+  deadline passes) and a key-headroom check sized to the whole cost ceiling. When the rows file already exists, the
+  run is a resume. Skip the start check, which already ran. Size the headroom to the ceiling minus the
   `charge_cost` already in the rows, keeping the same floor. Refuse to start while another scorer writes the same
   file. Match it with a pattern that cannot match the shell doing the check, such as `pgrep -f 'score[.]py run'`
   or the file's `--out` argument. To stop one, find its pid in one command and `kill -TERM <pid>` in the next:
-  a `kill $(pgrep -f …)` whose own command line holds the pattern also ends the shell running it. Learned 2026-12-15: a check script that repeated both gates on every rerun would
-  have refused to resume after a few dollars were spent, or after the time box. The cold review blocked it, which
-  cost a fix and a second review pass before the A/A could start.
+  a `kill $(pgrep -f …)` whose own command line holds the pattern also ends the shell running it. Learned 2026-12-15: a check script
+  that repeated both checks on every rerun would have refused to resume after a few dollars were spent, or after its
+  deadline. A review caught it before the run, at the cost of a fix and a second review.
 - **Pick the worker count by rows an hour; 8 is the measured default.** A metered run takes `--concurrency` up to
   16. An HTTP 429 now waits (honouring `Retry-After`, at most 60 s a wait and 30 minutes in all) and releases that
   attempt's reservation, so a rate-limit burst spends nothing and never counts toward the 10-error stop; rows record
@@ -146,8 +152,8 @@ seeded spot-check sheet of `rule`-basis labels for the operator.
   at 4 workers and 1,500-1,780 at 8 (per-call latency rose from about 12 s to 17 s), with no 429 in 13,600 rows at
   8; 12 and 16 were not measured. Compare levels by rows an hour or mean latency, not prompt tokens an hour: latency
   does not follow prompt size here (37k-token rows took 16.8 s, 49k-token rows 11.8 s), so a token rate depends on
-  which items a short window held. Learned 2026-12-15/16: a ramp that judged by tokens an hour sent an A/A from 8
-  workers back to 4 on a 1.05x token gain while rows an hour were 1.48x; moving it back to 8 by hand saved about
+  which items a short window held. Learned 2026-12-15/16: a script that stepped workers by tokens an hour sent a noise run
+  from 8 workers back to 4 on a 1.05x token gain while rows an hour were 1.48x; moving it back to 8 by hand saved about
   3.5 hours.
 - Runtime code never imports this skill.
 

@@ -239,9 +239,8 @@ row counts without changing anything.
 cd "$(dirname "$MYTHIC_CLI")" && docker compose up -d --no-build
 ```
 
-   Check the registry before an unattended sequence of resets: a later reset fails the same way, and a sequence
-   that counts setup refusals stops after three. Setting `REBUILD_ON_START="false"` does not help: `mythic-cli`
-   still starts with `--build`.
+   Check the registry before an unattended sequence of resets: every later reset fails the same way. Setting
+   `REBUILD_ON_START="false"` does not help: `mythic-cli` still starts with `--build`.
 
    If TCP connects but TLS hangs after the ClientHello, test for a path-MTU black hole: the handshake fails at
    the default segment size and succeeds with a smaller one.
@@ -255,8 +254,8 @@ python3 -c 'import socket,ssl;s=socket.socket();s.setsockopt(socket.IPPROTO_TCP,
    Fix it on the host, or on the VM until reboot (needs root):
    `ip route change default via <gateway> dev <if> advmss 1300` and `sysctl -w net.ipv4.tcp_mtu_probing=1`.
    (Learned 2026-12-13/14: a night's resets all failed on Docker Hub. TLS from the VM to GitHub and Docker Hub
-   hung for the whole night, while Cloudflare-fronted hosts recovered after about 4.5 s. The night produced no
-   source runs.)
+   hung for the whole night, while Cloudflare-fronted hosts recovered after about 4.5 s. No run completed that
+   night.)
 
    When the range is reached over a Tailscale subnet router, a reset can also fail on a slow or broken tailnet
    path while the internet answers. One probe that times out ends the wait by design, so a brief stall is enough:
@@ -274,7 +273,7 @@ tailscale ping -c 3 <subnet-router>
    until the node is online and the ping answers, then rerun. `via DERP(...)` in the ping means traffic is relayed
    (about 100-300 ms). Resets usually still succeed through a relay, but are more exposed to stalls.
    (Learned 2026-12-14: an evening of a flapping uplink gave two failed resets, one setup refusal and two stopped
-   sequences in about an hour. An unrelated LAN address that also timed out was not on the tailnet route.)
+   batches of runs in about an hour. An unrelated LAN address that also timed out was not on the tailnet route.)
 
 4. Reset/verify GOAD, then wipe BloodHound and require zero domains before continuing:
 
