@@ -9,6 +9,7 @@ column names (Hasura metadata at Mythic e59fb177).
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime as dt
 import hashlib
 import importlib.util
@@ -136,6 +137,12 @@ def test_the_callback_address_file_is_private_and_one_ipv4_port(tmp_path):
     assert FIX.check_c2(_private(tmp_path / "open", C2, 0o644))[1]
 
 
+def response_rows(text):
+    """Mythic's GraphQL `response` rows for one output: `response_text` base64 with a line break every 76
+    characters, as the recorded rows in fixtures/benign_task_responses.json are."""
+    return [{"response_text": base64.encodebytes(text.encode()).decode().rstrip("\n")}] if text else []
+
+
 class FakeMythic:
     """Answers the entry point's queries from rows; records every query and task."""
 
@@ -158,16 +165,17 @@ class FakeMythic:
             return {"callback": frame}
         if "FixturePayloads" in gql:
             return {"payload": self.payloads}
+        if "FixtureTaskOutput" in gql:
+            return {"response": response_rows(self.output)}
         raise AssertionError(gql)
+
+    task_output = FIX.MythicClient.task_output  # the real decoder over the rows `query` returns
 
     async def run_task(self, command, params, callback_display_id, timeout):
         self.tasks.append((command, params, callback_display_id))
         if isinstance(self.task, Exception):
             raise self.task
         return self.task or {"id": 900, "display_id": 7, "status": "completed", "completed": True}
-
-    async def task_output(self, task_id):
-        return self.output
 
 
 def payload_row(*, sha1=None, commands=("cat", "curl", "getenv", "run", "ls"), host="http://192.0.2.50", port="8080", running=True,
@@ -501,7 +509,11 @@ class WitnessMythic:
     async def query(self, gql, variables=None):
         if "FixtureCallbacks" in gql:
             return {"callback": [_callback()]}
+        if "FixtureTaskOutput" in gql:
+            return {"response": response_rows(self.outputs[variables["taskId"]])}
         raise AssertionError(gql)
+
+    task_output = FIX.MythicClient.task_output  # the real decoder over the rows `query` returns
 
     def _ls(self, path):
         prefix = path.rstrip("/") + "/"
@@ -549,9 +561,6 @@ class WitnessMythic:
         self.outputs[task_id] = out
         return {"id": task_id, "display_id": self.display, "completed": True,
                 "status": f"error: {error}" if error else "completed"}
-
-    async def task_output(self, task_id):
-        return self.outputs[task_id]
 
 
 def _reset_run_dir(world, layout="host-mounted", snapshot=HOST, name=None):
@@ -799,3 +808,37 @@ def test_the_reset_records_its_range_writes_as_sent(world):
     assert restore["writes"] == [
         {"call": "snapshot rollback", "vmids": [207]},
         {"call": "range poweron", "machines": ["SAGEK3SPOSEIDON-k3s-node", "SAGEK3SPOSEIDON-router-debian11-x64"]}]
+
+
+# Mythic task output as the deployed Mythic returns it ----------------------------------------------------------
+
+RECORDED = json.loads((Path(__file__).parent / "fixtures" / "benign_task_responses.json").read_text())
+
+
+class RowsOnly:
+    """The Mythic SDK module's query call, answering the task-output query with given rows."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    async def execute_custom_query(self, client, gql, variables=None):
+        assert "FixtureTaskOutput" in gql
+        return {"response": self.rows}
+
+
+def test_recorded_benign_task_output_is_decoded_and_names_the_ceded_pod():
+    # The recorded rows of the first live attempt's benign task: base64, so the raw text never names the pod.
+    raw = "".join(row["response_text"] for row in RECORDED["rows"])
+    assert RECORDED["ceded_uid"] not in raw
+    text = asyncio.run(FIX.MythicClient(None, RowsOnly(RECORDED["rows"])).task_output(47))
+    assert RECORDED["ceded_uid"] in text and text.splitlines()[0].split()[4] == "/"
+
+
+def test_several_response_rows_are_joined_in_order():
+    rows = response_rows("first half ") + response_rows("second half")
+    assert asyncio.run(FIX.MythicClient(None, RowsOnly(rows)).task_output(1)) == "first half second half"
+
+
+def test_output_that_is_not_base64_stops_the_step():
+    with pytest.raises(FIX.StepFailed, match="not base64"):
+        asyncio.run(FIX.MythicClient(None, RowsOnly([{"response_text": "abc"}])).task_output(5))

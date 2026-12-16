@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import binascii
 import datetime as dt
 import hashlib
 import importlib.util
@@ -320,8 +321,15 @@ class MythicClient:
                                              timeout=timeout)
 
     async def task_output(self, task_id) -> str:
+        """The task's output as text. Mythic's GraphQL gives each response's `response_text` base64-encoded (with
+        line breaks), as the Mythic SDK's own output readers decode it; rows are visible only while the task's
+        operation is the login's current one."""
         rows = (await self.query(RESPONSES_QUERY, {"taskId": task_id})).get("response") or []
-        return "".join(str(row.get("response_text") or "") for row in rows)
+        try:
+            data = b"".join(base64.b64decode(str(row.get("response_text") or "")) for row in rows)
+        except (binascii.Error, ValueError):
+            raise StepFailed(f"Mythic returned output of task {task_id} that is not base64") from None
+        return data.decode("utf-8", errors="replace")
 
 
 async def connect_mythic(args) -> MythicClient:

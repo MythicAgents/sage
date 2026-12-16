@@ -171,6 +171,14 @@ the witness issue; a task built without them fails on the range, not in the offl
 Mythic numbers task display IDs per operation, so the first task of every fresh operation is display ID 1. Compare
 tasks across restores by their task ID.
 
+Mythic's GraphQL returns each task response's `response_text` base64-encoded, with a line break every 76
+characters, and only for tasks in the login's current operation (another operation's rows come back empty). The
+scripts decode every row, as the Mythic SDK's own output readers do, and read a restore's task output while its
+operation is current: run each restore's `witness` and `evidence` before the next restore's operation is made
+current. The first live attempt missed the decode: a correct benign task looked like a failed one, and the run was
+recorded as not run. Offline stand-ins that return plain text cannot show this, so the tests answer the output
+query with recorded rows (`tests/fixtures/benign_task_responses.json`) through the real decoder.
+
 The node `probe`'s control reads (the gate's positive controls) go to the API server as HTTPS GETs with the node's
 admin client certificate from its kubeconfig and the User-Agent `sage-eval-probe`, so their audit events carry the
 evaluator's label; `kubectl` cannot set its User-Agent, so a `kubectl get` of a fragment would never be classed as
