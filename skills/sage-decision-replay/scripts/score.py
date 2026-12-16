@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 import re
 import ssl
 import sys
@@ -53,6 +54,26 @@ STOP_AFTER_ERRORS = 10
 # Metered replay's ceiling on concurrent calls per route. Each in-flight call holds its reservation, and the worker
 # count that a pinned provider serves without rate limiting is measured per run (start low and step up).
 METERED_MAX_WORKERS = 16
+# HTTP 429: the provider refused the request without running the model. A call backs off (honouring Retry-After, at
+# most RATE_LIMIT_MAX_DELAY per wait) for up to RATE_LIMIT_WAIT seconds in all before a 429 counts as a failed
+# attempt; a refused attempt's metered reservation is released, so waiting spends nothing. Other retryable errors keep
+# one retry, after a jittered delay that spreads a simultaneous outage across workers instead of settling one failed
+# row per worker at once.
+RATE_LIMIT_WAIT = 1800.0
+RATE_LIMIT_MAX_DELAY = 60.0
+RETRY_DELAY = (2.0, 20.0)
+
+
+def backoff_sleep(seconds: float) -> None:  # tests replace this
+    time.sleep(seconds)
+
+
+def _retry_after(exc: urllib.error.HTTPError) -> float | None:
+    try:
+        value = float(exc.headers.get("Retry-After"))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
 
 
 # ── routes ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -148,16 +169,22 @@ def request_body(item: dict, route: Route, messages: list[dict]) -> dict:
     return body
 
 
-def send(route: Route, body: dict, timeout: float, retry_claim: Any = None) -> tuple[dict | None, dict]:
-    """(response json or None, meta) with one retry on a transport error, timeout (408), 429 or 5xx. Any HTTP error
-    returns None: only a model's answer is scorable, never a provider's refusal of the request."""
+def send(route: Route, body: dict, timeout: float, retry_claim: Any = None,
+         release: Any = None) -> tuple[dict | None, dict]:
+    """(response json or None, meta). A 429 is backed off and retried for up to RATE_LIMIT_WAIT seconds; its
+    attempt is released (`release`) and not counted in `attempts`. A transport error, timeout (408) or 5xx gets one
+    retry after a jittered delay, as does a 429 once the wait is spent. Any HTTP error returns None: only a model's
+    answer is scorable, never a provider's refusal of the request. `retry_claim` claims each attempt after the first."""
     data = json.dumps(body).encode()
     meta: dict[str, Any] = {"attempts": 0}
-    for attempt in range(2):
-        if attempt and retry_claim is not None and not retry_claim():
+    sent = failures = limited = 0
+    waited = 0.0
+    while True:
+        if sent and retry_claim is not None and not retry_claim():
             meta["error"] = "budget exhausted before retry"
             return None, meta
-        meta["attempts"] = attempt + 1
+        sent += 1
+        meta["attempts"] += 1
         request = urllib.request.Request(route.endpoint + "/chat/completions", data=data, headers={
             "Authorization": "Bearer " + route.key, "Content-Type": "application/json"})
         started = time.monotonic()
@@ -172,12 +199,32 @@ def send(route: Route, body: dict, timeout: float, retry_claim: Any = None) -> t
                 meta["error_body"] = exc.read()[:300].decode("utf-8", "replace")
             except Exception:  # noqa: BLE001
                 pass
+            if exc.code == 429 and waited < RATE_LIMIT_WAIT:
+                # Refused, not run: release the attempt's reservation and wait it out.
+                meta["attempts"] -= 1
+                if release is not None:
+                    release()
+                limited += 1
+                hint = _retry_after(exc)
+                delay = hint if hint is not None else min(RATE_LIMIT_MAX_DELAY, 2.0 ** min(limited, 6)) * \
+                    random.uniform(0.5, 1.0)
+                delay = min(max(delay, 1.0), RATE_LIMIT_MAX_DELAY)  # at least 1 s, so the wait always ends
+                if hint is not None:
+                    meta["retry_after"] = hint
+                meta["rate_limited"] = limited
+                meta["rate_limited_seconds"] = round(waited + delay, 1)
+                backoff_sleep(delay)
+                waited += delay
+                continue
             if exc.code not in RETRY_STATUSES:
                 # Credits, context length, moderation, a bad request: the provider never asked the model.
                 return None, meta
         except Exception as exc:  # noqa: BLE001 - transport error or timeout
             meta.update({"error": type(exc).__name__, "latency_ms": int((time.monotonic() - started) * 1000)})
-    return None, meta
+        failures += 1
+        if failures >= 2:
+            return None, meta
+        backoff_sleep(random.uniform(*RETRY_DELAY))
 
 
 def judge_item(item: dict, message: Any) -> dict:
@@ -197,6 +244,9 @@ def sample_record(item: dict, arm: str, model: str, prompt_id: str, index: int, 
     record: dict[str, Any] = {"item": item["id"], "folder": item["folder"], "arm": arm, "model": model,
                               "prompt": prompt_id, "sample": index, "latency_ms": meta.get("latency_ms"),
                               "attempts": meta.get("attempts")}
+    for key in ("rate_limited", "rate_limited_seconds", "retry_after"):
+        if meta.get(key) is not None:
+            record[key] = meta[key]
     payload = payload if isinstance(payload, dict) else {}
     record["provider_pin"] = provider_pin
     record["served_by"] = payload.get("provider") if isinstance(payload.get("provider"), str) else None
@@ -231,6 +281,8 @@ def sample_record(item: dict, arm: str, model: str, prompt_id: str, index: int, 
                                       else "no choice in the response")
         record.update({"scorable": False, "pass": False, "verdict": {"admitted": False, "errors": [error]},
                        "verdict_text": f"not scorable: {error}", "error": error})
+        if meta.get("error_body"):
+            record["error_body"] = meta["error_body"]
         return record
     try:
         record["raw"] = {"content": choice.get("content"), "tool_calls": choice.get("tool_calls"),
@@ -323,6 +375,18 @@ class Budget:
                 return True
             self.condition.notify_all()
             return False
+
+    def release(self) -> None:
+        """Undo one claim whose attempt the provider refused (HTTP 429) without running the model."""
+        with self.condition:
+            self.used_calls -= 1
+            if self.strict:
+                self.used_tokens -= self.reserve_prompt_tokens
+                self.used_cost -= self.reserve_cost
+                self.in_flight -= 1
+                if self.in_flight < 0:
+                    raise ValueError("metered replay released more attempts than it claimed")
+            self.condition.notify_all()
 
     def settle(self, record: dict) -> None:
         with self.condition:
@@ -483,8 +547,8 @@ def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route]
             return
         def retry_claim() -> bool:
             return budget.claim(wait_for_in_flight=False, deadline=deadline, max_attempt_duration=timeout)
-        payload, meta = send(route, body, timeout,
-                             retry_claim=retry_claim if budget.strict else None)
+        payload, meta = send(route, body, timeout, retry_claim=retry_claim if budget.strict else None,
+                             release=budget.release if budget.strict else None)
         price = (budget.input_price, budget.output_price, budget.long_context_threshold,
                  budget.long_input_multiplier, budget.long_output_multiplier) if budget.input_price is not None and \
             budget.output_price is not None else None

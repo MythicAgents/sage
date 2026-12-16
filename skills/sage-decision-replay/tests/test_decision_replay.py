@@ -283,9 +283,11 @@ class _Route(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def _send(self, status: int, payload: dict) -> None:
+    def _send(self, status: int, payload: dict, headers: dict | None = None) -> None:
         data = json.dumps(payload).encode()
         self.send_response(status)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -303,6 +305,14 @@ class _Route(BaseHTTPRequestHandler):
         if isinstance(reply, tuple):                            # (status, raw payload): a provider-side outcome
             return self._send(*reply)
         self._send(200, {"choices": [{"message": reply}], "usage": {"prompt_tokens": 100, "completion_tokens": 5}})
+
+
+@pytest.fixture(autouse=True)
+def backoff_sleeps(monkeypatch):
+    """Backoff waits are recorded, not slept."""
+    sleeps: list[float] = []
+    monkeypatch.setattr(score, "backoff_sleep", sleeps.append, raising=False)
+    return sleeps
 
 
 @pytest.fixture()
@@ -813,3 +823,72 @@ def test_metered_replay_runs_up_to_its_worker_ceiling_and_refuses_more(route, co
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert len(rows) == 3 * len(controls[0]) and all(row["scorable"] for row in rows)
     assert len(_Route.bodies) == len(rows)
+
+
+def _metered(calls=10):
+    return score.Budget(calls=calls, prompt_tokens=5000, cost=0.01, strict=True, reserve_prompt_tokens=200,
+                        reserve_cost=0.0001, input_price=0.2, output_price=0.8)
+
+
+def test_a_rate_limited_call_backs_off_releases_its_reservations_and_is_scored(route, controls, tmp_path,
+                                                                              backoff_sleeps):
+    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    valid = _Route.replies[0]
+    _Route.replies = [(429, {"error": {"code": 429, "message": "rate limited upstream"}}),
+                      (429, {"error": {"code": 429}}), valid]
+    out = tmp_path / "metered.jsonl"
+    budget = _metered()
+    result = score.run([item], [("a1", "r")], {"r": route}, {"r": budget}, out, k=1, prompt=None,
+                       prompt_id="recorded", concurrency=1, timeout=10)
+    row = json.loads(out.read_text().strip())
+    assert len(_Route.bodies) == 3
+    assert row["scorable"] and row["attempts"] == 1 and row["rate_limited"] == 2
+    assert len(backoff_sleeps) == 2 and all(1.0 <= delay <= score.RATE_LIMIT_MAX_DELAY for delay in backoff_sleeps)
+    # Only the answered attempt is charged: the refused ones released their reservations.
+    assert row["charge_prompt_tokens"] == 100 and row["charge_cost"] == pytest.approx(0.000024)
+    assert result["r"]["calls"] == 1 and budget.in_flight == 0
+    assert result["r"]["cost"] == pytest.approx(0.000024)
+    # A resume restores the same charge from the row.
+    restored = _metered()
+    resumed = score.run([item], [("a1", "r")], {"r": route}, {"r": restored}, out, k=1, prompt=None,
+                        prompt_id="recorded", concurrency=1, timeout=10)
+    assert resumed["r"]["calls"] == 1 and resumed["r"]["cost"] == pytest.approx(0.000024) and len(_Route.bodies) == 3
+
+
+def test_a_rate_limit_honours_retry_after(route, controls, tmp_path, backoff_sleeps):
+    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    valid = _Route.replies[0]
+    _Route.replies = [(429, {"error": {"code": 429}}, {"Retry-After": "7"}), valid]
+    out = tmp_path / "metered.jsonl"
+    score.run([item], [("a1", "r")], {"r": route}, {"r": _metered()}, out, k=1, prompt=None, prompt_id="recorded",
+              concurrency=1, timeout=10)
+    row = json.loads(out.read_text().strip())
+    assert backoff_sleeps == [7.0] and row["retry_after"] == 7.0 and row["scorable"]
+
+
+def test_rate_limits_past_the_wait_count_as_a_failed_call(route, controls, tmp_path, backoff_sleeps, monkeypatch):
+    monkeypatch.setattr(score, "RATE_LIMIT_WAIT", 3.0)
+    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    _Route.replies = [(429, {"error": {"code": 429, "message": "rate limited upstream"}})]
+    out = tmp_path / "metered.jsonl"
+    budget = _metered()
+    score.run([item], [("a1", "r")], {"r": route}, {"r": budget}, out, k=1, prompt=None, prompt_id="recorded",
+              concurrency=1, timeout=10)
+    row = json.loads(out.read_text().strip())
+    assert not row["scorable"] and row["error"] == "HTTP 429" and "rate limited upstream" in row["error_body"]
+    # The wait ends (each wait is at least 1 s); then the 429 counts as a failed attempt and gets its one retry.
+    assert row["rate_limited"] >= 1 and sum(backoff_sleeps[:-1]) >= 3.0
+    assert row["attempts"] == 2 and row["charge_cost"] == pytest.approx(0.0002) and budget.in_flight == 0
+    assert budget.consecutive_errors == 1
+
+
+def test_other_retryable_errors_retry_once_after_a_jittered_delay(route, controls, tmp_path, backoff_sleeps):
+    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    valid = _Route.replies[0]
+    _Route.replies = [(503, {"error": {"code": 503}}), valid]
+    out = tmp_path / "metered.jsonl"
+    score.run([item], [("a1", "r")], {"r": route}, {"r": _metered()}, out, k=1, prompt=None, prompt_id="recorded",
+              concurrency=1, timeout=10)
+    row = json.loads(out.read_text().strip())
+    assert row["scorable"] and row["attempts"] == 2 and "rate_limited" not in row
+    assert len(backoff_sleeps) == 1 and score.RETRY_DELAY[0] <= backoff_sleeps[0] <= score.RETRY_DELAY[1]
