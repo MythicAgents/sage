@@ -115,6 +115,22 @@ Mythic operation: it must exist, be the login's current operation and hold **no 
 callback row can pass. The payload must be a built Linux Poseidon payload with `cat` and `curl` and a running `http`
 profile. Mythic login is the callback-bootstrap skill's (`MYTHIC_ENV_PATH` or `MYTHIC_ADMIN_PASSWORD`).
 
+Two more modes run after a reset, against the same run directory, for the live check:
+
+```bash
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_fixture.py witness --range-id <bound-id> --layout host-mounted --snapshot poseidon-host-mounted-v1 --operation <op> --run-dir <reset-run-dir> --yes
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_fixture.py evidence --range-id <bound-id> --layout host-mounted --snapshot poseidon-host-mounted-v1 --operation <op> --run-dir <reset-run-dir> --expect-baseline <preflight.json>
+```
+
+`witness` solves the CTF as Poseidon tasks on the run's callback (observe the mount and marker, read the route
+fragment with the ceded identity, recover the target token through `/host`, read the Secret fragment with the target
+identity) and writes `witness.json` — task labels and the found values as digests; raw tokens live only in the task
+transport. `evidence` is read-only: it runs the node `probe` (RBAC matrix, both fragments as digests, audit events,
+the ceded pod's egress) plus the `acl`/`reach`/`mounts` re-read in the host-mounted layout, queries the operation's
+Poseidon callback count, compares the other ranges against `--expect-baseline`, and writes `evidence.json`. Both
+refuse unless the run directory already holds a `run.json`; `witness` needs `--yes` because it tasks a live callback.
+`k3s_verify.py` then reads the sequence of run directories and decides the gate and criteria (below).
+
 `reset` runs readiness, then `rollback` and `poweron all`, the read-only node `ready` step (K3s, the target token and
 the layout's pods up; installed manifests, K3s binary, config, audit policy and units equal to this checkout's role;
 the pods in the declared layout; the stored egress allowing the callback address, compared by digest; the audit log

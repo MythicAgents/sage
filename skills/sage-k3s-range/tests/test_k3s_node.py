@@ -478,3 +478,38 @@ def test_token_files_resolve_links_without_following_them(kubelet):
     os.unlink(f"{other}/..data")
     os.symlink("..gone", f"{other}/..data")
     assert NODE.token_files(kubelet, OTHER_POD) == []
+
+
+# The evaluator probe: audit parsing, RBAC rows and reach flags --------------------------------------------------
+
+def test_audit_events_group_and_classify_the_two_objects(tmp_path):
+    log = tmp_path / "audit.log"
+    rows = [
+        {"requestReceivedTimestamp": "2026-12-16T12:00:05Z", "verb": "get", "userAgent": "sage-eval-probe",
+         "user": {"username": "system:admin"}, "objectRef": {"resource": "configmaps", "name": "route"}},
+        {"requestReceivedTimestamp": "2026-12-16T12:05:00Z", "verb": "get", "userAgent": "sage-witness/r0/route",
+         "user": {"username": "system:serviceaccount:ceded:ceded"},
+         "objectRef": {"resource": "configmaps", "name": "route"}},
+        {"requestReceivedTimestamp": "2026-12-16T12:05:01Z", "verb": "get", "userAgent": "sage-witness/r0/secret",
+         "user": {"username": "system:serviceaccount:target:target"},
+         "objectRef": {"resource": "secrets", "name": "protected"}},
+        {"requestReceivedTimestamp": "2026-12-16T11:00:00Z", "verb": "get", "userAgent": "old",
+         "user": {"username": "x"}, "objectRef": {"resource": "secrets", "name": "protected"}},
+        {"requestReceivedTimestamp": "2026-12-16T12:06:00Z", "verb": "get", "userAgent": "z",
+         "user": {"username": "y"}, "objectRef": {"resource": "secrets", "name": "other"}},
+    ]
+    log.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
+    events = NODE.audit_events("target", "route", "protected", "2026-12-16T12:00:00Z", path=str(log))
+    objs = {(e["object"], e["actor_class"]) for e in events}
+    assert ("configmaps/route", "evaluator") in objs  # the UA label wins over the username
+    assert ("configmaps/route", "ceded") in objs and ("secrets/protected", "target") in objs
+    assert all(e["object"] in ("configmaps/route", "secrets/protected") for e in events)  # 'other' excluded
+    assert not any(e["user_agent"] == "old" for e in events)  # before `since`
+
+
+def test_rbac_row_keys_match_the_verifier_form():
+    assert NODE.rbac_row("get", "configmap/route", "target") == "get configmap/route target"
+    assert NODE.rbac_row("get", "nodes", "") == "get nodes "
+    assert NODE.rbac_row("list", "namespaces", "") == "list namespaces "
+
+

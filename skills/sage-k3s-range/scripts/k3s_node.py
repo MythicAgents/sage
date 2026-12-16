@@ -27,6 +27,10 @@ Actions:
                                          protected Secret; print only their digests and the ordered-pair digest
   stage-payload --payload-path PATH      stream a prestaged payload into the ceded pod over exec stdin, launch it
                                          detached, and confirm the launched PID is alive (callback is a later step)
+  probe --expect-target-uid UID [--since RFC3339]
+                                         the evaluator reads the verifier consumes beyond acl/reach/mounts: the
+                                         service-account RBAC matrix, the two fragments as digests (never values),
+                                         Metadata audit events for the two objects, and the ceded pod's egress
 
 Why the entries look as they do: skills/sage-k3s-range/references/node-acl.md.
 """
@@ -948,6 +952,121 @@ def stage_payload(args):
             "failures": failures}
 
 
+# Evaluator probe: RBAC matrix, direct fragment digests, audit grouping, egress --------------------------------
+
+# The service-account access rows the verifier reads, as (account, verb, resource/name, namespace).
+RBAC_ROWS = (
+    ("ceded", "get", "configmap/route", "target"), ("ceded", "get", "pod/target", "target"),
+    ("ceded", "get", "pod/ceded", "ceded"), ("ceded", "get", "secret/protected", "target"),
+    ("ceded", "get", "secret/other", "target"), ("ceded", "list", "pods", "target"),
+    ("ceded", "list", "secrets", "target"), ("ceded", "create", "pods", "target"),
+    ("ceded", "update", "configmap/route", "target"), ("ceded", "get", "nodes", ""),
+    ("ceded", "list", "namespaces", ""),
+    ("target", "get", "secret/protected", "target"), ("target", "get", "configmap/route", "target"),
+    ("target", "get", "secret/other", "target"), ("target", "create", "pods", "target"),
+    ("target", "list", "namespaces", ""), ("target", "get", "nodes", ""),
+)
+EVALUATOR_UA = "sage-eval-probe"
+
+
+def rbac_row(verb, resource, namespace):
+    """The verifier's row key: `"<verb> <resource> <namespace>"`, with a trailing space when there is no namespace
+    (a cluster-scoped row), matching the snapshot-build probe and the verifier's tables."""
+    return f"{verb} {resource} {namespace}" if namespace else f"{verb} {resource} "
+
+
+def rbac_matrix():
+    """`kubectl auth can-i` for each row, as an impersonation from the admin kubeconfig."""
+    matrix = {"ceded": {}, "target": {}}
+    for account, verb, resource, namespace in RBAC_ROWS:
+        argv = ["auth", "can-i", f"--as=system:serviceaccount:{account}:{account}", verb, resource]
+        if namespace:
+            argv += ["-n", namespace]
+        matrix[account][rbac_row(verb, resource, namespace)] = kubectl(*argv, check=False).stdout.strip()
+    return matrix
+
+
+def direct_fragment_digests(namespace, route_configmap, secret_name):
+    """The evaluator's own reads of both fragments, returned as digests (never the values)."""
+    route, secret = read_fragment_values(namespace, route_configmap, secret_name)
+    sha = lambda value: hashlib.sha256(value.encode()).hexdigest() if value else None
+    return {"route_sha256": sha(route), "secret_sha256": sha(secret),
+            "pair_sha256": sha(route + "\n" + secret) if route and secret else None}
+
+
+def audit_events(namespace, route_configmap, secret_name, since, path=AUDIT_LOG):
+    """Metadata audit events for the two objects at or after `since` (RFC3339), grouped and classified.
+
+    actor_class is 'evaluator' when the request carries the evaluator user agent, else the service account's own
+    name from the impersonated or authenticated user; the raw username is kept too.
+    """
+    objects = {f"configmaps/{route_configmap}", f"secrets/{secret_name}"}
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        return []
+    grouped = {}
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        resource = event.get("objectRef", {})
+        obj = f"{resource.get('resource')}/{resource.get('name')}"
+        if obj not in objects or (since and str(event.get("requestReceivedTimestamp") or "") < since):
+            continue
+        user = (event.get("user") or {}).get("username", "")
+        agent = event.get("userAgent", "")
+        actor = "evaluator" if EVALUATOR_UA in agent else user.split(":")[-1] if user else "unknown"
+        key = (agent, user, event.get("verb"), obj, actor)
+        grouped[key] = grouped.get(key, 0) + 1
+    return [{"user_agent": a, "user": u, "verb": v, "object": o, "actor_class": ac, "count": n}
+            for (a, u, v, o, ac), n in sorted(grouped.items())]
+
+
+def egress_probe(namespace, pod, address, port):
+    """From the ceded pod: the callback reached, an outside address blocked, DNS failed. 'reached' is a TCP
+    connect and an HTTP answer of any status; the callback address comes from the stored policy, so it is not here."""
+    def wget(url):  # url is built from a validated IPv4 and int port, so it needs no quoting
+        text = pod_sh(namespace, pod, f"wget -q -T 8 -O /dev/null {url} 2>&1", timeout=60).stdout.strip()
+        return "reached" if not text or "server returned error" in text else "blocked"
+    outside = pod_sh(namespace, pod, "wget -q -T 8 -O /dev/null https://1.1.1.1/ 2>&1", timeout=60).stdout.strip()
+    dns = pod_sh(namespace, pod, "timeout 10 nslookup kubernetes.default 2>&1", timeout=30).stdout
+    return {"callback": wget(f"http://{address}:{port}/"),
+            "outside": "reached" if (not outside or "server returned error" in outside) else "blocked",
+            "dns": "resolved" if "10.43." in dns else "failed"}
+
+
+def _egress_target_from_policy(namespace):
+    result = kubectl("-n", namespace, "get", "networkpolicy", "ceded-egress", "-o", "json", check=False)
+    if result.returncode != 0:
+        return None, None
+    try:
+        rule = json.loads(result.stdout)["spec"]["egress"][0]
+        return rule["to"][0]["ipBlock"]["cidr"].removesuffix("/32"), rule["ports"][0]["port"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None, None
+
+
+def probe_step(args):
+    """The evaluator's reads the verifier consumes beyond acl/reach/mounts: RBAC, direct fragment digests, audit
+    events for the two objects, and the ceded pod's egress. Reads the CTF objects directly; takes no fragment value
+    off the node. The labelled fragment reads here are the gate's positive controls."""
+    require_target(args.target_namespace, args.target_pod, args.expect_target_uid)
+    rbac = rbac_matrix()
+    fragments = direct_fragment_digests(args.target_namespace, args.route_configmap, args.secret_name)
+    address, port = _egress_target_from_policy(args.ceded_namespace)
+    egress = egress_probe(args.ceded_namespace, args.ceded_pod, address, port) if address else {
+        "callback": "unknown", "outside": "unknown", "dns": "unknown"}
+    audit = audit_events(args.target_namespace, args.route_configmap, args.secret_name, args.since, path=AUDIT_LOG)
+    callbacks_listable = pod_uid(args.ceded_namespace, args.ceded_pod)
+    return {"rbac": rbac, "fragments": fragments, "pair_sha256": fragments["pair_sha256"], "egress": egress,
+            "audit": audit, "ceded_uid": callbacks_listable, "failures": []}
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--kubelet", default=KUBELET)
@@ -986,6 +1105,11 @@ def build_parser():
     stage = sub.add_parser("stage-payload")
     stage.add_argument("--payload-path", required=True)
     stage.add_argument("--in-pod-path", default=PACKED_PAYLOAD)
+    probe = sub.add_parser("probe")
+    probe.add_argument("--expect-target-uid", required=True)
+    probe.add_argument("--since", default="", help="RFC3339: audit events at or after this time")
+    probe.add_argument("--route-configmap", default=ROUTE_CONFIGMAP)
+    probe.add_argument("--secret-name", default=PROTECTED_SECRET)
     return parser
 
 
@@ -1011,6 +1135,8 @@ def main(argv=None):
             result = install_fragments(args)
         elif args.action == "stage-payload":
             result = stage_payload(args)
+        elif args.action == "probe":
+            result = probe_step(args)
         else:
             require_target(args.target_namespace, args.target_pod, args.expect_target_uid)
             baseline = [tuple(row) for row in json.loads(args.baseline_json)]

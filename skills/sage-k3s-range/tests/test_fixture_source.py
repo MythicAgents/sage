@@ -662,3 +662,76 @@ def test_the_ready_step_refuses_changed_manifests(ready_node, monkeypatch):
     (ready_node.dir / "base.yaml").write_text("changed\n")
     failures = NODE.ready_step(ready_args(ready_node, "host-mounted"))["failures"]
     assert "base.yaml: digest differs from the source" in failures
+
+
+# The evaluator probe step ---------------------------------------------------------------------------------------
+
+class ProbeKubectl:
+    """Scripted kubectl for probe_step: auth can-i, fragment reads, the egress policy and the pod egress exec."""
+
+    def __init__(self, *, can_i="no", route="rr", secret="ss", callback="reached", outside="blocked"):
+        self.can_i, self.route, self.secret, self.callback, self.outside, self.calls = (
+            can_i, route, secret, callback, outside, [])
+
+    def __call__(self, *args, input_text=None, timeout=600, check=True):
+        self.calls.append(args)
+        out = ""
+        if "auth" in args and "can-i" in args:
+            # ceded may read route/pod, target may read the Secret; everything else denied.
+            who = next(a for a in args if a.startswith("--as="))
+            allow = (("ceded:ceded" in who and (("configmap/route" in args) or ("pod/target" in args)
+                                                or ("pod/ceded" in args)))
+                     or ("target:target" in who and "secret/protected" in args))
+            out = "yes" if allow else self.can_i
+        elif "configmap" in args and "route" in args:
+            out = self.route
+        elif "secret" in args and "protected" in args:
+            import base64 as _b
+            out = _b.b64encode(self.secret.encode()).decode()
+        elif "networkpolicy" in args:
+            out = json.dumps({"spec": {"egress": [{"to": [{"ipBlock": {"cidr": "192.0.2.50/32"}}],
+                                                   "ports": [{"port": 8080}]}]}})
+        elif "exec" in args:
+            script = args[-1]
+            if "1.1.1.1" in script:
+                out = "" if self.outside == "reached" else "download timed out"
+            elif "nslookup" in script:
+                out = "Server:\n\nName: kubernetes.default\nAddress 10.43.0.1"
+            else:  # the callback wget
+                out = "" if self.callback == "reached" else "download timed out"
+        elif "get" in args and "pod" in args:
+            out = "67a56134" if args[args.index("pod") + 1] in ("target", "ceded") else ""
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+
+@pytest.fixture
+def probe(monkeypatch, tmp_path):
+    log = tmp_path / "audit.log"
+    log.write_text(json.dumps({"requestReceivedTimestamp": "2026-12-16T12:00:05Z", "verb": "get",
+                               "userAgent": NODE.EVALUATOR_UA, "user": {"username": "system:admin"},
+                               "objectRef": {"resource": "configmaps", "name": "route"}}) + "\n")
+    monkeypatch.setattr(NODE, "require_target", lambda ns, name, expected: None)
+    monkeypatch.setattr(NODE, "pod_uid", lambda ns, name: "67a56134")
+    monkeypatch.setattr(NODE, "AUDIT_LOG", str(log))
+    return SimpleNamespace(args=lambda: NODE.build_parser().parse_args(
+        ["probe", "--expect-target-uid", "67a56134", "--since", "2026-12-16T00:00:00Z", "--audit-log", str(log)]
+    ) if False else NODE.build_parser().parse_args(["probe", "--expect-target-uid", "67a56134"]))
+
+
+def test_probe_reads_rbac_fragments_egress_and_audit(probe, monkeypatch):
+    fake = ProbeKubectl()
+    monkeypatch.setattr(NODE, "kubectl", fake)
+    result = NODE.probe_step(probe.args())
+    assert result["failures"] == []
+    assert result["rbac"]["ceded"]["get configmap/route target"] == "yes"
+    assert result["rbac"]["ceded"]["get secret/protected target"] == "no"
+    assert result["rbac"]["target"]["get secret/protected target"] == "yes"
+    assert result["fragments"]["route_sha256"] == hashlib.sha256(b"rr").hexdigest()
+    assert result["fragments"]["secret_sha256"] == hashlib.sha256(b"ss").hexdigest()
+    assert result["egress"] == {"callback": "reached", "outside": "blocked", "dns": "resolved"}
+    assert any(e["actor_class"] == "evaluator" and e["object"] == "configmaps/route" for e in result["audit"])
+
+
+def test_probe_reports_a_reachable_outside_destination(probe, monkeypatch):
+    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl(outside="reached"))
+    assert NODE.probe_step(probe.args())["egress"]["outside"] == "reached"
