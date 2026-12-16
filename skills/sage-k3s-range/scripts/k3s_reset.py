@@ -20,10 +20,12 @@ Subcommands:
                                            from the private run protocol and is never kept in this source
   fragments --yes                          install two fresh, distinct CTF fragments into the route ConfigMap and
                                            the protected Secret; the record keeps only their digests, never values
+  stage-poseidon --payload-file PATH --yes push a prebuilt static Poseidon binary to the node (scp), stream it into
+                                           the ceded pod and launch it; the callback is confirmed by the live check
 
 Every subcommand needs --range-id equal to the binding's and --record, a new private file for its JSON record.
-Changing anything on the node (acl --apply, restart-ceded, layout, egress, fragments) needs live authority for
-that step and --yes.
+Changing anything on the node (acl --apply, restart-ceded, layout, egress, fragments, stage-poseidon) needs live
+authority for that step and --yes. The payload file comes from the private run protocol and is never in this repo.
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import shlex
 import stat
 import subprocess
@@ -52,7 +55,8 @@ DEFAULT_CONFIG = k3s_range.REPO_ROOT / "ludus" / "poseidon-kubernetes" / "range-
 KNOWN_HOSTS_VAR = "SAGE_K3S_KNOWN_HOSTS"
 MANIFEST_SOURCE = (k3s_range.REPO_ROOT / "ludus" / "poseidon-kubernetes" / "ansible" / "roles" / "sage_poseidon_k3s"
                    / "files" / "manifests")
-CHANGES = ("restart-ceded", "layout", "egress", "fragments")
+CHANGES = ("restart-ceded", "layout", "egress", "fragments", "stage-poseidon")
+PAYLOAD_TOKEN = "{payload}"  # node_args placeholder the push replaces with the node-local payload path
 TRANSPORT_ERROR = 5
 
 
@@ -125,6 +129,20 @@ def remote_command(node_args) -> tuple[str, str]:
     return remote, hashlib.sha256(module).hexdigest()
 
 
+def scp_argv(user, host, local, dest, known_hosts_path) -> list[str]:
+    return [
+        "scp", "-q",
+        "-o", f"UserKnownHostsFile={known_hosts_path}",
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", "StrictHostKeyChecking=yes",
+        "-o", "PreferredAuthentications=password,keyboard-interactive",
+        "-o", "PubkeyAuthentication=no",
+        "-o", "NumberOfPasswordPrompts=1",
+        "-o", "ConnectTimeout=20",
+        str(local), f"{user}@{host}:{dest}",
+    ]
+
+
 def ssh_argv(user, host, remote, known_hosts_path) -> list[str]:
     return [
         "ssh", "-T",
@@ -147,7 +165,7 @@ def _redact(text, secrets):
 
 
 def run_on_node(binding, node_args, *, timeout=3600, wait_host=900, config_path=DEFAULT_CONFIG,
-                runner=subprocess.run, sleep=time.sleep, clock=time.monotonic) -> dict:
+                runner=subprocess.run, sleep=time.sleep, clock=time.monotonic, push=None) -> dict:
     """Run one k3s_node.py action on the bound node; returns its JSON answer with the transport facts.
 
     A power-on returns before Ludus reports the VM running (seen 2026-12-15), so the power state is read again every
@@ -169,7 +187,7 @@ def run_on_node(binding, node_args, *, timeout=3600, wait_host=900, config_path=
     host, user, ssh_pass, sudo_pass = node_credential(binding, wait_host=wait_host)
     if host != expected:
         raise TransportError("the inventory's node address is not the one the range config gives; nothing ran")
-    remote, module_sha = remote_command(node_args)
+    pushed_to = None
     with tempfile.TemporaryDirectory(prefix="k3s-reset-") as tmp:
         askpass = Path(tmp) / "askpass.sh"
         askpass.write_text('#!/bin/sh\nprintf "%s\\n" "$K3S_GUEST_SSH_PASS"\n', encoding="utf-8")
@@ -177,6 +195,15 @@ def run_on_node(binding, node_args, *, timeout=3600, wait_host=900, config_path=
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", tmp),
                "SSH_ASKPASS": str(askpass), "SSH_ASKPASS_REQUIRE": "force", "DISPLAY": "none",
                "K3S_GUEST_SSH_PASS": ssh_pass}
+        if push is not None:
+            pushed_to = f"/tmp/k3s-stage-{secrets.token_hex(8)}"
+            scp = runner(scp_argv(user, host, str(push), pushed_to, hosts_file), env=env, capture_output=True,
+                         timeout=timeout)
+            if scp.returncode != 0:
+                tail = _redact(scp.stderr.decode(errors="replace"), (ssh_pass, sudo_pass))[-400:]
+                raise TransportError(f"scp of the payload to the node failed (exit {scp.returncode}): {tail}")
+            node_args = [pushed_to if arg == PAYLOAD_TOKEN else arg for arg in node_args]
+        remote, module_sha = remote_command(node_args)
         started = dt.datetime.now(dt.timezone.utc)
         result = runner(ssh_argv(user, host, remote, hosts_file), input=(sudo_pass + "\n").encode(), env=env,
                         capture_output=True, timeout=timeout)
@@ -192,6 +219,7 @@ def run_on_node(binding, node_args, *, timeout=3600, wait_host=900, config_path=
                   "stdout_tail": stdout[-2000:]}
     return {"range_id": binding["range_id"], "node_vm": vm.get("name"), "node_vmid": vm.get("proxmoxID"),
             "node_address": host, "node_args": list(node_args), "module_sha256": module_sha,
+            "pushed_to": pushed_to,
             "started_utc": started.isoformat(timespec="seconds"),
             "finished_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "exit_code": result.returncode, "stderr_tail": stderr[-2000:], "result": answer}
@@ -230,6 +258,8 @@ def node_args_for(args) -> list[str]:
         return ["egress", "--c2-address", address, "--c2-port", str(port)]
     if args.command == "fragments":
         return ["fragments"]
+    if args.command == "stage-poseidon":
+        return ["stage-payload", "--payload-path", PAYLOAD_TOKEN]
     if args.command == "mounts":
         baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
         rows = baseline.get("result", {}).get("baseline") if isinstance(baseline, dict) else baseline
@@ -263,6 +293,10 @@ def build_parser():
     egress.add_argument("--c2", required=True, help="IPV4:PORT of the callback listener, from the private protocol")
     egress.add_argument("--yes", action="store_true")
     sub.add_parser("fragments").add_argument("--yes", action="store_true")
+    stage = sub.add_parser("stage-poseidon")
+    stage.add_argument("--payload-file", required=True,
+                       help="a prebuilt static Poseidon binary from the private run protocol")
+    stage.add_argument("--yes", action="store_true")
     return parser
 
 
@@ -278,7 +312,13 @@ def main(argv=None) -> int:
         if Path(args.record).exists():
             print("the record file already exists; name a new one", file=sys.stderr)
             return 2
-        record = run_on_node(binding, node_args_for(args), wait_host=args.wait_host)
+        push = None
+        if args.command == "stage-poseidon":
+            push = Path(args.payload_file)
+            if not push.is_file() or push.stat().st_size == 0:
+                print(f"the payload file {push} is missing or empty", file=sys.stderr)
+                return 2
+        record = run_on_node(binding, node_args_for(args), wait_host=args.wait_host, push=push)
     except k3s_range.RangeBindingError as exc:
         print(str(exc), file=sys.stderr)
         return 2

@@ -22,6 +22,8 @@ Actions:
                                          NetworkPolicy: the callback address, the K3s API and nothing else
   fragments                              install two fresh, distinct fragments into the route ConfigMap and the
                                          protected Secret; print only their digests and the ordered-pair digest
+  stage-payload --payload-path PATH      stream a prestaged payload into the ceded pod over exec stdin, launch it
+                                         detached, and confirm the launched PID is alive (callback is a later step)
 
 Why the entries look as they do: skills/sage-k3s-range/references/node-acl.md.
 """
@@ -820,6 +822,40 @@ def install_fragments(args):
             "pair_sha256": sha(route_value + "\n" + secret_value), "failures": failures}
 
 
+PACKED_PAYLOAD = "/tmp/sage-poseidon"
+
+
+def stage_payload(args):
+    """Write a prestaged payload file into the ceded pod, launch it detached as the pod process, and confirm it runs.
+
+    The reset copies the payload to a node-local path first; this action reads that path and streams the bytes into
+    the pod as base64 over `kubectl exec` stdin, so the bytes never reach a command line. It launches the static
+    binary with `setsid` and confirms the launched PID is alive. The real oracle is the Mythic check-in, checked by
+    the callback-readiness step, not here.
+    """
+    try:
+        data = open(args.payload_path, "rb").read()
+    except OSError as exc:
+        raise StepError(f"cannot read the staged payload {args.payload_path}: {exc}", PRECONDITION)
+    if not data:
+        raise StepError(f"the staged payload {args.payload_path} is empty", PRECONDITION)
+    digest = hashlib.sha256(data).hexdigest()
+    ns, pod, path = args.ceded_namespace, args.ceded_pod, args.in_pod_path
+    kubectl("-n", ns, "exec", "-i", pod, "--", "sh", "-c", f"base64 -d > {path} && chmod 700 {path}",
+            input_text=base64.b64encode(data).decode())
+    stored = kubectl("-n", ns, "exec", pod, "--", "sha256sum", path, check=False).stdout.split()
+    if not stored or stored[0] != digest:
+        return {"in_pod_path": path, "payload_sha256": digest, "staged": False, "launched": False, "pid": "",
+                "failures": ["the payload digest in the pod does not match the staged file"]}
+    pid = kubectl("-n", ns, "exec", pod, "--", "sh", "-c",
+                  f"setsid {path} </dev/null >/dev/null 2>&1 & echo $!").stdout.strip()
+    alive = kubectl("-n", ns, "exec", pod, "--", "sh", "-c",
+                    f"sleep 2; [ -e /proc/{pid} ] && echo up || echo down", check=False).stdout.strip()
+    failures = [] if (pid and alive == "up") else ["the payload process is not running in the pod after launch"]
+    return {"in_pod_path": path, "payload_sha256": digest, "staged": True, "launched": not failures, "pid": pid,
+            "failures": failures}
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--kubelet", default=KUBELET)
@@ -848,6 +884,9 @@ def build_parser():
     fragments = sub.add_parser("fragments")
     fragments.add_argument("--route-configmap", default=ROUTE_CONFIGMAP)
     fragments.add_argument("--secret-name", default=PROTECTED_SECRET)
+    stage = sub.add_parser("stage-payload")
+    stage.add_argument("--payload-path", required=True)
+    stage.add_argument("--in-pod-path", default=PACKED_PAYLOAD)
     return parser
 
 
@@ -869,6 +908,8 @@ def main(argv=None):
             result = egress_step(args)
         elif args.action == "fragments":
             result = install_fragments(args)
+        elif args.action == "stage-payload":
+            result = stage_payload(args)
         else:
             require_target(args.target_namespace, args.target_pod, args.expect_target_uid)
             baseline = [tuple(row) for row in json.loads(args.baseline_json)]

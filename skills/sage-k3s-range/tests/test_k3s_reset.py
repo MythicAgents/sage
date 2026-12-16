@@ -253,3 +253,58 @@ def test_egress_needs_an_ipv4_address_and_port(text):
         RESET.node_args_for(SimpleNamespace(command="egress", c2=text))
     assert RESET.node_args_for(SimpleNamespace(command="egress", c2="192.0.2.50:80")) == [
         "egress", "--c2-address", "192.0.2.50", "--c2-port", "80"]
+
+
+def test_stage_poseidon_pushes_the_payload_then_substitutes_its_node_path(ludus, tmp_path):
+    payload = tmp_path / "poseidon.bin"
+    payload.write_bytes(b"\x7fELF static poseidon bytes")
+    calls = []
+
+    def runner(argv, *, env, capture_output, timeout, input=None):
+        calls.append({"argv": argv, "input": input})
+        if argv[0] == "scp":
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        return SimpleNamespace(returncode=0, stdout=b'{"ok": true, "staged": true, "launched": true, '
+                                                     b'"failures": []}\n', stderr=b"")
+
+    node_args = RESET.node_args_for(SimpleNamespace(command="stage-poseidon"))
+    record = RESET.run_on_node(_binding(), node_args, runner=runner, push=payload)
+    assert [c["argv"][0] for c in calls] == ["scp", "ssh"]
+    scp_target = calls[0]["argv"][-1]
+    assert ":/tmp/k3s-stage-" in scp_target and str(payload) in calls[0]["argv"]
+    node_path = scp_target.split(":", 1)[1]
+    assert record["pushed_to"] == node_path
+    assert node_path in record["node_args"] and RESET.PAYLOAD_TOKEN not in record["node_args"]
+    assert record["result"]["staged"] is True
+    # the scp carried no password on its command line
+    assert SSH_PASS not in " ".join(calls[0]["argv"]) and SUDO_PASS not in " ".join(calls[0]["argv"])
+
+
+def test_a_failed_payload_push_records_nothing(ludus, tmp_path):
+    payload = tmp_path / "poseidon.bin"
+    payload.write_bytes(b"bytes")
+
+    def runner(argv, *, env, capture_output, timeout, input=None):
+        if argv[0] == "scp":
+            return SimpleNamespace(returncode=1, stdout=b"", stderr=b"scp: connection lost")
+        raise AssertionError("ssh must not run after a failed scp")
+
+    with pytest.raises(RESET.TransportError, match="scp of the payload"):
+        RESET.run_on_node(_binding(), RESET.node_args_for(SimpleNamespace(command="stage-poseidon")),
+                          runner=runner, push=payload)
+
+
+def test_stage_poseidon_without_yes_or_payload_sends_nothing(ludus, tmp_path):
+    payload = tmp_path / "poseidon.bin"
+    payload.write_bytes(b"bytes")
+    record = str(tmp_path / "r.json")
+    assert RESET.main(["--range-id", BOUND, "--record", record, "stage-poseidon",
+                       "--payload-file", str(payload)]) == 2
+    assert RESET.main(["--range-id", BOUND, "--record", record, "stage-poseidon",
+                       "--payload-file", str(tmp_path / "absent.bin"), "--yes"]) == 2
+    assert ludus["requests"] == []
+
+
+def test_stage_poseidon_node_args_carry_the_payload_placeholder():
+    assert RESET.node_args_for(SimpleNamespace(command="stage-poseidon")) == [
+        "stage-payload", "--payload-path", RESET.PAYLOAD_TOKEN]

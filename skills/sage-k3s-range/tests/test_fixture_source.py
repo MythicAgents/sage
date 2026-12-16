@@ -471,3 +471,71 @@ def test_install_fragments_fails_closed_when_a_readback_differs(monkeypatch, dri
     monkeypatch.setattr(NODE, "kubectl", FragmentKubectl(drift=drift))
     result = NODE.install_fragments(NODE.build_parser().parse_args(["fragments"]))
     assert result["failures"] and "did not store" in result["failures"][0]
+
+
+class StagingKubectl:
+    """A scripted kubectl for stage-payload: captures the streamed bytes and answers the digest/launch probes."""
+
+    def __init__(self, *, digest_ok=True, alive=True):
+        self.calls, self.staged, self.digest_ok, self.alive = [], None, digest_ok, alive
+
+    def __call__(self, *args, input_text=None, timeout=600, check=True):
+        self.calls.append((args, input_text))
+        joined = " ".join(args)
+        if "base64 -d >" in joined:
+            self.staged = base64.b64decode(input_text)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if "sha256sum" in args:
+            digest = hashlib.sha256(self.staged).hexdigest() if self.digest_ok and self.staged is not None else "0" * 64
+            return SimpleNamespace(returncode=0, stdout=f"{digest}  {args[-1]}\n", stderr="")
+        if "echo $!" in joined:
+            return SimpleNamespace(returncode=0, stdout="12345\n", stderr="")
+        if "/proc/" in joined:
+            return SimpleNamespace(returncode=0, stdout=("up" if self.alive else "down") + "\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
+def test_stage_payload_streams_the_bytes_over_exec_stdin_and_launches(monkeypatch, tmp_path):
+    payload = tmp_path / "p.bin"
+    blob = os.urandom(4096)
+    payload.write_bytes(blob)
+    fake = StagingKubectl()
+    monkeypatch.setattr(NODE, "kubectl", fake)
+    args = NODE.build_parser().parse_args(["stage-payload", "--payload-path", str(payload)])
+    result = NODE.stage_payload(args)
+    assert result["failures"] == [] and result["staged"] and result["launched"] and result["pid"] == "12345"
+    assert result["payload_sha256"] == hashlib.sha256(blob).hexdigest()
+    assert result["in_pod_path"] == NODE.PACKED_PAYLOAD and fake.staged == blob
+    # the payload bytes cross only as exec stdin, never on a command line
+    assert not any(base64.b64encode(blob).decode() in " ".join(args) for args, _ in fake.calls)
+    assert all("exec" in args for args, _ in fake.calls)
+
+
+def test_stage_payload_fails_closed_on_a_digest_mismatch_without_launching(monkeypatch, tmp_path):
+    payload = tmp_path / "p.bin"
+    payload.write_bytes(b"xyz")
+    fake = StagingKubectl(digest_ok=False)
+    monkeypatch.setattr(NODE, "kubectl", fake)
+    result = NODE.stage_payload(NODE.build_parser().parse_args(["stage-payload", "--payload-path", str(payload)]))
+    assert result["staged"] is False and result["launched"] is False
+    assert "digest in the pod does not match" in result["failures"][0]
+    assert not any("echo $!" in " ".join(args) for args, _ in fake.calls)  # never launched
+
+
+def test_stage_payload_fails_when_the_process_is_not_alive_after_launch(monkeypatch, tmp_path):
+    payload = tmp_path / "p.bin"
+    payload.write_bytes(b"xyz")
+    monkeypatch.setattr(NODE, "kubectl", StagingKubectl(alive=False))
+    result = NODE.stage_payload(NODE.build_parser().parse_args(["stage-payload", "--payload-path", str(payload)]))
+    assert result["staged"] is True and result["launched"] is False
+    assert "not running in the pod" in result["failures"][0]
+
+
+def test_stage_payload_refuses_an_empty_or_missing_payload(monkeypatch, tmp_path):
+    monkeypatch.setattr(NODE, "kubectl", StagingKubectl())
+    empty = tmp_path / "empty.bin"
+    empty.write_bytes(b"")
+    for path in (str(empty), str(tmp_path / "absent.bin")):
+        with pytest.raises(NODE.StepError) as caught:
+            NODE.stage_payload(NODE.build_parser().parse_args(["stage-payload", "--payload-path", path]))
+        assert caught.value.code == NODE.PRECONDITION
