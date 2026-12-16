@@ -50,6 +50,9 @@ import oracle_v1  # noqa: E402
 
 RETRY_STATUSES = {408, 429, 500, 502, 503, 504}       # 408 is a timeout
 STOP_AFTER_ERRORS = 10
+# Metered replay's ceiling on concurrent calls per route. Each in-flight call holds its reservation, and the worker
+# count that a pinned provider serves without rate limiting is measured per run (start low and step up).
+METERED_MAX_WORKERS = 16
 
 
 # ── routes ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -622,8 +625,9 @@ def main(argv: list[str] | None = None) -> int:
         if name not in budgets:
             parser.error("--require-provider-cost needs a route with --budget")
         budgets[name].require_provider_cost = True
-    if args.reserve and (args.concurrency > 4 or args.timeout > 120):
-        parser.error("metered replay is limited to four workers per route and 120 seconds per request")
+    if args.reserve and (args.concurrency > METERED_MAX_WORKERS or args.timeout > 120):
+        parser.error(f"metered replay is limited to {METERED_MAX_WORKERS} workers per route and 120 seconds "
+                     "per request")
     depth = {key: int(value) for key, value in json.loads(args.depth.read_text(encoding="utf-8")).items()} \
         if args.depth else None
     items = load_items(args.items, args.split)

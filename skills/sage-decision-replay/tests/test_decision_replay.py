@@ -788,3 +788,28 @@ def test_metered_claim_waits_for_an_in_flight_reservation_to_settle():
     assert completed.is_set() and outcome == [True]
     assert budget.used_tokens == 300 and budget.used_calls == 2
 
+
+
+def test_metered_replay_runs_up_to_its_worker_ceiling_and_refuses_more(route, controls, tmp_path, capsys):
+    items = tmp_path / "items.jsonl"
+    items.write_text("".join(json.dumps(dict(item, split="test")) + "\n" for item in controls[0].values()),
+                     encoding="utf-8")
+    out = tmp_path / "metered.jsonl"
+
+    def argv(workers):
+        return ["run", "--items", str(items), "--split", "test", "--out", str(out), "--arm", "a1=r",
+                "--route", f"r={tmp_path / 'route.env'}:Stand-in:stand-in-model", "--k", "3",
+                "--budget", "r=100:1000000:1", "--reserve", "r=1000:0.01", "--price", "r=0.2:0.8",
+                "--concurrency", str(workers), "--timeout", "10", "--scratch", str(tmp_path)]
+
+    with pytest.raises(SystemExit) as refused:
+        score.main(argv(score.METERED_MAX_WORKERS + 1))
+    assert refused.value.code == 2
+    assert f"limited to {score.METERED_MAX_WORKERS} workers" in capsys.readouterr().err
+    assert not out.exists() and not _Route.bodies
+
+    assert score.METERED_MAX_WORKERS > 4
+    assert score.main(argv(score.METERED_MAX_WORKERS)) == 0
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert len(rows) == 3 * len(controls[0]) and all(row["scorable"] for row in rows)
+    assert len(_Route.bodies) == len(rows)
