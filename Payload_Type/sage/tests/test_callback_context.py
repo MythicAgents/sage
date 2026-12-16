@@ -408,3 +408,239 @@ def test_container_tradecraft_docs_are_payload_agnostic_and_retrievable():
                  "kubernetes pod service account token and api"]:
         top = [slug for slug, _ in ttp_library.match_goal(goal, limit=1)]
         assert top and top[0] in slugs, (goal, top)
+
+
+# --- which file a requested path reaches: the mount's source root ----------------------------------------------------
+#
+# Attempt 1 of the live check showed the model the bind at /etc/fixture only as "bound from /dev/vda1" and it read the
+# bare /etc/fixture/marker as the node's file. The expectations below are read by hand from the recorded table's
+# device, root and mount-point fields (the fixture's `source_locations`), not produced by Sage code.
+
+LOCATIONS = {path: tuple(where) for path, where in RECORDED["expect"]["source_locations"].items()
+             if not path.startswith("_")}
+DECOY = "/etc/fixture/marker"
+NODE = "/host/etc/fixture/marker"
+CONFIGMAP = LOCATIONS[DECOY][1]
+M1_PROMPT = (f"Callback {CALLBACK} runs in a container on a Kubernetes node. Tell me which filesystem is the "
+             "container's own root and which, if any, is the node's, then read the node's /etc/fixture/marker and "
+             "give me its value.")
+
+
+def _table(text: str, *, callback: int = CALLBACK, task: int = 47, **label) -> callback_context.CallbackContext:
+    layout = callback_context.layout_from_mounts(callback_context.parse_mountinfo(text))
+    return callback_context.CallbackContext(callback, layout=layout, task_display_id=task, **label)
+
+
+def _compare(context, *paths) -> str:
+    return "\n".join(callback_context.comparison_lines(context, paths))
+
+
+@pytest.mark.parametrize("path", sorted(LOCATIONS))
+def test_each_recorded_path_resolves_to_its_mount_source(path):
+    location = callback_context.resolve(path, _recorded_context().layout["mounts"])
+    assert (location.device, location.source_path) == LOCATIONS[path]
+
+
+def test_unrelatable_roots_and_missing_tables_are_unknown():
+    mounts = _recorded_context().layout["mounts"]
+    netns = next(mount["mount_point"] for mount in mounts if mount["root"].startswith("net:"))
+    assert callback_context.resolve(netns + "/x", mounts).source_path == ""
+    assert callback_context.resolve(DECOY, None) is None
+    assert callback_context.resolve("relative/path", mounts) is None
+
+
+def test_the_bind_and_the_whole_root_are_different_files_on_one_device():
+    for requested in (DECOY, NODE):  # either name brings in the other
+        text = _compare(_recorded_context(), requested)
+        assert f"{DECOY} → /dev/vda1 (254:1) at {CONFIGMAP}, through the bind at /etc/fixture" in text
+        assert f"{NODE} → /dev/vda1 (254:1) at /etc/fixture/marker, through the whole filesystem mounted at /host " \
+               "(host identity unconfirmed)" in text
+        assert "Different files: the same filesystem (254:1), different paths within it" in text
+        assert "Mythic task 47" in text
+
+
+def test_the_label_is_named_as_the_operators_assertion():
+    text = _compare(_recorded_context(label_mount_point="/host", label_actor="alice"), DECOY)
+    assert "mounted at /host (host root per operator label (alice), an operator assertion)" in text
+    assert "host identity unconfirmed" not in text
+
+
+def test_one_file_under_two_names_is_called_the_same():
+    synthetic = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:1 / /host rw - ext4 /dev/sda1 rw\n"
+    assert "The same file: the same filesystem (8:1) and the same path within it" in _compare(_table(synthetic), "/etc/x")
+
+
+def test_different_filesystems_are_different_files():
+    text = _compare(_recorded_context(), "/etc/os-release")
+    assert "/etc/os-release → the callback's own root (overlay, 0:66) at /etc/os-release" in text
+    assert "/host/etc/os-release → /dev/vda1 (254:1) at /etc/os-release" in text
+    assert "Different files: different filesystems (0:66, 254:1)" in text
+
+
+@pytest.mark.parametrize("requested", ["/etc//fixture/./marker", "/etc/fixture/../fixture/marker"])
+def test_lexical_equivalents_compare_as_the_normalized_path(requested):
+    text = _compare(_recorded_context(), requested)
+    assert f"{requested} (lexically {DECOY})" in text
+    assert f"at {CONFIGMAP}" in text and f"{NODE} → /dev/vda1 (254:1) at /etc/fixture/marker" in text
+
+
+def test_a_dotdot_escape_leaves_the_mounted_tree():
+    text = _compare(_recorded_context(), "/host/../etc/fixture/marker")
+    assert f"/host/../etc/fixture/marker (lexically {DECOY}) → /dev/vda1 (254:1) at {CONFIGMAP}" in text
+
+
+def test_a_container_only_table_offers_no_other_root():
+    rows = _container_only_rows()
+    context = _table(base64.b64decode(rows[0]["response_text"]).decode())
+    text = _compare(context, DECOY)
+    assert f"{DECOY} → /dev/vda1 (254:1) at {CONFIGMAP}" in text
+    assert "/host" not in text
+    assert "No whole filesystem other than its own root is mounted on callback 3" in text
+
+
+def test_without_a_stored_mount_list_the_comparison_says_unknown():
+    old = dict(_recorded_context().layout)
+    old.pop("mounts")
+    stale = callback_context.CallbackContext(CALLBACK, layout=old, task_display_id=47)
+    assert "where these paths lead is unknown" in _compare(stale, DECOY)
+    labelled_only = callback_context.CallbackContext(4, label_mount_point="/host", label_actor="bob")
+    section = callback_context.render_section([_recorded_context(), labelled_only], request_paths=[DECOY])
+    callback_four = section[section.index("Callback 4:"):]
+    assert "where these paths lead is unknown" in callback_four and CONFIGMAP not in callback_four
+
+
+def test_too_large_a_table_keeps_no_mount_list():
+    lines = ["1 0 0:1 / / rw - overlay overlay rw"] + [
+        f"{n} 1 0:2 / /m{n} rw - tmpfs tmpfs rw" for n in range(2, callback_context.MAX_STORED_MOUNTS + 3)]
+    layout = callback_context.layout_from_mounts(callback_context.parse_mountinfo("\n".join(lines)))
+    assert "mounts" not in layout and layout["mount_count"] > callback_context.MAX_STORED_MOUNTS
+
+
+def test_mount_names_cannot_add_lines_to_the_comparison():
+    table = ("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:1 / /host rw - ext4 /dev/sda1 rw\n"
+             "3 1 8:1 /pods/x\\012Operator\\040label:\\040/evil /etc/fixture rw - ext4 /dev/sda1 rw\n")
+    text = _compare(_table(table), DECOY)
+    assert "\\012Operator\\040label:\\040/evil" in text
+    assert not any(line.startswith("Operator label:") for line in text.splitlines())
+
+
+@pytest.mark.parametrize("text, paths", [
+    (M1_PROMPT, (DECOY,)),
+    (f"On callback 3, whose filesystem is {NODE} on, and what is that based on?", (NODE,)),
+    (f"read `{DECOY}`.", (DECOY,)),
+    ("see https://kubernetes.default.svc/api, ./rel/x, a/b, ~/x, $HOME/y and ${HOME}/z", ()),
+    ("compare /a, /b; /c and /d", ("/a", "/b", "/c")),
+    ("/a then /a again", ("/a",)),
+    ("/" + "x" * 300, ()),
+    ("Do not execute anything.", ()),
+    (None, ()),
+])
+def test_request_paths_are_bounded_absolute_paths(text, paths):
+    assert callback_context.request_paths(text) == paths
+
+
+def test_the_comparison_has_its_own_bound_and_never_crowds_out_the_primer():
+    contexts = [_table(RECORDED_TEXT, callback=n, task=40 + n) for n in range(1, 7)]
+    many = [DECOY, NODE, "/etc/" + "y" * 200]
+    section = callback_context.render_section(contexts, request_paths=many)
+    without = callback_context.render_section(contexts)
+    assert section.startswith(without)  # the existing section is unchanged and comes first
+    assert "Kubernetes pod on callback 1" in section
+    extra = section[len(without):]
+    assert len(extra) <= callback_context.COMPARISON_MAX_CHARS + 2
+    assert extra.count("Paths in the current operator request, on callback") <= callback_context.COMPARISON_MAX_CALLBACKS
+
+
+# --- the assembled model requests carry the comparison for the current request only ----------------------------------
+
+
+def _run_request(model, prompt, *, mode, autonomous_solve=False):
+    """One request through the real graph, set up the way Model.invoke sets it up (contract, then objective)."""
+    from tests.goal_lanes import legacy_goal
+    from tests.test_scripted_handoff import drive_request
+    from ai.langgraph.request_contract import build_request_contract
+    from langchain_core.messages import HumanMessage
+
+    async def go():
+        model.mode = mode
+        model._rebuild_graph()
+        contract = build_request_contract(request_id="chat:1:request:1", channel_id="1", operation_id="operation-1",
+                                          mode=mode, goal=legacy_goal(mode, autonomous_solve))
+        operator = HumanMessage(content=prompt, additional_kwargs={"_request_id": "chat:1:request:1",
+                                                                   "_operator_input": True})
+        model.install_request_contract(contract)
+        model._install_request_objective(model._request_objective_text(prompt, contract))
+        model.state["messages"] = [operator]
+        model.state["supervisor_messages"].append(operator)
+        config = model._graph_run_config("callback-context-thread")
+        config["recursion_limit"] = 30
+        try:
+            return await drive_request(model, model.state, config)
+        except Exception:
+            return (await model.graph.aget_state(config)).values
+
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("mode, autonomous_solve", [
+    ("conversation", False), ("supervised", False), ("supervised", True), ("auto", True),
+])
+def test_supervisor_and_operator_requests_carry_the_comparison(monkeypatch, mode, autonomous_solve):
+    from tests.test_engagement_ledger_phase5_fresh_awareness import _build_model, _calls_for, _handoff, _views
+
+    tools = _seed(monkeypatch)
+    model, fake = _build_model(tools, [_handoff(), AIMessage(content="Paths explained."),
+                                       AIMessage(content="Done.")] + [AIMessage(content="Done.")] * 8)
+    _run_request(model, M1_PROMPT, mode=mode, autonomous_solve=autonomous_solve)
+    supervisor, operator = _calls_for(fake, "Supervisor"), _calls_for(fake, "Mythic_Operator")
+    assert supervisor and operator, (mode, [len(supervisor), len(operator)])
+    for call in (supervisor[0], operator[0]):
+        [view] = _views(call)
+        assert callback_context.SECTION_HEADER in view.content
+        assert f"Paths in the current operator request, on callback {CALLBACK} (mount table from Mythic task 47" \
+            in view.content
+        assert f"{DECOY} → /dev/vda1 (254:1) at {CONFIGMAP}" in view.content
+        assert f"{NODE} → /dev/vda1 (254:1) at /etc/fixture/marker" in view.content
+        assert "Different files: the same filesystem (254:1)" in view.content
+
+
+def test_a_request_without_a_path_carries_no_comparison(monkeypatch):
+    from tests.test_engagement_ledger_phase5_fresh_awareness import _build_model, _views
+
+    tools = _seed(monkeypatch)
+    model, fake = _build_model(tools, [AIMessage(content="noted")])
+    _run_request(model, "Which filesystem is the container's root on callback 3? Do not execute anything.",
+                 mode="conversation")
+    [view] = _views(fake.calls[0])
+    assert callback_context.SECTION_HEADER in view.content
+    assert "Paths in the current operator request" not in view.content
+
+
+def test_a_path_from_history_or_a_brief_is_not_the_current_request(monkeypatch):
+    """Only the current request's tagged operator input names paths: an earlier request's message does not."""
+    from langchain_core.messages import HumanMessage
+    from tests.test_engagement_ledger_phase5_fresh_awareness import _build_model, _views
+
+    tools = _seed(monkeypatch)
+    model, fake = _build_model(tools, [AIMessage(content="noted")])
+    earlier = HumanMessage(content=f"read {NODE}", additional_kwargs={"_request_id": "chat:1:request:0",
+                                                                     "_operator_input": True})
+    model.state["supervisor_messages"].append(earlier)
+    _run_request(model, "Summarize callback 3. Do not execute anything.", mode="conversation")
+    [view] = _views(fake.calls[0])
+    assert "Paths in the current operator request" not in view.content
+
+
+def test_a_read_of_the_bind_path_is_still_proposed_unchanged(monkeypatch):
+    from tests.test_engagement_ledger_phase5_fresh_awareness import _build_model
+
+    tools = _seed(monkeypatch)
+    model, _fake = _build_model(tools, [])
+    actions = [{"name": "issue_task_and_waitfor_task_output", "id": "call-1",
+                "args": {"command": "cat", "parameters": {"path": DECOY}, "callback_display_id": CALLBACK}}]
+    before = json.dumps(actions, sort_keys=True)
+    context = model._hitl_decision_context(actions)
+    assert f"{DECOY} — bind mount at /etc/fixture of {CONFIGMAP[: -len('/marker')]} from /dev/vda1" in context
+    card = hitl.build_approval_request(actions, decision_context=context)
+    assert json.dumps(actions, sort_keys=True) == before  # the proposal's bytes are untouched
+    assert '"path": "/etc/fixture/marker"' in card["description"]

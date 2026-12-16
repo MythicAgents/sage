@@ -16,7 +16,34 @@
      "/host"
     ],
     "pod": true,
-    "container_root_fstype": "overlay"
+    "container_root_fstype": "overlay",
+    "source_locations": {
+     "_derivation": "Read by hand from the recorded table's device, root and mount-point fields (proc_pid_mountinfo(5)): the longest covering mount point, then that mount's root plus the remainder. Not produced by Sage code.",
+     "/etc/fixture/marker": [
+      "254:1",
+      "/var/lib/kubelet/pods/f1ac4379-0615-402d-83c6-f087f85e559f/volumes/kubernetes.io~configmap/fixture/marker"
+     ],
+     "/host/etc/fixture/marker": [
+      "254:1",
+      "/etc/fixture/marker"
+     ],
+     "/var/run/secrets/kubernetes.io/serviceaccount/token": [
+      "0:42",
+      "/token"
+     ],
+     "/host/var/lib/kubelet/pods/f1ac4379-0615-402d-83c6-f087f85e559f/volumes/kubernetes.io~projected/kube-api-access-8q5c5/token": [
+      "0:42",
+      "/token"
+     ],
+     "/host/run/sage-probe": [
+      "0:23",
+      "/sage-probe"
+     ],
+     "/etc/os-release": [
+      "0:66",
+      "/etc/os-release"
+     ]
+    }
    }
   }
  ]

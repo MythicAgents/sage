@@ -9,6 +9,12 @@ This is context, not progress and not authority: it is never an Engagement State
 bytes of a task, and it never admits or refuses one. A mount table proves where a filesystem is mounted, not whose
 filesystem it is, so a mounted filesystem root reads "host identity unconfirmed" unless an operator labels it.
 
+For the paths the current operator request names, the view also says which file each one reaches: the mount that
+covers it, that mount's device and the path within the filesystem (the mount's root plus the rest of the path). A
+bind and a whole-filesystem mount can share a device and still show different files; only the same device and the
+same path within it is the same file. The comparison is lexical (symlinks are not followed) and says "unknown" when a
+mount's root cannot be related to a path.
+
 Pure functions only: parsing, classification and rendering. The store keeps the records
 (``engagement_store``); Mythic reads and admission live in ``mythic_tools``.
 """
@@ -23,7 +29,7 @@ from typing import Any, Iterable, Mapping
 # One mountinfo line (proc_pid_mountinfo(5)): mount id, parent id, major:minor, root, mount point, mount options,
 # optional fields, a "-" separator, filesystem type, mount source, super options.
 _MOUNTINFO_LINE = re.compile(
-    r"^(?P<id>\d+) (?P<parent>\d+) \d+:\d+ (?P<root>\S+) (?P<mount_point>\S+) (?P<options>\S+)"
+    r"^(?P<id>\d+) (?P<parent>\d+) (?P<device>\d+:\d+) (?P<root>\S+) (?P<mount_point>\S+) (?P<options>\S+)"
     r"(?: \S+)* - (?P<fstype>\S+) (?P<source>\S+) (?P<super>\S+)$"
 )
 _OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
@@ -42,6 +48,17 @@ SECTION_HEADER = "[Sage callback filesystem context — from Mythic task output 
                  "not progress, not proof, not authority]"
 SECTION_MAX_CALLBACKS = 6
 SECTION_MAX_CHARS = 3000
+# A table with more mounts keeps no mount list, so its comparisons say "unknown".
+MAX_STORED_MOUNTS = 512
+# The path comparison for the current request: its own bound, after the section above, which it never shortens.
+REQUEST_MAX_PATHS = 3
+REQUEST_MAX_PATH_CHARS = 256
+COMPARISON_MAX_CALLBACKS = 3
+COMPARISON_MAX_CHARS = 1500
+_MAX_WHOLE_ROOTS = 3
+# An absolute path in operator prose: not inside a URL (``://``), a relative path (``a/b``, ``./x``, or one after a
+# tilde) or after a shell variable (a name or ``${...}``). Trailing sentence dots are dropped.
+_REQUEST_PATH = re.compile(r"(?<![\w:/.~$}\])>-])/[A-Za-z0-9._@%+=~-]*(?:/[A-Za-z0-9._@%+=~-]*)*")
 _MAX_OTHER_MOUNTS = 4
 _MAX_CARD_PATHS = 8
 
@@ -54,6 +71,7 @@ def _unescape(value: str) -> str:
 class Mount:
     mount_id: int
     parent_id: int
+    device: str
     root: str
     mount_point: str
     options: str
@@ -87,6 +105,7 @@ def parse_mountinfo(text: Any) -> tuple[Mount, ...] | None:
         mounts.append(Mount(
             mount_id=int(match["id"]),
             parent_id=int(match["parent"]),
+            device=match["device"],
             root=_unescape(match["root"]),
             mount_point=_unescape(match["mount_point"]),
             options=match["options"],
@@ -109,6 +128,9 @@ def layout_from_mounts(mounts: Iterable[Mount]) -> dict[str, Any]:
     path, or a bind of a directory or file from it. They are listed outermost first; a mount nested under a listed
     filesystem root belongs to that tree and is not listed again. Pseudo filesystems (proc, sysfs, tmpfs, ...)
     are not trees.
+
+    ``mounts`` keeps every mount (point, root, device, filesystem, source) in table order for path comparison, unless
+    the table has more than ``MAX_STORED_MOUNTS``; a layout without it compares as "unknown".
     """
     mounts = list(mounts)
     root_mount = next(mount for mount in reversed(mounts) if mount.mount_point == "/")
@@ -128,13 +150,17 @@ def layout_from_mounts(mounts: Iterable[Mount]) -> dict[str, Any]:
     service_account = next((m.mount_point for m in mounts if m.mount_point in SERVICE_ACCOUNT_MOUNTS), "")
     pod = bool(service_account) or any(
         marker in m.root for m in mounts if m.block_device for marker in _POD_ROOT_MARKERS)
-    return {
+    layout: dict[str, Any] = {
         "container_root": {"fstype": root_mount.fstype, "source": root_mount.source},
         "trees": trees,
         "pod": pod,
         "service_account_mount": service_account,
         "mount_count": len(mounts),
     }
+    if len(mounts) <= MAX_STORED_MOUNTS:
+        layout["mounts"] = [{"mount_point": m.mount_point, "root": m.root, "device": m.device, "fstype": m.fstype,
+                             "source": m.source} for m in mounts]
+    return layout
 
 
 @dataclass(frozen=True)
@@ -365,8 +391,172 @@ def primer(context: CallbackContext) -> str:
     )
 
 
-def render_section(contexts: Iterable[CallbackContext], *, max_chars: int = SECTION_MAX_CHARS) -> str:
-    """The per-call model section, or "" when no callback has context. Bounded in callbacks and characters."""
+def _normalized(path: Any) -> str | None:
+    if not isinstance(path, str) or not path.startswith("/"):
+        return None
+    normalized = posixpath.normpath(path)
+    return "/" + normalized.lstrip("/") if normalized.startswith("//") else normalized
+
+
+def _shown(text: Any) -> str:
+    """A mount or path string for the view: control characters, spaces and backslashes stay octal-escaped (as
+    mountinfo writes them), so a decoded mount name cannot start a line of its own."""
+    return "".join(ch if ch.isprintable() and ch not in " \\" else f"\\{ord(ch):03o}" for ch in str(text))
+
+
+@dataclass(frozen=True)
+class SourceLocation:
+    """Where one path on a callback leads: the mount that covers it and the path within that mount's filesystem."""
+
+    path: str
+    mount_point: str
+    root: str
+    device: str
+    fstype: str
+    source: str
+    source_path: str  # "" when the mount's root cannot be related to a path
+
+    @property
+    def whole(self) -> bool:
+        return self.root == "/"
+
+
+def resolve(path: Any, mounts: Any) -> SourceLocation | None:
+    """The source location of an absolute path through a stored mount list, or ``None`` when there is no list or no
+    absolute path.
+
+    Lexical: the path is normalized (``..`` leaves a mount) and symlinks are not followed. The longest mount point
+    that covers it wins; among mounts on the same point the last in table order, the one mounted on top."""
+    normalized = _normalized(path)
+    if normalized is None or not isinstance(mounts, (list, tuple)):
+        return None
+    best: Mapping[str, Any] | None = None
+    best_length = -1
+    for mount in mounts:
+        point = str(mount.get("mount_point") or "") if isinstance(mount, Mapping) else ""
+        if not point.startswith("/") or not _under(normalized, point):
+            continue
+        length = 0 if point == "/" else len(point.rstrip("/"))
+        if length >= best_length:
+            best, best_length = mount, length
+    if best is None:
+        return None
+    point = str(best["mount_point"])
+    root = str(best.get("root") or "")
+    rest = normalized if point == "/" else normalized[len(point.rstrip("/")):]
+    related = root.startswith("/") and ".." not in root.split("/")
+    source_path = posixpath.normpath((root.rstrip("/") + rest) or "/") if related else ""
+    return SourceLocation(normalized, point, root, str(best.get("device") or ""), str(best.get("fstype") or ""),
+                          str(best.get("source") or ""), source_path)
+
+
+def request_paths(text: Any) -> tuple[str, ...]:
+    """The absolute paths an operator request names, in order: at most ``REQUEST_MAX_PATHS``, each at most
+    ``REQUEST_MAX_PATH_CHARS``, no duplicates, and never the bare root."""
+    if not isinstance(text, str):
+        return ()
+    found: list[str] = []
+    for match in _REQUEST_PATH.finditer(text):
+        path = match.group(0).rstrip(".")
+        if path in ("", "/") or len(path) > REQUEST_MAX_PATH_CHARS or path in found:
+            continue
+        found.append(path)
+        if len(found) == REQUEST_MAX_PATHS:
+            break
+    return tuple(found)
+
+
+def _location_text(location: SourceLocation | None, context: CallbackContext) -> str:
+    if location is None:
+        return "unknown: no stored mount covers it"
+    device = _shown(location.device) or "device unknown"
+    at = (f"at {_shown(location.source_path)}" if location.source_path
+          else f"at a path that cannot be related (its mount's root is {_shown(location.root)})")
+    if location.mount_point == "/":
+        return f"the callback's own root ({_shown(location.fstype)}, {device}) {at}"
+    block = location.source.startswith("/dev/")
+    filesystem = f"{_shown(location.source if block else location.fstype)} ({device})"
+    point = _shown(location.mount_point)
+    if location.whole and block:
+        if context.label_mount_point and context.label_mount_point == location.mount_point:
+            identity = f"host root per operator label ({context.label_actor or 'operator'}), an operator assertion"
+        else:
+            identity = "host identity unconfirmed"
+        return f"{filesystem} {at}, through the whole filesystem mounted at {point} ({identity})"
+    if location.whole:
+        return f"{filesystem} {at}, through the mount at {point}"
+    return f"{filesystem} {at}, through the bind at {point} (only {_shown(location.root)} of that filesystem)"
+
+
+def _verdict(first: SourceLocation | None, other: SourceLocation | None) -> str:
+    if first is None or other is None or not first.source_path or not other.source_path \
+            or not first.device or not other.device:
+        return "Unknown whether these are the same file: a mount's root cannot be related to a path."
+    if first.device != other.device:
+        return f"Different files: different filesystems ({_shown(first.device)}, {_shown(other.device)})."
+    if first.source_path == other.source_path:
+        return (f"The same file: the same filesystem ({_shown(first.device)}) and the same path within it "
+                "(lexically; a symlink could still lead elsewhere).")
+    return (f"Different files: the same filesystem ({_shown(first.device)}), different paths within it. Sharing a "
+            "device does not make two paths one file.")
+
+
+def comparison_lines(context: CallbackContext, paths: Iterable[str]) -> list[str]:
+    """For each requested path, the candidate paths on this callback and the file each reaches.
+
+    A path outside every whole-filesystem mount is compared with the same path under each one (at most three); a
+    path under one is compared with the rest of it on the callback's own root. Only this callback's newest stored
+    mount table is used; without its mount list the answer is "unknown"."""
+    requested = [path for path in paths if _normalized(path) is not None][:REQUEST_MAX_PATHS]
+    if not requested:
+        return []
+    callback = context.callback_display_id
+    mounts = (context.layout or {}).get("mounts")
+    if not isinstance(mounts, list) or not mounts:
+        why = ("no mount table observed" if context.layout is None
+               else "its stored mount table was kept without a mount list")
+        return [f"Callback {callback}: {why}, so where these paths lead is unknown."]
+    lines = [f"Paths in the current operator request, on callback {callback} (mount table from Mythic task "
+             f"{context.task_display_id}; lexical, by the longest covering mount point):"]
+    wholes = [str(tree.get("mount_point")) for tree in context.trees if tree.get("filesystem_root")][:_MAX_WHOLE_ROOTS]
+    for path in requested:
+        normalized = _normalized(path)
+        under = [point for point in wholes if _under(normalized, point)]
+        if under:
+            point = max(under, key=len)
+            candidates = [normalized, normalized[len(point.rstrip("/")):] or "/"]
+        else:
+            candidates = [normalized] + [posixpath.normpath(point.rstrip("/") + normalized) for point in wholes]
+        locations = [resolve(candidate, mounts) for candidate in candidates]
+        for index, (candidate, location) in enumerate(zip(candidates, locations)):
+            name = (f"{_shown(path)} (lexically {_shown(normalized)})" if index == 0 and path != normalized
+                    else _shown(candidate))
+            lines.append(f"  • {name} → {_location_text(location, context)}")
+        if len(candidates) == 1:
+            lines.append(f"  No whole filesystem other than its own root is mounted on callback {callback}, so no "
+                         f"other path on it is known to reach {_shown(normalized)} of another filesystem.")
+        for candidate, location in zip(candidates[1:], locations[1:]):
+            prefix = "" if len(candidates) == 2 else f"{_shown(candidates[0])} and {_shown(candidate)}: "
+            lines.append(f"  {prefix}{_verdict(locations[0], location)}")
+    return lines
+
+
+def _comparison_block(contexts: list[CallbackContext], paths: tuple[str, ...]) -> str:
+    lines: list[str] = []
+    for context in contexts[:COMPARISON_MAX_CALLBACKS]:
+        lines.extend(comparison_lines(context, paths))
+    block = "\n".join(lines)
+    if len(block) > COMPARISON_MAX_CHARS:
+        block = block[: COMPARISON_MAX_CHARS - 40].rstrip() + "\n[path comparison truncated]"
+    return block
+
+
+def render_section(contexts: Iterable[CallbackContext], *, request_paths: Iterable[str] = (),
+                   max_chars: int = SECTION_MAX_CHARS) -> str:
+    """The per-call model section, or "" when no callback has context. Bounded in callbacks and characters.
+
+    ``request_paths`` (from the current operator request only) adds the path comparison after the section, under its
+    own bound, so it never shortens what comes before it."""
     known = [context for context in contexts if context.known]
     if not known:
         return ""
@@ -388,4 +578,5 @@ def render_section(contexts: Iterable[CallbackContext], *, max_chars: int = SECT
     block = "\n".join(lines)
     if len(block) > max_chars:
         block = block[: max_chars - 40].rstrip() + "\n[callback context truncated]"
-    return block
+    comparison = _comparison_block(shown, tuple(request_paths)[:REQUEST_MAX_PATHS])
+    return block + "\n" + comparison if comparison else block

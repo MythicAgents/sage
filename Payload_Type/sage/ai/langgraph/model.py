@@ -14266,6 +14266,19 @@ class Model:
         mode = str(getattr(self, "mode", "") or "")
         return "autonomous" if mode == "auto" else "conversation" if mode == "conversation" else "supervised"
 
+    def _callback_context_request_text(self) -> str:
+        """The current request's own text, whose paths the callback context compares; "" when there is none.
+
+        Conversation and supervised: the request's tagged operator input, from the owner the assisted handoff uses
+        (never a brief, an earlier request or task output). A request that pursues an objective: that objective."""
+        try:
+            text = _current_assisted_operator_input(getattr(self, "state", None) or {})
+        except Exception:
+            return ""
+        if text is None:
+            text = self._ledger_view_request_objective()
+        return text if isinstance(text, str) else ""
+
     def _ledger_view_request_objective(self) -> str:
         """The current autonomous request's objective, only when this request actually pursues one (never written)."""
         try:
@@ -14334,7 +14347,8 @@ class Model:
             found, reason = self._catalog_candidates(snapshot)
             block += "\n\n" + _catalog_binding.render(found, reason=reason)
         context_view = getattr(client, "_callback_context_view", None)
-        context_block = context_view() if callable(context_view) else ""
+        context_block = context_view(request_text=self._callback_context_request_text()) \
+            if callable(context_view) else ""
         if context_block:
             block += "\n\n" + context_block
         return block, snapshot.revision

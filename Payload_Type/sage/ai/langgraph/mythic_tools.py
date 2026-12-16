@@ -22367,14 +22367,18 @@ class MythicTools:
             return None
         return next((context for context in self._callback_contexts() if context.callback_display_id == wanted), None)
 
-    def _callback_context_view(self) -> str:
-        """The per-call model section ("" when no callback has context). Never raises."""
+    def _callback_context_view(self, request_text: str = "") -> str:
+        """The per-call model section ("" when no callback has context). Never raises.
+
+        ``request_text`` is the current operator request's own text (the model resolves it from authenticated input):
+        the absolute paths it names get the path comparison."""
         try:
             from . import callback_context
         except ImportError:  # pragma: no cover
             import callback_context  # type: ignore
         try:
-            block = callback_context.render_section(self._callback_contexts())
+            block = callback_context.render_section(self._callback_contexts(),
+                                                    request_paths=callback_context.request_paths(request_text))
         except Exception as exc:
             return f"{callback_context.SECTION_HEADER}\nUNAVAILABLE for this call ({type(exc).__name__}): the root " \
                    "of a callback's paths is unknown."
