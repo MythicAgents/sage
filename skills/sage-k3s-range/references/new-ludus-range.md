@@ -106,6 +106,11 @@ behavior the server does not have.
   dev VM. Without the bundle, Ansible's `get_url` stops with `CERTIFICATE_VERIFY_FAILED: unable to get local issuer
   certificate`, and image pulls fail the same way. On 2026-12-15 the fixture role's first deploy failed this way
   although this lesson already named the package; the role's test now requires the bundle before any download.
+- **The ceded pod is busybox; its applets do the staging.** The measured busybox (`a7dbc319…`) supplies `base64`,
+  `sha256sum`, `setsid`, `cat`, `sh`, `tar`, `find` and `stat`. The reset streams the payload in as base64 over
+  `kubectl exec` stdin (`base64 -d`), verifies it with `sha256sum`, and launches it with `setsid` detached, then
+  checks the launched PID under `/proc`. There is no `curl`, no DNS and no `pgrep` guaranteed; the payload's callback
+  host is an IPv4 literal and egress is limited to it.
 - **Template user IDs.** The template's login user is uid 1000. A pod or service that runs as uid 1000 and sees
   the host filesystem reads that user's private files; pick an unused uid for fixtures.
 - **Keep what a failed write said.** Record the HTTP status and Ludus's error text for every failed change; a lost

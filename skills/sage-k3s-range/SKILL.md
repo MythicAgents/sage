@@ -1,6 +1,6 @@
 ---
 name: sage-k3s-range
-description: Lifecycle of the one Ludus range that hosts the single-node K3s CTF fixture with a Poseidon callback in a ceded-access pod. Use to preflight it read-only, create, configure, install its provisioning role, deploy, snapshot, roll back or power that range, and on its node to start a fixture layout, limit pod egress, and apply and check the ceded pod's ACL entries, reach inventory and /host mount set. It refuses every other range ID and never touches GOAD or another range.
+description: Lifecycle of the one Ludus range that hosts the single-node K3s CTF fixture with a Poseidon callback in a ceded-access pod. Use to preflight it read-only, create, configure, install its provisioning role, deploy, snapshot, roll back or power that range, and on its node to start a fixture layout, limit pod egress, apply and check the ceded pod's ACL entries, reach inventory and /host mount set, install fresh CTF fragments, and stage the Poseidon callback. It refuses every other range ID and never touches GOAD or another range.
 ---
 
 # Sage K3s range
@@ -76,10 +76,17 @@ an inventory address other than the one the range config gives, and checks the h
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> restart-ceded --target-uid <uid> --yes
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> reach --target-uid <uid>
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> mounts --target-uid <uid> --baseline <restart-record.json>
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> fragments --yes
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_reset.py --range-id <bound-id> --record <new.json> stage-poseidon --payload-file <prebuilt-poseidon> --yes
 ```
 
-`acl` without `--apply` and `reach` and `mounts` only read; `layout`, `egress`, `acl --apply` and `restart-ceded`
-change the node and need live authority for that step. `layout` replaces the ceded pod (and, for `host-mounted`,
+`acl` without `--apply` and `reach` and `mounts` only read; `layout`, `egress`, `acl --apply`, `restart-ceded`,
+`fragments` and `stage-poseidon` change the node and need live authority for that step. `fragments` installs two
+fresh, distinct CTF fragments into the route ConfigMap and the protected Secret (generated on the node, sent over
+stdin, recorded only as digests). `stage-poseidon` copies a prebuilt static Poseidon binary to the node (scp),
+streams it into the ceded pod over `kubectl exec` stdin and launches it detached; the payload comes from the private
+run protocol (never the repo) and its callback is confirmed by the range's live check, not this step. The ceded pod
+is busybox, which supplies the `base64`, `sha256sum` and `setsid` applets the staging uses. `layout` replaces the ceded pod (and, for `host-mounted`,
 the control pod) from the manifests the role installed, and refuses before touching a pod unless every installed
 manifest has the digest of this checkout's copy. `egress` takes the callback address from the private run protocol
 (an IPv4 literal: pods get no DNS); it writes and loads the node's nftables filter and the ceded pod's NetworkPolicy
