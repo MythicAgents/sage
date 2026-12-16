@@ -185,6 +185,19 @@ It exits 0 (gate passed, every criterion holds), 3 (gate failed: not run) or 4 (
 keeps task output only as a sha256 of its stripped text, and model input only as the callback-context facts it
 carried; the run log records the battery file's sha256 in its `start` event.
 
+### Before any live battery: prove the route first
+
+Probe the deployment's model route before any range or Mythic write. Make a keyed `GET <API_ENDPOINT>/models` with the
+endpoint and key from the copy the deployment reads (the container reads its installed `.env.local`). Print only the
+status code and whether the plan's model is listed.
+
+A TCP connect timeout, rather than a 401, means this host cannot reach the endpoint. Some provider gateways accept
+connections only through the operator's own VPN; check that by connecting to a public host (any `:443`), which
+should succeed. Only the operator can reconnect the VPN, so stop and ask, and probe again before each battery.
+
+What it cost: on 2026-11-22 a live attempt ran with the endpoint unreachable. Its first model call never answered
+and the attempt was lost. On 2026-12-16 the probe caught the same fault before anything was written.
+
 ## Ghostwriter drafting live check
 
 `scripts/check_ghostwriter_drafts.py` is the live check for `/report ghostwriter` against a container Sage and a
