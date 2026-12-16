@@ -50,6 +50,7 @@ _DECLARED_DISPATCH_SCENARIOS = [
     ("watcher", None),
     ("report", "_handle_report"),
     ("state", "_handle_state"),
+    ("callback-root", "_handle_callback_root"),
     ("list", "_handle_list"),
     ("tools", "render_tool_inventory"),
     ("skills", "render_skills_status"),
