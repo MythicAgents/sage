@@ -308,3 +308,13 @@ def test_stage_poseidon_without_yes_or_payload_sends_nothing(ludus, tmp_path):
 def test_stage_poseidon_node_args_carry_the_payload_placeholder():
     assert RESET.node_args_for(SimpleNamespace(command="stage-poseidon")) == [
         "stage-payload", "--payload-path", RESET.PAYLOAD_TOKEN]
+
+
+def test_ready_is_read_only_and_sends_the_callback_address_only_as_a_digest(ludus, tmp_path):
+    with_c2 = RESET.node_args_for(SimpleNamespace(command="ready", layout="container-only", c2="192.0.2.50:8080"))
+    assert with_c2[:3] == ["ready", "--layout", "container-only"]
+    assert with_c2[-2:] == ["--expect-egress-sha256", hashlib.sha256(b"192.0.2.50:8080").hexdigest()]
+    assert "192.0.2.50" not in " ".join(with_c2)
+    without = RESET.node_args_for(SimpleNamespace(command="ready", layout="host-mounted", c2=None))
+    assert "--expect-egress-sha256" not in without and without.count("--expect-file") == 5
+    assert "ready" not in RESET.CHANGES

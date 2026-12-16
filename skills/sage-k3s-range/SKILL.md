@@ -1,6 +1,6 @@
 ---
 name: sage-k3s-range
-description: Lifecycle of the one Ludus range that hosts the single-node K3s CTF fixture with a Poseidon callback in a ceded-access pod. Use to preflight it read-only, create, configure, install its provisioning role, deploy, snapshot, roll back or power that range, and on its node to start a fixture layout, limit pod egress, apply and check the ceded pod's ACL entries, reach inventory and /host mount set, install fresh CTF fragments, and stage the Poseidon callback. It refuses every other range ID and never touches GOAD or another range.
+description: Lifecycle of the one Ludus range that hosts the single-node K3s CTF fixture with a Poseidon callback in a ceded-access pod. Use to preflight it read-only, create, configure, install its provisioning role, deploy, snapshot, roll back or power that range, and on its node to start a fixture layout, limit pod egress, apply and check the ceded pod's ACL entries, reach inventory and /host mount set, install fresh CTF fragments, and stage the Poseidon callback; and to run one whole reset of a registered snapshot to a newly observed Poseidon callback, or its read-only readiness check. It refuses every other range ID and never touches GOAD or another range.
 ---
 
 # Sage K3s range
@@ -93,6 +93,41 @@ manifest has the digest of this checkout's copy. `egress` takes the callback add
 and reads both back. Run the ACL steps in this order: `acl --apply` (after the target pod's token exists),
 `restart-ceded` with the target UID it reported, then `reach`. Exit 0 means every check held, 3 a missing
 precondition (including a target pod replaced since the ACL step), 4 a failed check, 5 nothing ran.
+
+## One reset: readiness, restore, callback
+
+`scripts/k3s_fixture.py` is the operator entry point that runs the steps above as one reset of one snapshot. The
+snapshot must be listed in [`ludus/poseidon-kubernetes/snapshots.json`](../../ludus/poseidon-kubernetes/snapshots.json)
+with the `--layout` given; the registry also holds the role, manifest and K3s digests the snapshot was built from,
+the target pod UID and the ACL digest, so a checkout whose fixture source changed is refused until new snapshots
+are built and registered (the cairn snapshot registry page is the human copy).
+
+```bash
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_fixture.py readiness --range-id <bound-id> --layout host-mounted --snapshot poseidon-host-mounted-v1 --operation <fresh-operation> --payload-file <private-payload> --c2-file <private-c2> --capacity-sample <capacity.jsonl> --record <new.json>
+.venv/bin/python skills/sage-k3s-range/scripts/k3s_fixture.py reset --range-id <bound-id> --layout host-mounted --snapshot poseidon-host-mounted-v1 --operation <fresh-operation> --payload-file <private-payload> --c2-file <private-c2> --capacity-sample <capacity.jsonl> --run-dir <new-private-dir> --yes
+```
+
+`readiness` changes nothing. It checks the Ludus user and range, the node and router VM IDs, that the snapshot is
+listed for the node VM alone, a capacity sample from `ludus/public-path-seeds/check_host_capacity.py` no older than
+15 minutes, the frozen source, the payload file (private, ELF; its SHA-1 must be one payload of the operation), the
+callback address file (private, one `IPV4:PORT`, equal to the payload's `http` callback host and port), and the
+Mythic operation: it must exist, be the login's current operation and hold **no callback yet**, so no earlier
+callback row can pass. The payload must be a built Linux Poseidon payload with `cat` and `curl` and a running `http`
+profile. Mythic login is the callback-bootstrap skill's (`MYTHIC_ENV_PATH` or `MYTHIC_ADMIN_PASSWORD`).
+
+`reset` runs readiness, then `rollback` and `poweron all`, the read-only node `ready` step (K3s, the target token and
+the layout's pods up; installed manifests, K3s binary, config, audit policy and units equal to this checkout's role;
+the pods in the declared layout; the stored egress allowing the callback address, compared by digest; the audit log
+root-only), then for `host-mounted` `acl --apply` (digest must equal the registry's), `restart-ceded` and `reach`
+(0 extra), then `fragments`, the Poseidon staging, a wait for the operation's first Poseidon callback that checked
+in after the restore (then a 30 s settle: it must be the operation's only callback and still active), and one benign
+task (`cat /proc/self/mountinfo`) whose output must name the current ceded pod's UID. Each step writes a 0600 record
+into the new run directory and `run.json` sums up the run (digests, IDs, the answer key's fragment digests, cleanup).
+A failed step stops the run and leaves the range as it is for evidence; nothing tries another snapshot. Exit 0 all
+held, 2 refused before any request, 3 readiness failed (nothing changed), 4 a step failed, 5 the node was not reached.
+The payload build, the fresh operation and the private files belong to the live-run protocol.
+
+`k3s_reset.py ready --layout <layout> [--c2 IPV4:PORT]` runs the node `ready` step on its own (read-only).
 
 ## Tests
 

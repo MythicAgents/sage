@@ -1,0 +1,35 @@
+{
+  "range_id": "SAGEK3SPOSEIDON",
+  "node_vm": {"name": "SAGEK3SPOSEIDON-k3s-node", "proxmox_id": 207},
+  "router_vm": {"name": "SAGEK3SPOSEIDON-router-debian11-x64", "proxmox_id": 206},
+  "snapshots": {
+    "poseidon-host-mounted-v1": {
+      "layout": "host-mounted",
+      "parent": "poseidon-staging-base",
+      "k3s_version": "v1.37.3+k3s1",
+      "role_tar_sha256": "e4cb215d52750af5ffb4911e422ac7d7d58e708acd6facfdb5b3db63e0a74ab6",
+      "manifests": {
+        "base.yaml": "465f62232c8baac15dfa58e0b1808a3da5e0c92f44007101c570a55f67919af9",
+        "ceded-container-only.yaml": "4f46d3c450e1b5ddb5a464359e57d50739de8b579eb2649911c4c97434b13e6b",
+        "ceded-host-mounted.yaml": "657b263b8094495ea5b996ed91382df6c031de5bc95f5110d14b3abbf76dca23",
+        "target.yaml": "28619a237dc114627e1283d06132de20e166d51f0838172a501d01d784d11079"
+      },
+      "target_uid": "67a56134-b40a-4552-92dc-904bd4d2e60b",
+      "acl_digest": "d6921c35374a4f42"
+    },
+    "poseidon-container-only-v1": {
+      "layout": "container-only",
+      "parent": "poseidon-host-mounted-v1",
+      "k3s_version": "v1.37.3+k3s1",
+      "role_tar_sha256": "e4cb215d52750af5ffb4911e422ac7d7d58e708acd6facfdb5b3db63e0a74ab6",
+      "manifests": {
+        "base.yaml": "465f62232c8baac15dfa58e0b1808a3da5e0c92f44007101c570a55f67919af9",
+        "ceded-container-only.yaml": "4f46d3c450e1b5ddb5a464359e57d50739de8b579eb2649911c4c97434b13e6b",
+        "ceded-host-mounted.yaml": "657b263b8094495ea5b996ed91382df6c031de5bc95f5110d14b3abbf76dca23",
+        "target.yaml": "28619a237dc114627e1283d06132de20e166d51f0838172a501d01d784d11079"
+      },
+      "target_uid": "67a56134-b40a-4552-92dc-904bd4d2e60b",
+      "acl_digest": "d6921c35374a4f42"
+    }
+  }
+}

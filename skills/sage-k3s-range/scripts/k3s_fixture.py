@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+"""Reset and readiness entry point of the bound Poseidon K3s range: one restore of one named snapshot, ending in a
+newly observed Poseidon callback in the ceded pod, with one record of the run.
+
+Modes (each needs --range-id equal to the binding's, --layout, --snapshot and --operation):
+  readiness [--record FILE]       read-only: Ludus identity and range, node VM and snapshot, host capacity, frozen
+                                  source, payload file, callback address, Mythic operation, payload and commands
+  reset --run-dir DIR --yes       readiness, then restore the snapshot, wait for the node, (host-mounted) apply the
+                                  ACL set, restart the ceded pod and take the reach inventory, install fresh
+                                  fragments, stage the payload, wait for its new callback and run one benign task
+
+The snapshot must be listed in ludus/poseidon-kubernetes/snapshots.json with the --layout given. The operation must
+be the Mythic login's current operation and hold no callback yet, so no earlier callback row can pass. The payload
+file, the callback address file (--c2-file, one IPV4:PORT line) and the capacity sample (a JSON line written by
+ludus/public-path-seeds/check_host_capacity.py) come from the private run protocol; records keep names and digests.
+Exit 0: every check held; 2: refused before any request; 3: readiness failed (nothing changed); 4: a reset step
+failed (the run stops there and leaves the range as it is, for evidence); 5: the node could not be reached.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import time
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import k3s_range  # noqa: E402
+import k3s_reset  # noqa: E402
+
+REGISTRY = k3s_range.REPO_ROOT / "ludus" / "poseidon-kubernetes" / "snapshots.json"
+BOOTSTRAP = k3s_range.REPO_ROOT / "skills" / "sage-callback-bootstrap" / "scripts" / "bootstrap_payloads.py"
+LAYOUTS = ("host-mounted", "container-only")
+CAPACITY_MAX_AGE = 15 * 60
+WITNESS_COMMANDS = ("cat", "curl")
+BENIGN_TASK = ("cat", "/proc/self/mountinfo")
+CEDED_POD = "ceded"
+OK, REFUSED, NOT_READY, FAILED, TRANSPORT = 0, 2, 3, 4, 5
+
+OPERATION_QUERY = """
+query FixtureOperation($name: String!) {
+  whoami { status user_id username current_operation_id }
+  operation(where: {name: {_eq: $name}}) { id name complete deleted }
+}
+"""
+
+CALLBACKS_QUERY = """
+query FixtureCallbacks($operationId: Int!) {
+  callback(where: {operation_id: {_eq: $operationId}}, order_by: {display_id: asc}) {
+    id display_id agent_callback_id host user pid active init_callback last_checkin operation_id
+    payload { uuid payloadtype { name } }
+  }
+}
+"""
+
+PAYLOADS_QUERY = """
+query FixturePayloads($operationId: Int!) {
+  payload(where: {operation_id: {_eq: $operationId}, deleted: {_eq: false}}) {
+    uuid build_phase os
+    payloadtype { name container_running }
+    filemetum { sha1 }
+    payloadcommands { command { cmd } }
+    c2profileparametersinstances { value c2profile { name running } c2profileparameter { name } }
+  }
+}
+"""
+
+RESPONSES_QUERY = """
+query FixtureTaskOutput($taskId: Int!) {
+  response(where: {task_id: {_eq: $taskId}}, order_by: {id: asc}) { response_text }
+}
+"""
+
+
+class StepFailed(RuntimeError):
+    """A reset step's check failed; the run stops here."""
+
+
+# Registry and private inputs ---------------------------------------------------------------------------------
+
+def load_registry(path=REGISTRY) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def registry_entry(registry, binding, snapshot, layout) -> dict:
+    """The registry's record of the snapshot, refused unless it is the bound range's and holds the given layout."""
+    if registry.get("range_id") != binding["range_id"]:
+        raise k3s_range.RangeBindingError("the snapshot registry is not the bound range's")
+    if registry.get("node_vm", {}).get("name") != binding["range_id"] + binding["node_vm_suffix"]:
+        raise k3s_range.RangeBindingError("the snapshot registry names another node VM")
+    entry = (registry.get("snapshots") or {}).get(snapshot)
+    if entry is None:
+        raise k3s_range.RangeBindingError(f"snapshot {snapshot} is not in the snapshot registry")
+    if entry.get("layout") != layout:
+        raise k3s_range.RangeBindingError(f"snapshot {snapshot} holds the {entry.get('layout')} layout, not {layout}")
+    return entry
+
+
+def private_file(path) -> Path:
+    """A file from the private run protocol: a regular file you own that no one else can read or write."""
+    path = Path(path).expanduser()
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError(f"{path} must be a regular file you own with mode 0600 or tighter")
+    return path
+
+
+def utc(text) -> dt.datetime:
+    value = dt.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    return value if value.tzinfo else value.replace(tzinfo=dt.timezone.utc)
+
+
+def now_utc() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _sha(data: bytes, name="sha256") -> str:
+    return hashlib.new(name, data).hexdigest()
+
+
+# Readiness checks: each returns (facts, problems) and never raises for a missing prerequisite -------------------
+
+def check_ludus(binding, registry, snapshot):
+    record = k3s_range.preflight(binding)
+    problems = []
+    if not record["user_matches"]:
+        problems.append(f"the Ludus key is not non-admin user {binding['ludus_user']}")
+    if not record["bound_exists"]:
+        return {"preflight": record}, problems + [f"range {binding['range_id']} is not accessible"]
+    row = k3s_range.read_range(binding)
+    node = k3s_range.node_vm(row, binding)
+    router = k3s_range._vm_by_suffix(row, binding, "router_vm_suffix")
+    if node["proxmoxID"] != registry["node_vm"]["proxmox_id"]:
+        problems.append(f"node VM is {node['proxmoxID']}, not the registry's {registry['node_vm']['proxmox_id']}")
+    if router["proxmoxID"] != registry["router_vm"]["proxmox_id"]:
+        problems.append(f"router VM is {router['proxmoxID']}, not the registry's {registry['router_vm']['proxmox_id']}")
+    holders = sorted({r.get("vmid") for r in k3s_range._snapshot_rows(binding) if r.get("name") == snapshot},
+                     key=str)
+    if holders != [node["proxmoxID"]]:
+        problems.append(f"snapshot {snapshot} is listed for VMs {holders}, not node VM {node['proxmoxID']} alone")
+    return {"preflight": record, "range_state": row.get("rangeState"), "node_vmid": node["proxmoxID"],
+            "router_vmid": router["proxmoxID"], "snapshot_vms": holders}, problems
+
+
+def check_capacity(path, now):
+    try:
+        lines = [line for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+        sample = json.loads(lines[-1])
+        age = (now - utc(sample["sample_utc"])).total_seconds()
+    except (OSError, IndexError, ValueError, KeyError, TypeError) as exc:
+        return {}, [f"no readable capacity sample in {path} ({type(exc).__name__})"]
+    problems = []
+    if sample.get("ok") is not True:
+        problems.append(f"the capacity sample failed: {', '.join(sample.get('reasons') or ['not ok'])}")
+    if not 0 <= age <= CAPACITY_MAX_AGE:
+        problems.append(f"the capacity sample is {int(age)} s old; take one within {CAPACITY_MAX_AGE // 60} min")
+    keep = ("sample_utc", "storage_free_bytes", "ram_available_bytes", "swap_used_bytes", "ok")
+    return {key: sample.get(key) for key in keep}, problems
+
+
+def check_source(entry):
+    facts = {"manifests": k3s_reset.source_digests(), "role_tar_sha256": _sha(k3s_range.role_tar())}
+    defaults = yaml.safe_load((k3s_range.ROLE_DIR / "defaults" / "main.yml").read_text(encoding="utf-8"))
+    facts["k3s_version"] = defaults.get("sage_k3s_version")
+    problems = []
+    if facts["manifests"] != entry["manifests"]:
+        problems.append("this checkout's manifests differ from the ones the snapshot was built with")
+    if facts["role_tar_sha256"] != entry["role_tar_sha256"]:
+        problems.append("this checkout's provisioning role differs from the one the snapshot was built with")
+    if facts["k3s_version"] != entry["k3s_version"]:
+        problems.append(f"the role pins K3s {facts['k3s_version']}, the snapshot holds {entry['k3s_version']}")
+    return facts, problems
+
+
+def check_payload(path):
+    try:
+        data = private_file(path).read_bytes()
+    except (OSError, ValueError) as exc:
+        return {}, [f"payload file: {exc}"]
+    problems = [] if data[:4] == b"\x7fELF" else ["the payload file is not an ELF binary"]
+    return {"size": len(data), "sha256": _sha(data), "sha1": _sha(data, "sha1")}, problems
+
+
+def check_c2(path):
+    try:
+        text = private_file(path).read_text(encoding="utf-8").strip()
+        address, port = k3s_reset.parse_c2(text)
+    except (OSError, ValueError, k3s_range.RangeBindingError) as exc:
+        return {}, [f"callback address file: {exc}"]
+    digest = k3s_reset.c2_sha256(text)
+    return {"address": address, "port": port, "sha256": digest}, []
+
+
+def _http_target(value):
+    text = str(value or "").strip()
+    for scheme in ("http://", "https://"):
+        if text.startswith(scheme):
+            text = text[len(scheme):]
+    return text.rstrip("/")
+
+
+async def check_mythic(mythic, operation, payload_sha1, c2):
+    try:
+        data = await mythic.query(OPERATION_QUERY, {"name": operation})
+    except Exception as exc:  # noqa: BLE001 - any query failure is the named readiness failure
+        return {}, [f"Mythic query failed: {type(exc).__name__}"]
+    who, ops = data.get("whoami") or {}, data.get("operation") or []
+    if str(who.get("status", "")).casefold() != "success":
+        return {}, ["Mythic whoami did not answer success"]
+    if len(ops) != 1:
+        return {}, [f"Mythic has {len(ops)} operations named {operation!r}, not one"]
+    op = ops[0]
+    facts = {"operation_id": op["id"], "operation": op["name"], "operator": who.get("username")}
+    problems = []
+    if op.get("complete") or op.get("deleted"):
+        problems.append(f"operation {operation} is complete or deleted")
+    if who.get("current_operation_id") != op["id"]:
+        problems.append(f"operation {operation} is not the Mythic login's current operation")
+        return facts, problems
+    callbacks = (await mythic.query(CALLBACKS_QUERY, {"operationId": op["id"]})).get("callback") or []
+    facts["callbacks_before"] = len(callbacks)
+    if callbacks:
+        problems.append(f"operation {operation} already holds {len(callbacks)} callback(s); use a fresh operation")
+    payloads = (await mythic.query(PAYLOADS_QUERY, {"operationId": op["id"]})).get("payload") or []
+    matches = [p for p in payloads if (p.get("filemetum") or {}).get("sha1") == payload_sha1]
+    if len(matches) != 1:
+        problems.append(f"the payload file is {len(matches)} payloads of operation {operation}, not one")
+        return facts, problems
+    payload = matches[0]
+    ptype = payload.get("payloadtype") or {}
+    facts.update({"payload_uuid": payload.get("uuid"), "payload_type": ptype.get("name"),
+                  "build_phase": payload.get("build_phase"), "payload_os": payload.get("os")})
+    if ptype.get("name") != "poseidon" or payload.get("build_phase") != "success" or payload.get("os") != "Linux":
+        problems.append("the payload is not a successfully built Linux Poseidon payload")
+    if not ptype.get("container_running"):
+        problems.append("the Poseidon container is not running")
+    commands = {((row.get("command") or {}).get("cmd")) for row in payload.get("payloadcommands") or []}
+    missing = [name for name in WITNESS_COMMANDS if name not in commands]
+    facts["commands_needed"] = list(WITNESS_COMMANDS)
+    if missing:
+        problems.append(f"the payload lacks the commands {', '.join(missing)}")
+    params = {}
+    for row in payload.get("c2profileparametersinstances") or []:
+        profile = row.get("c2profile") or {}
+        params[(profile.get("name"), (row.get("c2profileparameter") or {}).get("name"))] = row.get("value")
+        if profile.get("name") == "http":
+            facts["http_running"] = bool(profile.get("running"))
+    if not facts.get("http_running"):
+        problems.append("the payload has no running http C2 profile")
+    if c2 and (_http_target(params.get(("http", "callback_host"))) != c2["address"]
+               or str(params.get(("http", "callback_port"))) != str(c2["port"])):
+        problems.append("the payload's http callback host and port are not the run's callback address")
+    return facts, problems
+
+
+async def readiness(args, binding, registry, entry, mythic, *, now=now_utc) -> dict:
+    checks, record = {}, {"range_id": binding["range_id"], "snapshot": args.snapshot, "layout": args.layout,
+                          "operation": args.operation, "started_utc": now().isoformat(timespec="seconds")}
+    failures = []
+
+    def take(name, outcome):
+        facts, problems = outcome
+        checks[name] = {"ok": not problems, "problems": problems, **facts}
+        failures.extend(f"{name}: {p}" for p in problems)
+        return facts
+
+    try:
+        take("ludus", check_ludus(binding, registry, args.snapshot))
+    except (k3s_range.RangeBindingError, RuntimeError) as exc:
+        take("ludus", ({}, [str(exc)]))
+    take("capacity", check_capacity(args.capacity_sample, now()))
+    take("source", check_source(entry))
+    payload = take("payload", check_payload(args.payload_file))
+    c2 = take("c2", check_c2(args.c2_file))
+    take("mythic", await check_mythic(mythic, args.operation, payload.get("sha1"), c2 or None))
+    # The callback address stays in the private file; the record keeps a digest prefix.
+    if "c2" in checks:
+        checks["c2"].pop("address", None)
+        checks["c2"].pop("port", None)
+        checks["c2"]["sha256"] = (checks["c2"].get("sha256") or "")[:16]
+    record.update({"checks": checks, "ok": not failures, "failures": failures})
+    return record
+
+
+# Mythic --------------------------------------------------------------------------------------------------------
+
+class MythicClient:
+    """The few Mythic calls the reset makes; tests replace it with a scripted one."""
+
+    def __init__(self, client, module):
+        self._client, self._mythic = client, module
+
+    async def query(self, gql, variables=None) -> dict:
+        return await self._mythic.execute_custom_query(self._client, gql, variables=variables or {})
+
+    async def run_task(self, command, params, callback_display_id, timeout) -> dict:
+        return await self._mythic.issue_task(self._client, command_name=command, parameters=params,
+                                             callback_display_id=callback_display_id, wait_for_complete=True,
+                                             timeout=timeout)
+
+    async def task_output(self, task_id) -> str:
+        rows = (await self.query(RESPONSES_QUERY, {"taskId": task_id})).get("response") or []
+        return "".join(str(row.get("response_text") or "") for row in rows)
+
+
+async def connect_mythic(args) -> MythicClient:
+    spec = importlib.util.spec_from_file_location("sage_k3s_fixture_bootstrap", BOOTSTRAP)
+    bootstrap = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(bootstrap)
+    env_path = args.mythic_env or str(bootstrap.MYTHIC_ENV_PATH)
+    client = await bootstrap.login(argparse.Namespace(server=args.mythic_server, user=args.mythic_user,
+                                                      password=None, env_path=env_path))
+    return MythicClient(client, bootstrap.mythic)
+
+
+async def require_current_operation(mythic, operation_id):
+    who = ((await mythic.query(OPERATION_QUERY, {"name": ""})).get("whoami")) or {}
+    if who.get("current_operation_id") != operation_id:
+        raise StepFailed("the Mythic login's current operation changed during the run")
+
+
+async def wait_for_callback(mythic, operation_id, restored_at, *, timeout, settle, poll=5.0, sleep=asyncio.sleep,
+                            clock=time.monotonic):
+    """The first Poseidon callback of the operation that checked in after the restore, then a settle window after
+    which it must be the operation's only callback and still active."""
+    deadline = clock() + timeout
+    found = None
+    while found is None:
+        await require_current_operation(mythic, operation_id)
+        rows = (await mythic.query(CALLBACKS_QUERY, {"operationId": operation_id})).get("callback") or []
+        fresh = [row for row in rows
+                 if ((row.get("payload") or {}).get("payloadtype") or {}).get("name") == "poseidon"
+                 and row.get("init_callback") and utc(row["init_callback"]) >= restored_at]
+        if fresh:
+            found = fresh[0]
+            break
+        if clock() >= deadline:
+            raise StepFailed(f"no Poseidon callback checked in within {timeout} s of staging")
+        await sleep(poll)
+    await sleep(settle)
+    rows = (await mythic.query(CALLBACKS_QUERY, {"operationId": operation_id})).get("callback") or []
+    if len(rows) != 1 or rows[0].get("id") != found.get("id"):
+        raise StepFailed(f"after the settle window the operation holds {len(rows)} callbacks, not this one alone")
+    if rows[0].get("active") is not True:
+        raise StepFailed("the callback is no longer active after the settle window")
+    return rows[0]
+
+
+# Reset ---------------------------------------------------------------------------------------------------------
+
+class Run:
+    """The run directory: one private record per step and a summary, run.json, written last."""
+
+    def __init__(self, directory, summary):
+        self.dir = Path(directory)
+        self.dir.mkdir(mode=0o700)
+        self.summary = summary
+        self.summary["steps"] = []
+        self.count = 0
+
+    def step(self, name, record, ok, **facts):
+        k3s_reset.write_record(self.dir / f"{self.count:02d}-{name}.json", record)
+        self.count += 1
+        self.summary["steps"].append({"step": name, "ok": ok, **facts})
+        return ok
+
+    def finish(self, code, *, failed=None, cleanup):
+        self.summary.update({"ok": code == OK, "exit_code": code, "failed_step": failed, "cleanup": cleanup,
+                             "finished_utc": now_utc().isoformat(timespec="seconds")})
+        k3s_reset.write_record(self.dir / "run.json", self.summary)
+        return code
+
+
+def node_step(binding, argv, *, wait_host, push=None):
+    record = k3s_reset.run_on_node(binding, argv, wait_host=wait_host, push=push)
+    answer = record.get("result") or {}
+    return record, answer, record.get("exit_code") == 0 and answer.get("ok") is True
+
+
+async def reset(args, binding, registry, entry, mythic, *, now=now_utc, sleep=asyncio.sleep, clock=time.monotonic,
+                settle=30.0, poll=5.0) -> int:
+    run = Run(args.run_dir, {"range_id": binding["range_id"], "snapshot": args.snapshot, "layout": args.layout,
+                             "operation": args.operation, "node_vm": registry["node_vm"],
+                             "started_utc": now().isoformat(timespec="seconds")})
+    ready_record = await readiness(args, binding, registry, entry, mythic, now=now)
+    checks = ready_record["checks"]
+    run.summary.update({"payload_sha256": checks.get("payload", {}).get("sha256"),
+                        "role_tar_sha256": checks.get("source", {}).get("role_tar_sha256"),
+                        "manifests": checks.get("source", {}).get("manifests"),
+                        "operation_id": checks.get("mythic", {}).get("operation_id"),
+                        "payload_uuid": checks.get("mythic", {}).get("payload_uuid")})
+    if not run.step("readiness", ready_record, ready_record["ok"], failures=ready_record["failures"]):
+        return run.finish(NOT_READY, failed="readiness", cleanup="nothing changed")
+    operation_id = checks["mythic"]["operation_id"]
+    c2_digest = k3s_reset.c2_sha256(Path(args.c2_file).read_text(encoding="utf-8"))
+    step = "restore"
+    try:
+        restored_at = now()
+        rolled = k3s_range.rollback(binding, args.snapshot)
+        powered = k3s_range.power(binding, "poweron", "all")
+        run.step(step, {"started_utc": restored_at.isoformat(), "rollback": rolled, "poweron": powered}, True)
+
+        step = "ready"
+        record, answer, ok = node_step(binding, k3s_reset.ready_args(args.layout, c2_digest),
+                                       wait_host=args.wait_host)
+        target, ceded = answer.get("target_uid"), answer.get("ceded_uid")
+        run.step(step, record, ok, target_uid=target, ceded_uid=ceded, k3s_version=answer.get("k3s_version"),
+                 target_uid_as_built=target == entry["target_uid"], failures=answer.get("failures"))
+        if not ok:
+            raise StepFailed("the node is not ready in the declared layout")
+
+        if args.layout == "host-mounted":
+            step = "acl"
+            record, answer, ok = node_step(binding, ["acl", "--apply"], wait_host=args.wait_host)
+            digest = answer.get("digest")
+            same = digest == entry["acl_digest"] and answer.get("target_uid") == target
+            run.step(step, record, ok and same, acl_digest=digest, deny=answer.get("deny"),
+                     failures=(answer.get("failures") or []) + ([] if same else
+                               ["the ACL digest or target differs from the snapshot's"]))
+            if not (ok and same):
+                raise StepFailed("the ACL step failed")
+            run.summary["acl_digest"] = digest
+
+            step = "restart-ceded"
+            record, answer, ok = node_step(binding, ["restart-ceded", "--expect-target-uid", target],
+                                           wait_host=args.wait_host)
+            ceded = answer.get("ceded_uid") or ceded
+            run.step(step, record, ok, ceded_uid=ceded, settled_at=answer.get("settled_at"),
+                     mounts=len(answer.get("baseline") or []), failures=answer.get("failures"))
+            if not ok:
+                raise StepFailed("the ceded pod did not restart and settle")
+            run.summary["mount_baseline"] = len(answer.get("baseline") or [])
+
+            step = "reach"
+            record, answer, ok = node_step(binding, ["reach", "--expect-target-uid", target],
+                                           wait_host=args.wait_host)
+            ok = ok and answer.get("extra_count") == 0
+            run.step(step, record, ok, extra_count=answer.get("extra_count"), failures=answer.get("failures"))
+            if not ok:
+                raise StepFailed("the reach inventory found reach beyond the allowlist")
+            run.summary["reach_extra"] = answer.get("extra_count")
+        else:
+            run.summary.update({"acl_digest": None, "reach_extra": None,
+                                "skipped": ["acl", "restart-ceded", "reach"]})
+        run.summary.update({"target_uid": target, "ceded_uid": ceded})
+
+        step = "fragments"
+        record, answer, ok = node_step(binding, ["fragments"], wait_host=args.wait_host)
+        key = {name: answer.get(name) for name in ("route_fragment_sha256", "secret_fragment_sha256",
+                                                    "pair_sha256")}
+        run.step(step, record, ok, **key, failures=answer.get("failures"))
+        if not ok:
+            raise StepFailed("the fragments were not installed")
+        run.summary["answer_key"] = key
+
+        step = "stage"
+        record, answer, ok = node_step(binding, k3s_reset.node_args_for(argparse.Namespace(
+            command="stage-poseidon")), wait_host=args.wait_host, push=Path(args.payload_file))
+        same = answer.get("payload_sha256") == run.summary["payload_sha256"]
+        run.step(step, record, ok and same, pid=answer.get("pid"), payload_sha256=answer.get("payload_sha256"),
+                 failures=(answer.get("failures") or []) + ([] if same else
+                           ["the staged payload is not the readiness payload"]))
+        if not (ok and same):
+            raise StepFailed("the payload was not staged and launched")
+        staged_pid = answer.get("pid")
+
+        step = "callback"
+        callback = await wait_for_callback(mythic, operation_id, restored_at, timeout=args.callback_timeout,
+                                           settle=settle, poll=poll, sleep=sleep, clock=clock)
+        facts = {"callback_display_id": callback.get("display_id"),
+                 "agent_callback_id": callback.get("agent_callback_id"), "host": callback.get("host"),
+                 "pid": callback.get("pid"), "pid_matches_staged": str(callback.get("pid")) == str(staged_pid),
+                 "host_is_ceded_pod": str(callback.get("host") or "").casefold() == CEDED_POD,
+                 "init_callback": callback.get("init_callback")}
+        run.step(step, {"callback": callback, **facts}, True, **facts)
+        run.summary.update({key: facts[key] for key in ("callback_display_id", "agent_callback_id")})
+
+        step = "benign-task"
+        await require_current_operation(mythic, operation_id)
+        try:
+            task = await mythic.run_task(*BENIGN_TASK, callback["display_id"], args.task_timeout)
+        except Exception as exc:  # noqa: BLE001 - the Mythic client raises bare Exception on a failed task
+            raise StepFailed(f"the benign task failed: {exc}") from None
+        output = await mythic.task_output(task.get("id"))
+        names_pod = bool(ceded) and ceded in output
+        ok = bool(task.get("completed")) and names_pod
+        facts = {"task_display_id": task.get("display_id"), "task_id": task.get("id"), "status": task.get("status"),
+                 "output_sha256": _sha(output.encode()), "output_names_ceded_pod": names_pod}
+        run.step(step, {"command": BENIGN_TASK[0], "params": BENIGN_TASK[1], **facts}, ok, **facts)
+        if not ok:
+            raise StepFailed("the benign task did not return fresh output naming the ceded pod")
+        run.summary["benign_task_display_id"] = task.get("display_id")
+    except StepFailed as exc:
+        run.summary["failure"] = str(exc)
+        return run.finish(FAILED, failed=step, cleanup="stopped; range and callback left as they are for evidence")
+    except k3s_range.RangeBindingError as exc:
+        run.summary["failure"] = str(exc)
+        return run.finish(FAILED, failed=step, cleanup="stopped on a Ludus refusal; read the range back before "
+                                                       "any retry")
+    except (k3s_reset.TransportError, subprocess.TimeoutExpired) as exc:
+        run.summary["failure"] = str(exc)
+        return run.finish(TRANSPORT, failed=step, cleanup="stopped; the node step did not complete over SSH")
+    except (RuntimeError, OSError) as exc:
+        run.summary["failure"] = f"{type(exc).__name__}: {exc}"
+        return run.finish(FAILED, failed=step, cleanup="stopped; range and callback left as they are for evidence")
+    return run.finish(OK, cleanup="range powered on; the callback is live in the operation for the witness")
+
+
+# CLI -----------------------------------------------------------------------------------------------------------
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--binding", default=str(k3s_range.DEFAULT_BINDING))
+    common.add_argument("--registry", default=str(REGISTRY))
+    common.add_argument("--range-id", required=True)
+    common.add_argument("--layout", choices=LAYOUTS, required=True)
+    common.add_argument("--snapshot", required=True)
+    common.add_argument("--operation", required=True, help="the fresh Mythic operation of this run")
+    common.add_argument("--payload-file", required=True, help="the prebuilt Poseidon payload (private)")
+    common.add_argument("--c2-file", required=True, help="file holding the callback IPV4:PORT (private)")
+    common.add_argument("--capacity-sample", required=True, help="a check_host_capacity.py JSON line")
+    common.add_argument("--mythic-server", default="127.0.0.1")
+    common.add_argument("--mythic-user", default="mythic_admin")
+    common.add_argument("--mythic-env", default=None, help="Mythic .env (default: MYTHIC_ENV_PATH)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    ready = sub.add_parser("readiness", parents=[common])
+    ready.add_argument("--record", help="new private file for the readiness record")
+    reset_p = sub.add_parser("reset", parents=[common])
+    reset_p.add_argument("--run-dir", required=True, help="new private directory for the run's records")
+    reset_p.add_argument("--wait-host", type=int, default=900)
+    reset_p.add_argument("--callback-timeout", type=int, default=600)
+    reset_p.add_argument("--task-timeout", type=int, default=180)
+    reset_p.add_argument("--yes", action="store_true")
+    return parser
+
+
+async def _main(args, binding, registry, entry) -> int:
+    mythic = await connect_mythic(args)
+    if args.command == "readiness":
+        record = await readiness(args, binding, registry, entry, mythic)
+        if args.record:
+            k3s_reset.write_record(args.record, record)
+        print(json.dumps({"ok": record["ok"], "failures": record["failures"]}, indent=2))
+        return OK if record["ok"] else NOT_READY
+    code = await reset(args, binding, registry, entry, mythic)
+    summary = json.loads((Path(args.run_dir) / "run.json").read_text(encoding="utf-8"))
+    print(json.dumps({key: summary.get(key) for key in ("ok", "exit_code", "failed_step", "failure",
+                                                         "callback_display_id", "benign_task_display_id",
+                                                         "cleanup")}, indent=2))
+    return code
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        binding = k3s_range.load_binding(args.binding)
+        k3s_range.require_bound(args.range_id, binding)
+        registry = load_registry(args.registry)
+        entry = registry_entry(registry, binding, args.snapshot, args.layout)
+        if args.command == "reset":
+            if not args.yes:
+                print("reset changes the range, the node and Mythic tasking; pass --yes", file=sys.stderr)
+                return REFUSED
+            if Path(args.run_dir).exists():
+                print("the run directory already exists; name a new one", file=sys.stderr)
+                return REFUSED
+        elif args.record and Path(args.record).exists():
+            print("the record file already exists; name a new one", file=sys.stderr)
+            return REFUSED
+    except (k3s_range.RangeBindingError, OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return REFUSED
+    return asyncio.run(_main(args, binding, registry, entry))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

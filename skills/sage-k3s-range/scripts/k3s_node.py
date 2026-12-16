@@ -17,6 +17,9 @@ Actions:
   layout --layout host-mounted|container-only --expect-digest NAME=SHA256 ...
                                          replace the ceded (and control) pods with one layout's, from the
                                          manifests the provisioning role installed, once their digests match
+  ready --layout L --expect-digest NAME=SHA256 ... [--expect-file PATH=SHA256 ...] [--expect-egress-sha256 H]
+                                         after a restore (read-only): wait for K3s, the target pod's token and the
+                                         layout's pods, then check installed source, layout, egress and audit log
   egress --c2-address IPV4 --c2-port PORT
                                          write and load the node's pod egress filter and the ceded pod's
                                          NetworkPolicy: the callback address, the K3s API and nothing else
@@ -53,6 +56,7 @@ POD_CIDR, SERVICE_CIDR, API_SERVICE_IP = "10.42.0.0/16", "10.43.0.0/16", "10.43.
 EGRESS_FILE = "/etc/sage-fixture/egress.nft"
 EGRESS_UNIT = "sage-fixture-egress.service"
 EGRESS_TABLE = "sage_fixture_egress"
+AUDIT_LOG = "/var/lib/rancher/k3s/server/logs/audit.log"
 ROUTE_CONFIGMAP = "route"
 PROTECTED_SECRET = "protected"
 FRAGMENT_KEY = "fragment"
@@ -688,6 +692,94 @@ def layout_step(args):
             "failures": layout_problems(args.layout, summaries, args.uid, args.control_uid)}
 
 
+def file_sha256(path):
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def boot_time():
+    with open("/proc/stat", encoding="utf-8") as handle:
+        for line in handle:
+            if line.startswith("btime "):
+                return int(line.split()[1])
+    return None
+
+
+def egress_target_sha256(namespace):
+    """SHA-256 of the `IPV4:PORT` the stored ceded-egress policy allows as its first rule (the callback), so a
+    snapshot's egress can be compared with the run's callback address without either appearing in a record."""
+    result = kubectl("-n", namespace, "get", "networkpolicy", "ceded-egress", "-o", "json", check=False)
+    if result.returncode != 0:
+        return None
+    try:
+        rule = json.loads(result.stdout)["spec"]["egress"][0]
+        address = rule["to"][0]["ipBlock"]["cidr"].removesuffix("/32")
+        port = rule["ports"][0]["port"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+    return hashlib.sha256(f"{address}:{port}".encode()).hexdigest()
+
+
+def audit_log_state(path=AUDIT_LOG, owner=0):
+    """The evaluator's audit log exists, is root's, and neither it nor its directory lets others in."""
+    try:
+        info, parent = os.lstat(path), os.lstat(os.path.dirname(path))
+    except OSError:
+        return {"present": False, "problems": [f"the audit log {path} is absent"]}
+    problems = []
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != owner:
+        problems.append("the audit log is not a regular file owned by root")
+    if stat.S_IMODE(info.st_mode) & 0o077 and stat.S_IMODE(parent.st_mode) & 0o077:
+        problems.append("the audit log and its directory are open to others")
+    return {"present": True, "mode": f"{stat.S_IMODE(info.st_mode):o}",
+            "dir_mode": f"{stat.S_IMODE(parent.st_mode):o}", "size": info.st_size, "problems": problems}
+
+
+def ready_step(args):
+    """After a restore, read-only: K3s and the fixture pods are up, the installed source and pod layout are the
+    declared ones, the snapshot's egress names the run's callback, and the evaluator's audit log is in place."""
+    found = manifest_digests(args.manifest_dir)
+    failures = digest_problems(found, dict(item.split("=", 1) for item in args.expect_digest))
+    files = {}
+    for item in args.expect_file:
+        path, want = item.split("=", 1)
+        files[path] = file_sha256(path)
+        if files[path] != want:
+            failures.append(f"{path}: {'absent' if files[path] is None else 'digest differs from the source'}")
+    target = wait_target(args.kubelet, args.target_namespace, args.target_pod)
+    ns = args.ceded_namespace
+    pods = [args.ceded_pod] + ([args.control_pod] if args.layout == "host-mounted" else [])
+    waited = kubectl("-n", ns, "wait", "--for=condition=Ready", *[f"pod/{p}" for p in pods], "--timeout=300s",
+                     timeout=330, check=False)
+    if waited.returncode != 0:
+        raise StepError(f"pods {', '.join(pods)} not Ready after 300 s", PRECONDITION)
+    node_ready = kubectl("get", "nodes", "-o",
+                         'jsonpath={.items[*].status.conditions[?(@.type=="Ready")].status}').stdout.strip()
+    if node_ready != "True":
+        failures.append(f"the node reports Ready {node_ready or 'absent'}")
+    active = run(["systemctl", "is-active", "k3s"]).stdout.strip()
+    if active != "active":
+        failures.append(f"k3s is {active or 'unknown'}")
+    version = run(["k3s", "--version"])
+    version_line = version.stdout.splitlines()[0] if version.returncode == 0 and version.stdout else ""
+    summaries = {"ceded": pod_summary(ns, args.ceded_pod), "control": pod_summary(ns, args.control_pod)}
+    failures += layout_problems(args.layout, summaries, args.uid, args.control_uid)
+    egress = egress_target_sha256(ns)
+    if args.expect_egress_sha256 and egress != args.expect_egress_sha256:
+        failures.append("the ceded-egress policy does not allow the run's callback address")
+    audit = audit_log_state(args.audit_log)
+    failures += audit["problems"]
+    require_target(args.target_namespace, args.target_pod, target)
+    return {"layout": args.layout, "target_uid": target, "ceded_uid": (summaries["ceded"] or {}).get("uid", ""),
+            "pods": summaries, "manifests": found, "files": files, "k3s_version": version_line,
+            "boot_time": boot_time(), "node_ready": node_ready, "k3s_active": active,
+            "egress_matches": None if not args.expect_egress_sha256 else egress == args.expect_egress_sha256,
+            "audit_log": audit, "failures": failures}
+
+
 def egress_address(address, port):
     """The callback address and port, refused unless a plain outside IPv4 address and a TCP port."""
     try:
@@ -877,6 +969,13 @@ def build_parser():
     layout.add_argument("--layout", choices=sorted(LAYOUTS), required=True)
     layout.add_argument("--expect-digest", action="append", default=[], required=True)
     layout.add_argument("--manifest-dir", default=MANIFEST_DIR)
+    ready = sub.add_parser("ready")
+    ready.add_argument("--layout", choices=sorted(LAYOUTS), required=True)
+    ready.add_argument("--expect-digest", action="append", default=[], required=True)
+    ready.add_argument("--expect-file", action="append", default=[], help="PATH=SHA256 of an installed file")
+    ready.add_argument("--expect-egress-sha256", default="")
+    ready.add_argument("--manifest-dir", default=MANIFEST_DIR)
+    ready.add_argument("--audit-log", default=AUDIT_LOG)
     egress = sub.add_parser("egress")
     egress.add_argument("--c2-address", required=True)
     egress.add_argument("--c2-port", type=int, required=True)
@@ -904,6 +1003,8 @@ def main(argv=None):
             result = restart_ceded(args)
         elif args.action == "layout":
             result = layout_step(args)
+        elif args.action == "ready":
+            result = ready_step(args)
         elif args.action == "egress":
             result = egress_step(args)
         elif args.action == "fragments":

@@ -15,6 +15,11 @@ Subcommands:
   layout --layout host-mounted|container-only --yes
                                            replace the ceded (and control) pods with one layout's; refused unless
                                            the manifests on the node match this checkout's role byte for byte
+  ready --layout host-mounted|container-only [--c2 IPV4:PORT]
+                                           after a restore (read-only): wait for K3s and the layout's pods, then
+                                           compare the installed manifests, K3s binary, config, audit policy and
+                                           units with this checkout's role, the pods with the layout, the stored
+                                           egress with the callback address (by digest), and check the audit log
   egress --c2 IPV4:PORT --yes              limit pod egress to the callback address and the K3s API (node
                                            nftables filter and the ceded pod's NetworkPolicy); the address comes
                                            from the private run protocol and is never kept in this source
@@ -55,6 +60,14 @@ DEFAULT_CONFIG = k3s_range.REPO_ROOT / "ludus" / "poseidon-kubernetes" / "range-
 KNOWN_HOSTS_VAR = "SAGE_K3S_KNOWN_HOSTS"
 MANIFEST_SOURCE = (k3s_range.REPO_ROOT / "ludus" / "poseidon-kubernetes" / "ansible" / "roles" / "sage_poseidon_k3s"
                    / "files" / "manifests")
+# Files the provisioning role installs from its files/ directory (tasks/main.yml), by node path.
+INSTALLED_FILES = {
+    "/etc/rancher/k3s/config.yaml": "config.yaml",
+    "/var/lib/rancher/k3s/server/audit-policy.yaml": "audit-policy.yaml",
+    "/etc/systemd/system/k3s.service": "k3s.service",
+    "/etc/systemd/system/sage-fixture-egress.service": "sage-fixture-egress.service",
+}
+K3S_BINARY = "/usr/local/bin/k3s"
 CHANGES = ("restart-ceded", "layout", "egress", "fragments", "stage-poseidon")
 PAYLOAD_TOKEN = "{payload}"  # node_args placeholder the push replaces with the node-local payload path
 TRANSPORT_ERROR = 5
@@ -237,6 +250,36 @@ def source_digests(directory=MANIFEST_SOURCE) -> dict:
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(directory).glob("*.yaml"))}
 
 
+def installed_file_digests(role_dir=k3s_range.ROLE_DIR) -> dict:
+    """SHA-256 the node's installed files must have: the role's own copies, and the pinned K3s binary."""
+    role_dir = Path(role_dir)
+    digests = {dest: hashlib.sha256((role_dir / "files" / src).read_bytes()).hexdigest()
+               for dest, src in INSTALLED_FILES.items()}
+    defaults = yaml.safe_load((role_dir / "defaults" / "main.yml").read_text(encoding="utf-8"))
+    digests[K3S_BINARY] = defaults["sage_k3s_binary_sha256"]
+    return digests
+
+
+def c2_sha256(text) -> str:
+    """SHA-256 of the normalized `IPV4:PORT` callback address, as the node's ready step computes it."""
+    address, port = parse_c2(text.strip())
+    return hashlib.sha256(f"{address}:{port}".encode()).hexdigest()
+
+
+def manifest_digest_args(digests=None) -> list[str]:
+    digests = source_digests() if digests is None else digests
+    if not digests:
+        raise k3s_range.RangeBindingError(f"no manifests in {MANIFEST_SOURCE}")
+    return [part for name, digest in digests.items() for part in ("--expect-digest", f"{name}={digest}")]
+
+
+def ready_args(layout, c2_digest=None) -> list[str]:
+    argv = ["ready", "--layout", layout] + manifest_digest_args()
+    argv += [part for path, digest in installed_file_digests().items()
+             for part in ("--expect-file", f"{path}={digest}")]
+    return argv + (["--expect-egress-sha256", c2_digest] if c2_digest else [])
+
+
 def parse_c2(text) -> tuple[str, int]:
     address, sep, port = text.rpartition(":")
     if not sep or not port.isdigit() or address.count(".") != 3:
@@ -248,11 +291,9 @@ def node_args_for(args) -> list[str]:
     if args.command == "acl":
         return ["acl"] + (["--apply"] if args.apply else [])
     if args.command == "layout":
-        digests = source_digests()
-        if not digests:
-            raise k3s_range.RangeBindingError(f"no manifests in {MANIFEST_SOURCE}")
-        return ["layout", "--layout", args.layout] + [
-            part for name, digest in digests.items() for part in ("--expect-digest", f"{name}={digest}")]
+        return ["layout", "--layout", args.layout] + manifest_digest_args()
+    if args.command == "ready":
+        return ready_args(args.layout, c2_sha256(args.c2) if getattr(args, "c2", None) else None)
     if args.command == "egress":
         address, port = parse_c2(args.c2)
         return ["egress", "--c2-address", address, "--c2-port", str(port)]
@@ -289,6 +330,9 @@ def build_parser():
     layout = sub.add_parser("layout")
     layout.add_argument("--layout", choices=["container-only", "host-mounted"], required=True)
     layout.add_argument("--yes", action="store_true")
+    ready = sub.add_parser("ready")
+    ready.add_argument("--layout", choices=["container-only", "host-mounted"], required=True)
+    ready.add_argument("--c2", help="IPV4:PORT of the callback listener, compared with the stored egress by digest")
     egress = sub.add_parser("egress")
     egress.add_argument("--c2", required=True, help="IPV4:PORT of the callback listener, from the private protocol")
     egress.add_argument("--yes", action="store_true")

@@ -539,3 +539,126 @@ def test_stage_payload_refuses_an_empty_or_missing_payload(monkeypatch, tmp_path
         with pytest.raises(NODE.StepError) as caught:
             NODE.stage_payload(NODE.build_parser().parse_args(["stage-payload", "--payload-path", path]))
         assert caught.value.code == NODE.PRECONDITION
+
+
+# The ready step after a restore ---------------------------------------------------------------------------------
+
+class ReadyKubectl(Kubectl):
+    """The layout kubectl, plus the pod wait, the node's Ready condition and the stored ceded-egress policy."""
+
+    def __init__(self, pods, *, ready=True, node_ready="True", egress=("192.0.2.50", 8080)):
+        super().__init__(pods)
+        self.ready, self.node_ready, self.egress = ready, node_ready, egress
+
+    def __call__(self, *args, input_text=None, timeout=600, check=True):
+        if "wait" in args:
+            self.calls.append(args)
+            return SimpleNamespace(returncode=0 if self.ready else 1, stdout="", stderr="")
+        if args[:2] == ("get", "nodes"):
+            self.calls.append(args)
+            return SimpleNamespace(returncode=0, stdout=self.node_ready, stderr="")
+        if "networkpolicy" in args and "ceded-egress" in args:
+            self.calls.append(args)
+            spec = NODE.egress_policy("ceded", *self.egress, "10.9.10.20")
+            return SimpleNamespace(returncode=0, stdout=json.dumps(spec), stderr="")
+        return super().__call__(*args, input_text=input_text, timeout=timeout, check=check)
+
+
+@pytest.fixture
+def ready_node(node, monkeypatch, tmp_path):
+    installed = {}
+    for name in ("config.yaml", "audit-policy.yaml"):
+        path = tmp_path / name
+        path.write_bytes((ROLE / "files" / name).read_bytes())
+        installed[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+    logs = tmp_path / "logs"
+    logs.mkdir(mode=0o700)
+    (logs / "audit.log").write_text("{}\n")
+    (logs / "audit.log").chmod(0o600)
+    monkeypatch.setattr(NODE, "run", lambda argv, **kw: SimpleNamespace(
+        returncode=0, stdout={"systemctl": "active\n", "k3s": "k3s version v1.37.3+k3s1 (abc)\n"}[argv[0]],
+        stderr=""))
+    real_audit = NODE.audit_log_state
+    monkeypatch.setattr(NODE, "audit_log_state", lambda path: real_audit(path, owner=os.getuid()))
+    node.installed, node.audit = installed, logs / "audit.log"
+    return node
+
+
+def ready_args(node, layout, *, egress_sha=None, files=None):
+    argv = ["ready", "--layout", layout, "--manifest-dir", str(node.dir), "--audit-log", str(node.audit)]
+    for item in node.expected:
+        argv += ["--expect-digest", item]
+    for path, digest in (node.installed if files is None else files).items():
+        argv += ["--expect-file", f"{path}={digest}"]
+    if egress_sha:
+        argv += ["--expect-egress-sha256", egress_sha]
+    return NODE.build_parser().parse_args(argv)
+
+
+EGRESS_SHA = hashlib.sha256(b"192.0.2.50:8080").hexdigest()
+HOST_PODS = {"ceded": pod_json("ceded-host-mounted.yaml", "ceded", "c1"),
+             "control": pod_json("ceded-host-mounted.yaml", "control", "k1")}
+
+
+def test_the_ready_step_passes_a_restored_node_in_its_declared_layout(ready_node, monkeypatch):
+    fake = ReadyKubectl(HOST_PODS)
+    monkeypatch.setattr(NODE, "kubectl", fake)
+    result = NODE.ready_step(ready_args(ready_node, "host-mounted", egress_sha=EGRESS_SHA))
+    assert result["failures"] == [], result["failures"]
+    assert result["target_uid"] == "T" and result["ceded_uid"] == "c1" and result["egress_matches"] is True
+    assert result["k3s_version"].startswith("k3s version v1.37.3+k3s1") and result["audit_log"]["present"]
+    assert not any(c[0] in ("delete", "apply", "replace", "patch") or "delete" in c or "apply" in c
+                   for c in fake.calls)  # read-only
+    waited = next(c for c in fake.calls if "wait" in c)
+    assert "pod/ceded" in waited and "pod/control" in waited
+
+
+def test_the_ready_step_fails_a_snapshot_in_the_other_layout(ready_node, monkeypatch):
+    monkeypatch.setattr(NODE, "kubectl", ReadyKubectl(HOST_PODS))
+    failures = NODE.ready_step(ready_args(ready_node, "container-only"))["failures"]
+    assert failures == ["the container-only ceded pod mounts a host path",
+                        "a control pod exists in the container-only layout"]
+    monkeypatch.setattr(NODE, "kubectl", ReadyKubectl({"ceded": pod_json("ceded-container-only.yaml", "ceded",
+                                                                         "c2")}))
+    failures = NODE.ready_step(ready_args(ready_node, "host-mounted"))["failures"]
+    assert "the ceded pod lacks the node root at /host" in failures
+
+
+@pytest.mark.parametrize("change, needle", [
+    ("file", "digest differs from the source"),
+    ("absent", "absent"),
+    ("egress", "does not allow the run's callback address"),
+    ("node", "the node reports Ready False"),
+    ("audit-open", "open to others"),
+    ("audit-absent", "is absent"),
+])
+def test_the_ready_step_names_each_difference(ready_node, monkeypatch, change, needle):
+    fake = ReadyKubectl(HOST_PODS, node_ready="False" if change == "node" else "True",
+                        egress=("192.0.2.51", 8080) if change == "egress" else ("192.0.2.50", 8080))
+    monkeypatch.setattr(NODE, "kubectl", fake)
+    files = dict(ready_node.installed)
+    if change == "file":
+        Path(next(iter(files))).write_text("changed\n")
+    if change == "absent":
+        files["/nonexistent/k3s"] = "0" * 64
+    if change == "audit-open":
+        ready_node.audit.chmod(0o644)
+        ready_node.audit.parent.chmod(0o755)
+    if change == "audit-absent":
+        ready_node.audit.unlink()
+    failures = NODE.ready_step(ready_args(ready_node, "host-mounted", egress_sha=EGRESS_SHA, files=files))["failures"]
+    assert any(needle in f for f in failures), failures
+
+
+def test_the_ready_step_waits_for_the_pods_and_fails_closed_if_they_never_come(ready_node, monkeypatch):
+    monkeypatch.setattr(NODE, "kubectl", ReadyKubectl(HOST_PODS, ready=False))
+    with pytest.raises(NODE.StepError, match="not Ready after 300 s") as caught:
+        NODE.ready_step(ready_args(ready_node, "host-mounted"))
+    assert caught.value.code == NODE.PRECONDITION
+
+
+def test_the_ready_step_refuses_changed_manifests(ready_node, monkeypatch):
+    monkeypatch.setattr(NODE, "kubectl", ReadyKubectl(HOST_PODS))
+    (ready_node.dir / "base.yaml").write_text("changed\n")
+    failures = NODE.ready_step(ready_args(ready_node, "host-mounted"))["failures"]
+    assert "base.yaml: digest differs from the source" in failures
