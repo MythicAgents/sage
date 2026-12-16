@@ -41,28 +41,28 @@ between minor releases.
   (unknown, waiting for review, refused, a different case or a path) ends the request with a message listing the
   available skills, without any model call; `/skill` without a request shows its usage. The command adds no tool,
   approval or scope.
-- **Container and mounted host paths.** On a callback inside a Linux container that also sees another filesystem under
-  a mount point (for example a Kubernetes node's root at `/host`), Sage now keeps the container's own paths and the
-  mounted filesystem's paths distinct. It reads the container's mount table from the output of a Mythic task that
-  prints `/proc/self/mountinfo` (on Poseidon, `run /bin/cat /proc/self/mountinfo`) and, on every Supervisor and Mythic
-  Operator turn, shows which filesystem each callback's paths belong to; a proposed task's approval card labels each
-  path it carries as the container's own root, a mounted filesystem root or a bind-mounted file or directory (named
-  with the Mythic task that revealed it), or unclassified for a command line. When a request names an absolute path,
-  the same view says which file that path reaches on each callback with a mount table, and which file the same path
-  reaches under each mounted filesystem root (or, for a path under one, on the container's own root): the covering
-  mount, its device and the path within that filesystem. A bind from the same disk, such as a pod's ConfigMap mounted
-  at `/etc/fixture`, is shown as a different file from the same path under the mounted root. The comparison is
-  lexical (it does not follow symlinks) and reads "unknown" when a mount's root cannot be related to a path. A callback with neither a mount table
-  from a task nor an operator label gets no path labels, and Sage does not assume it is a bare host. A mounted filesystem root reads as "host
-  identity unconfirmed" unless an operator labels it; Sage does not confirm a host from later reads. The new
-  `/callback-root <callback> <mount point>` command records an operator's statement that a mount is a callback's host
-  root (and `/callback-root <callback> clear` removes it); `/callback-root` alone shows each callback's filesystem
-  context. In a locked chat only its owner may set or clear a label; otherwise an operator or lead of the operation,
-  or a Mythic admin, may. An operator label is context for Sage's wording and cards, never proof and never authority,
-  and it leaves the observed mounts' own task evidence intact. Sage's tradecraft library gains payload-agnostic
-  references for container footholds, reaching a node filesystem mounted into a container, and a Kubernetes pod's
-  service-account token and API. Sage still runs every target-facing action as a Mythic task on the callback and never
-  connects to the node or cluster itself.
+- **Container and mounted host paths.** On a callback inside a Linux container that also sees another filesystem under a
+  mount point (for example a Kubernetes node's root at `/host`), Sage now keeps the container's own paths and the
+  mounted filesystem's paths distinct. It reads the container's mount table from the output of a Mythic task that prints
+  `/proc/self/mountinfo` (on Poseidon, `run /bin/cat /proc/self/mountinfo`) and, on every Supervisor and Mythic Operator
+  turn, shows which filesystem each callback's paths belong to; a proposed task's approval card labels each path it
+  carries as the container's own root, a mounted filesystem root or a bind-mounted file or directory (named with the
+  Mythic task that revealed it), or unclassified for a command line. When a request names an absolute path, the same
+  view says which file that path reaches on each callback with a mount table, and which file the same path reaches under
+  each mounted filesystem root (or, for a path under one, on the container's own root): the covering mount, its device
+  and the path within that filesystem. A bind from the same disk, such as a pod's ConfigMap mounted at `/etc/fixture`,
+  is shown as a different file from the same path under the mounted root. The comparison is lexical (it does not follow
+  symlinks) and reads "unknown" when a mount's root cannot be related to a path. A callback with neither a mount table
+  from a task nor an operator label gets no path labels, and Sage does not assume it is a bare host. A mounted
+  filesystem root reads as "host identity unconfirmed" unless an operator labels it; Sage does not confirm a host from
+  later reads. The new `/callback-root <callback> <mount point>` command records an operator's statement that a mount is
+  a callback's host root (and `/callback-root <callback> clear` removes it); `/callback-root` alone shows each
+  callback's filesystem context. In a locked chat only its owner may set or clear a label; otherwise an operator or lead
+  of the operation, or a Mythic admin, may. An operator label is context for Sage's wording and cards, never proof and
+  never authority, and it leaves the observed mounts' own task evidence intact. Sage's tradecraft library gains
+  payload-agnostic references for container footholds, reaching a node filesystem mounted into a container, and a
+  Kubernetes pod's service-account token and API. Sage still runs every target-facing action as a Mythic task on the
+  callback and never connects to the node or cluster itself.
 - **Task Output Limit.** A Sage channel setting (not Sage Watcher) for how much of a Mythic task's output the
   Mythic Operator reads and hands back to the Supervisor. `-1`, the default (also what a blank field or a channel
   from before the setting means), keeps today's limits: the handback carries 4,096 characters per task in
