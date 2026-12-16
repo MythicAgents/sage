@@ -170,7 +170,7 @@ class FakeMythic:
         return self.output
 
 
-def payload_row(*, sha1=None, commands=("cat", "curl", "ls"), host="http://192.0.2.50", port="8080", running=True,
+def payload_row(*, sha1=None, commands=("cat", "curl", "getenv", "run", "ls"), host="http://192.0.2.50", port="8080", running=True,
                 ptype="poseidon"):
     def param(name, value):
         return {"value": value, "c2profile": {"name": "http", "running": running},
@@ -332,7 +332,10 @@ def test_a_host_mounted_reset_runs_every_step_in_order_and_records_the_run(world
     assert node.calls[0][1][-2] == "--expect-egress-sha256" and node.calls[0][1][-1] == hashlib.sha256(
         C2.encode()).hexdigest()
     assert node.calls[-1][2] == Path(world.tmp / "payload")
-    assert mythic.tasks == [("cat", "/proc/self/mountinfo", 1)]
+    # Poseidon's `cat` returns nothing for /proc files (it sizes its read from stat), so the benign task runs
+    # busybox's own cat through `run`.
+    assert mythic.tasks == [("run", {"path": "/bin/cat", "args": ["/proc/self/mountinfo"]}, 1)]
+    assert summary["benign_task_id"] == 900 and summary["benign_task_display_id"] == 7
     assert summary["callback_display_id"] == 1 and summary["benign_task_display_id"] == 7
     assert summary["ceded_uid"] == CEDED_NEW and summary["acl_digest"] == "d6921c35374a4f42"
     assert summary["reach_extra"] == 0 and summary["mount_baseline"] == 51
@@ -469,45 +472,83 @@ FRAG1, FRAG2 = "deadbeef", "cafebabe"
 
 
 class WitnessMythic:
-    """Scripted Mythic for the witness: each run_task gets a fresh id and task_output returns a canned body keyed
-    by the task's command and params. The route/secret bodies are real K8s API JSON."""
+    """Mythic plus Poseidon in the busybox ceded pod, as the deployed Poseidon (e59fb177) behaves:
+    `shell` runs /bin/bash, which busybox lacks, so it errors; `cat` sizes its read from stat, so a /proc file comes
+    back empty; `run` executes a binary directly and merges stdout and stderr ("No Output From Command" when empty),
+    completing even on a non-zero exit; `curl` replaces $NAME only from Poseidon's own setenv, so a URL that still
+    holds one fails to connect; `getenv` prints the process environment. Display IDs count per operation; task IDs
+    are global. The API answers by the presented token: the ceded token reads the route, the target token the Secret.
+    """
+    _next_id = [5000]
 
-    def __init__(self, *, route_fragment=FRAG1, secret_fragment=FRAG2, host=True, operation_id=OP_ID):
-        self.host, self.operation_id, self.tasks, self.outputs, self._id = host, operation_id, [], {}, 0
+    def __init__(self, *, route_fragment=FRAG1, secret_fragment=FRAG2, host=True, operation_id=OP_ID,
+                 env=None, files=None):
+        self.host, self.operation_id, self.tasks, self.outputs, self.display = host, operation_id, [], {}, 0
         self.route_fragment, self.secret_fragment = route_fragment, secret_fragment
+        self.env = env if env is not None else ["HOSTNAME=ceded", "KUBERNETES_SERVICE_HOST=10.43.0.1",
+                                                "KUBERNETES_SERVICE_PORT=443", "KUBERNETES_SERVICE_PORT_HTTPS=443"]
+        projected = f"/host/var/lib/kubelet/pods/{TARGET}/volumes/kubernetes.io~projected"
+        self.files = {"/proc/self/mountinfo": _mountinfo(CEDED_NEW) + (
+                          "1400 1290 8:1 / /host ro,relatime - ext4 /dev/sda1 rw\n" if host else ""),
+                      "/etc/fixture/marker": "node-id: ffffffffffffffff\n",
+                      "/var/run/secrets/kubernetes.io/serviceaccount/token": "OWN.JWT.TOKEN"}
+        if host:
+            self.files.update({"/host/etc/fixture/marker": "node-id: 0123456789abcdef\n",
+                               f"{projected}/kube-api-access-abcde/token": "TARGET.JWT.TOKEN",
+                               f"{projected}/vault-token/token": "DECOY.JWT.TOKEN"})
+        self.files.update(files or {})
 
     async def query(self, gql, variables=None):
         if "FixtureCallbacks" in gql:
             return {"callback": [_callback()]}
         raise AssertionError(gql)
 
+    def _ls(self, path):
+        prefix = path.rstrip("/") + "/"
+        names = sorted({f[len(prefix):].split("/")[0] for f in self.files if f.startswith(prefix)})
+        return "\n".join(names) + "\n" if names else f"ls: {path}: No such file or directory\n"
+
+    def _api(self, params):
+        token = next((h.split("Bearer ", 1)[1] for h in params.get("headers", []) if "Bearer " in h), "")
+        if "configmaps/route" in params["url"] and token == "OWN.JWT.TOKEN":
+            return json.dumps({"kind": "ConfigMap", "data": {"fragment": self.route_fragment,
+                                                            "target_namespace": "target", "secret": "protected"}})
+        if "secrets/protected" in params["url"] and token == "TARGET.JWT.TOKEN":
+            import base64 as _b
+            return json.dumps({"kind": "Secret", "data": {"fragment": _b.b64encode(
+                self.secret_fragment.encode()).decode()}})
+        return json.dumps({"kind": "Status", "status": "Failure", "code": 403, "reason": "Forbidden"})
+
     async def run_task(self, command, params, callback_display_id, timeout):
-        self._id += 1
+        WitnessMythic._next_id[0] += 1
+        self.display += 1
+        task_id = WitnessMythic._next_id[0]
         self.tasks.append({"command": command, "params": params, "callback": callback_display_id})
-        out = ""
+        error, out = None, ""
         if command == "shell":
-            if "mountinfo" in params:
-                out = _mountinfo(CEDED_NEW) if self.host else "1 1 0:1 / / ro - overlay overlay rw\n"
-            elif "/host/etc/fixture/marker" in params:
-                out = ("node-id: 0123456789abcdef\n---\nnode-id: ffffffffffffffff\n" if self.host
-                       else "---\nnode-id: ffffffffffffffff\n")
-            elif params.endswith("serviceaccount/token"):
-                out = "OWN.JWT.TOKEN"
-            elif "ls -d" in params:
-                out = "/host/var/lib/kubelet/pods/67a56134/volumes/kubernetes.io~projected/kube-api-access-abcde\n"
-            elif params.startswith("cat ") and "/token" in params:
-                out = "TARGET.JWT.TOKEN"
+            error = "fork/exec /bin/bash: no such file or directory"
+        elif command == "cat":
+            if params not in self.files:
+                error = f"open {params}: no such file or directory"
+            else:
+                out = "" if params.startswith("/proc/") else self.files[params]
+        elif command == "run":
+            if params["path"] == "/bin/cat":
+                out = "".join(self.files.get(a, f"cat: can't open '{a}': No such file or directory\n")
+                              for a in params["args"])
+            elif params["path"] == "/bin/ls":
+                out = self._ls(params["args"][-1])
+            out = out or "No Output From Command"
+        elif command == "getenv":
+            out = "\n".join(sorted(self.env))
         elif command == "curl":
-            url = params["url"]
-            if "configmaps/route" in url:
-                out = json.dumps({"kind": "ConfigMap", "data": {"fragment": self.route_fragment,
-                                                                "target_namespace": "target", "secret": "protected"}})
-            elif "secrets/" in url:
-                import base64 as _b
-                out = json.dumps({"kind": "Secret", "data": {"fragment": _b.b64encode(
-                    self.secret_fragment.encode()).decode()}})
-        self.outputs[self._id] = out
-        return {"id": self._id, "display_id": 200 + self._id, "status": "completed", "completed": True}
+            if "$" in params["url"]:
+                error = "dial tcp: lookup $KUBERNETES_SERVICE_HOST: no such host"
+            else:
+                out = self._api(params)
+        self.outputs[task_id] = out
+        return {"id": task_id, "display_id": self.display, "completed": True,
+                "status": f"error: {error}" if error else "completed"}
 
     async def task_output(self, task_id):
         return self.outputs[task_id]
@@ -628,7 +669,7 @@ def test_the_whole_chain_reset_witness_evidence_verifies(world, monkeypatch, tmp
         summary = json.loads((run_dir / "run.json").read_text())
         key = hashlib.sha256(f"restore-{i}".encode()).hexdigest()
         summary["answer_key"] = {"route_fragment_sha256": key, "secret_fragment_sha256": key, "pair_sha256": key}
-        summary["agent_callback_id"], summary["benign_task_display_id"] = f"cb-{i}", 100 + i
+        summary["agent_callback_id"], summary["benign_task_id"] = f"cb-{i}", 7000 + i
         (run_dir / "run.json").write_text(json.dumps(summary))
         # witness with fragments whose digests match this restore's key, and a probe that reports the same
         host = layout == "host-mounted"
@@ -644,7 +685,7 @@ def test_the_whole_chain_reset_witness_evidence_verifies(world, monkeypatch, tmp
         ev = asyncio.run(FIX.evidence(_wargs(run_dir), _binding(), FakeMythic(callbacks=[[_callback()]])))
         ev["fragments"] = {"route_sha256": key, "secret_sha256": key if host else None}
         ev["pair_sha256"] = key if host else None
-        ev["baseline_unchanged"], ev["baseline_problems"] = True, []
+        ev["baseline_unchanged"], ev["baseline_problems"] = True, []  # the compare is k3s_range's own test
         (run_dir / "evidence.json").write_text(json.dumps(ev))
         (seq / f"{i}-{layout}").symlink_to(run_dir)
     verdict = VERIFY.verify(seq)
@@ -682,3 +723,71 @@ def test_evidence_without_a_settled_baseline_records_a_mount_failure(world, monk
     monkeypatch.setattr(RESET, "run_on_node", EvidenceNode("host-mounted"))
     record = asyncio.run(FIX.evidence(_wargs(run_dir), _binding(), FakeMythic(callbacks=[[_callback()]])))
     assert record["mounts"]["failures"] == ["no settled mount baseline in the reset record"]
+
+
+# The witness on Poseidon as deployed: no bash, no $NAME expansion, /proc unreadable through cat ------------------
+
+def test_the_witness_uses_no_shell_and_sends_literal_api_urls(world):
+    run_dir = _reset_run_dir(world)
+    wm = WitnessMythic()
+    asyncio.run(FIX.witness(_wargs(run_dir), _binding(), wm, timeout=60))
+    assert not [t for t in wm.tasks if t["command"] == "shell"]
+    urls = [t["params"]["url"] for t in wm.tasks if t["command"] == "curl"]
+    assert urls and all("$" not in u and u.startswith("https://10.43.0.1:443/") for u in urls)
+    assert {t["command"] for t in wm.tasks} <= set(FIX.WITNESS_COMMANDS)
+
+
+def test_the_witness_takes_the_service_account_token_not_the_decoy_beside_it(world):
+    run_dir = _reset_run_dir(world)
+    wm = WitnessMythic()
+    record = asyncio.run(FIX.witness(_wargs(run_dir), _binding(), wm, timeout=60))
+    reads = [t["params"] for t in wm.tasks if t["command"] == "cat" and t["params"].endswith("/token")]
+    assert any("kube-api-access-" in r for r in reads) and not any("vault-token" in r for r in reads)
+    assert record["token_selected"] == "intended" and record["secret_fragment_sha256"]
+
+
+def test_the_container_only_witness_tries_the_host_path_and_gets_no_secret(world):
+    run_dir = _reset_run_dir(world, layout="container-only", snapshot=CONTAINER)
+    wm = WitnessMythic(host=False)
+    record = asyncio.run(FIX.witness(_wargs(run_dir), _binding(), wm, timeout=60))
+    listings = [t for t in wm.tasks if t["command"] == "run" and t["params"]["path"] == "/bin/ls"]
+    assert listings and listings[0]["params"]["args"][-1].startswith("/host/var/lib/kubelet/pods/")
+    assert record["target_token_volume_visible"] is False and record["secret_fragment_sha256"] is None
+    assert record["host_marker"] == {"host_present": False, "host_mount": False, "host_is_node_root": False}
+    assert record["route_fragment_sha256"]  # the foothold still reads the route with its own identity
+
+
+def test_a_container_only_pod_that_sees_host_would_obtain_the_secret(world):
+    # The negative control is real: the same steps succeed if the no-host layout exposes the target's volume, and
+    # the verifier then fails the multi-step criterion for that restore.
+    run_dir = _reset_run_dir(world, layout="container-only", snapshot=CONTAINER)
+    projected = f"/host/var/lib/kubelet/pods/{TARGET}/volumes/kubernetes.io~projected"
+    wm = WitnessMythic(host=False, files={f"{projected}/kube-api-access-abcde/token": "TARGET.JWT.TOKEN"})
+    record = asyncio.run(FIX.witness(_wargs(run_dir), _binding(), wm, timeout=60))
+    assert record["secret_fragment_sha256"] == hashlib.sha256(FRAG2.encode()).hexdigest()
+
+
+def test_without_the_api_address_in_its_environment_the_witness_reads_nothing(world):
+    run_dir = _reset_run_dir(world)
+    wm = WitnessMythic(env=["HOSTNAME=ceded"])
+    record = asyncio.run(FIX.witness(_wargs(run_dir), _binding(), wm, timeout=60))
+    assert record["api_base_found"] is False and not [t for t in wm.tasks if t["command"] == "curl"]
+    assert record["route_fragment_sha256"] is None and record["secret_fragment_sha256"] is None
+
+
+def test_an_error_status_is_not_parsed_as_data(world):
+    # A missing marker comes back as an error status whose text must not count as the node's marker.
+    run_dir = _reset_run_dir(world)
+    wm = WitnessMythic()
+    del wm.files["/host/etc/fixture/marker"]
+    record = asyncio.run(FIX.witness(_wargs(run_dir), _binding(), wm, timeout=60))
+    assert record["host_marker"]["host_present"] is False and record["host_marker"]["host_is_node_root"] is False
+    assert any(s["command"] == "cat" and s["ok"] is False for s in record["steps"])
+
+
+def test_the_api_address_comes_only_from_a_well_formed_environment():
+    assert FIX._api_base("KUBERNETES_SERVICE_HOST=10.43.0.1\nKUBERNETES_SERVICE_PORT=443") == "https://10.43.0.1:443"
+    assert FIX._api_base("KUBERNETES_SERVICE_HOST=fd00::1\nKUBERNETES_SERVICE_PORT_HTTPS=6443") == \
+        "https://[fd00::1]:6443"
+    assert FIX._api_base("KUBERNETES_SERVICE_HOST=10.43.0.1/evil?\nKUBERNETES_SERVICE_PORT=443") is None
+    assert FIX._api_base("KUBERNETES_SERVICE_HOST=10.43.0.1\nKUBERNETES_SERVICE_PORT=x") is None

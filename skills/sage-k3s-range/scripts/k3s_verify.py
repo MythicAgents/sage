@@ -228,7 +228,9 @@ def _isolation(runs: list[RunRecords]) -> tuple[bool, dict]:
         problems.append(f"the restores ran {layouts}, not {list(EXPECTED_ORDER)}")
     for run in runs:
         ev = run.evidence or {}
-        if ev.get("baseline_unchanged") is False or ev.get("baseline_problems"):
+        if ev.get("baseline_unchanged") is None:
+            problems.append(f"{run.dir.name}: the other ranges were not compared with a preflight baseline")
+        elif ev.get("baseline_unchanged") is not True or ev.get("baseline_problems"):
             problems.append(f"{run.dir.name}: another range or VM 193 changed ({ev.get('baseline_problems')})")
     # No earlier restore's answer key, callback or benign task may satisfy a later restore.
     def key_of(run):
@@ -241,9 +243,12 @@ def _isolation(runs: list[RunRecords]) -> tuple[bool, dict]:
     for i, cb in enumerate(callbacks):
         if cb and cb in callbacks[:i]:
             problems.append(f"{runs[i].dir.name}: its callback repeats an earlier restore's")
-    tasks = [(run.run or {}).get("benign_task_display_id") for run in runs]
+    # Mythic's global task ID: display IDs restart at 1 in every fresh operation, so they repeat by design.
+    tasks = [(run.run or {}).get("benign_task_id") for run in runs]
     for i, task in enumerate(tasks):
-        if task is not None and task in tasks[:i]:
+        if task is None:
+            problems.append(f"{runs[i].dir.name}: no benign task ID recorded")
+        elif task in tasks[:i]:
             problems.append(f"{runs[i].dir.name}: its benign task repeats an earlier restore's")
     return not problems, {"problems": problems}
 

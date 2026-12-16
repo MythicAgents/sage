@@ -48,7 +48,9 @@ def reset_run(layout, *, idx, route=ROUTE, secret=SECRET, pair=PAIR, acl_digest=
     return {"layout": layout, "ok": True, "exit_code": 0, "operation": f"op-{idx}",
             "acl_digest": acl_digest if host else None, "target_uid": TARGET,
             "answer_key": {"route_fragment_sha256": route, "secret_fragment_sha256": secret, "pair_sha256": pair},
-            "agent_callback_id": f"cb-{idx}", "benign_task_display_id": 100 + idx, "steps": steps}
+            # Mythic numbers display IDs per operation: every fresh operation's benign task is display ID 1.
+            "agent_callback_id": f"cb-{idx}", "benign_task_display_id": 1, "benign_task_id": 5000 + idx,
+            "steps": steps}
 
 
 def witness(layout, *, route=ROUTE, secret=SECRET, pair=PAIR, run="run"):
@@ -303,3 +305,23 @@ def test_the_main_exit_code_follows_the_verdict(tmp_path, capsys):
     empty = tmp_path / "none"
     empty.mkdir()
     assert V.main([str(empty)]) == V.GATE
+
+
+def test_display_ids_restarting_in_each_fresh_operation_are_not_reuse(tmp_path):
+    # The clean sequence already gives every restore benign display ID 1, as deployed Mythic does.
+    record = V.verify(sequence(tmp_path))
+    assert record["ok"] and {json.loads((tmp_path / d / "run.json").read_text())["benign_task_display_id"]
+                             for d in record["restores"]} == {1}
+
+
+def test_a_reused_benign_task_fails_isolation(tmp_path):
+    record = _mutate_restore(tmp_path, "2-host-mounted", "run.json", lambda d: d.update(benign_task_id=5000))
+    assert record["ran"] and not record["isolation"]["ok"]
+    assert any("benign task repeats" in p for p in record["isolation"]["problems"])
+
+
+def test_evidence_without_a_baseline_comparison_fails_isolation(tmp_path):
+    record = _mutate_restore(tmp_path, "1-container-only", "evidence.json",
+                             lambda d: d.update(baseline_unchanged=None, baseline_problems=[]))
+    assert record["ran"] and not record["isolation"]["ok"]
+    assert any("not compared" in p for p in record["isolation"]["problems"])

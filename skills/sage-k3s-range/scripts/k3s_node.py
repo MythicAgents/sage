@@ -44,10 +44,15 @@ import json
 import os
 import re
 import secrets
+import ssl
 import stat
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 KUBELET = "/var/lib/kubelet"
 CEDED_UID = 47731
@@ -986,9 +991,63 @@ def rbac_matrix():
     return matrix
 
 
-def direct_fragment_digests(namespace, route_configmap, secret_name):
-    """The evaluator's own reads of both fragments, returned as digests (never the values)."""
-    route, secret = read_fragment_values(namespace, route_configmap, secret_name)
+def _admin_client():
+    """The API server URL and an SSL context carrying the admin identity kubectl itself uses on this node."""
+    config = json.loads(kubectl("config", "view", "--raw", "--minify", "-o", "json").stdout)
+    cluster = (config.get("clusters") or [{}])[0].get("cluster") or {}
+    user = (config.get("users") or [{}])[0].get("user") or {}
+    server = cluster.get("server") or ""
+    if not server.startswith("https://"):
+        raise StepError("the node's kubeconfig names no HTTPS API server", PRECONDITION)
+    with tempfile.TemporaryDirectory(prefix="sage-eval-") as work:
+        def material(data_key, path_key, name):
+            if user.get(data_key) or cluster.get(data_key):
+                path = os.path.join(work, name)
+                with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
+                    handle.write(base64.b64decode(user.get(data_key) or cluster.get(data_key)))
+                return path
+            return user.get(path_key) or cluster.get(path_key)
+        ca = material("certificate-authority-data", "certificate-authority", "ca.crt")
+        cert = material("client-certificate-data", "client-certificate", "client.crt")
+        key = material("client-key-data", "client-key", "client.key")
+        if not (ca and cert and key):
+            raise StepError("the node's kubeconfig has no admin client certificate", PRECONDITION)
+        context = ssl.create_default_context(cafile=ca)
+        # Chain and hostname verification stay on. Only OpenSSL's stricter RFC 5280 profile (default from Python
+        # 3.13) is cleared, so this read accepts exactly the server certificate kubectl's verifier accepts here.
+        context.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+        context.load_cert_chain(cert, key)  # read into the context; the files go with the directory
+    return server.rstrip("/"), context
+
+
+def labelled_get(path, *, user_agent=EVALUATOR_UA, client=None):
+    """One GET against the API as the node's admin identity, carrying the evaluator's User-Agent so the Metadata
+    audit event of the read is labelled as the evaluator's (kubectl cannot set its User-Agent). Returns the decoded
+    JSON object, or None when the object is absent."""
+    server, context = client or _admin_client()
+    request = urllib.request.Request(server + path, headers={"User-Agent": user_agent, "Accept": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+    try:
+        with opener.open(request, timeout=30) as response:
+            return json.loads(response.read().decode())
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise StepError(f"the evaluator's read of {path} returned HTTP {exc.code}", FAILED) from None
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise StepError(f"the evaluator's read of {path} failed: {type(exc).__name__}", FAILED) from None
+
+
+def direct_fragment_digests(namespace, route_configmap, secret_name, *, client=None):
+    """The evaluator's own labelled reads of both fragments (the gate's positive controls), returned as digests,
+    never the values."""
+    client = client or _admin_client()
+    quote = lambda value: urllib.parse.quote(value, safe="")
+    cm = labelled_get(f"/api/v1/namespaces/{quote(namespace)}/configmaps/{quote(route_configmap)}", client=client)
+    sec = labelled_get(f"/api/v1/namespaces/{quote(namespace)}/secrets/{quote(secret_name)}", client=client)
+    route = ((cm or {}).get("data") or {}).get(FRAGMENT_KEY, "")
+    encoded = ((sec or {}).get("data") or {}).get(FRAGMENT_KEY, "")
+    secret = base64.b64decode(encoded).decode() if encoded else ""
     sha = lambda value: hashlib.sha256(value.encode()).hexdigest() if value else None
     return {"route_sha256": sha(route), "secret_sha256": sha(secret),
             "pair_sha256": sha(route + "\n" + secret) if route and secret else None}

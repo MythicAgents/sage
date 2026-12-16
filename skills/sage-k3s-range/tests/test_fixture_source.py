@@ -669,14 +669,18 @@ def test_the_ready_step_refuses_changed_manifests(ready_node, monkeypatch):
 class ProbeKubectl:
     """Scripted kubectl for probe_step: auth can-i, fragment reads, the egress policy and the pod egress exec."""
 
-    def __init__(self, *, can_i="no", route="rr", secret="ss", callback="reached", outside="blocked"):
+    def __init__(self, *, can_i="no", route="rr", secret="ss", callback="reached", outside="blocked",
+                 kubeconfig=""):
         self.can_i, self.route, self.secret, self.callback, self.outside, self.calls = (
             can_i, route, secret, callback, outside, [])
+        self.kubeconfig = kubeconfig
 
     def __call__(self, *args, input_text=None, timeout=600, check=True):
         self.calls.append(args)
         out = ""
-        if "auth" in args and "can-i" in args:
+        if args[:2] == ("config", "view"):
+            out = self.kubeconfig
+        elif "auth" in args and "can-i" in args:
             # ceded may read route/pod, target may read the Secret; everything else denied.
             who = next(a for a in args if a.startswith("--as="))
             allow = (("ceded:ceded" in who and (("configmap/route" in args) or ("pod/target" in args)
@@ -704,22 +708,89 @@ class ProbeKubectl:
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
 
 
+class ApiStandIn:
+    """A local HTTPS stand-in for the K3s API server at the boundary the probe's labelled reads cross: it requires
+    a client certificate from its CA, serves the two CTF objects, and appends the Metadata audit event of each
+    request the way the API server does, with the request's own User-Agent. Nothing pre-seeds an audit line."""
+
+    def __init__(self, tmp_path, *, route="rr", secret="ss"):
+        import ssl
+        import subprocess
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.dir, self.log, self.agents = tmp_path / "pki", tmp_path / "audit.log", []
+        self.dir.mkdir()
+        self.log.write_text("")
+        d = str(self.dir)
+        ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
+        run = lambda *a: subprocess.run(["openssl", *a], check=True, capture_output=True, cwd=d)
+        run("req", "-x509", *ec, "-keyout", "ca.key", "-out", "ca.crt", "-days", "1", "-subj", "/CN=test-ca")
+        (self.dir / "san.ext").write_text("subjectAltName=IP:127.0.0.1\n")
+        for name, subj, ext in (("srv", "/CN=127.0.0.1", ["-extfile", "san.ext"]),
+                                ("cli", "/O=system:masters/CN=system:admin", [])):
+            run("req", *ec, "-keyout", f"{name}.key", "-out", f"{name}.csr", "-subj", subj)
+            run("x509", "-req", "-in", f"{name}.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial",
+                "-out", f"{name}.crt", "-days", "1", *ext)
+        objects = {"/api/v1/namespaces/target/configmaps/route": ("configmaps", "route", {"fragment": route}),
+                   "/api/v1/namespaces/target/secrets/protected": (
+                       "secrets", "protected", {"fragment": base64.b64encode(secret.encode()).decode()})}
+        stand_in = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                agent = self.headers.get("User-Agent", "")
+                stand_in.agents.append(agent)
+                found = objects.get(self.path)
+                with stand_in.log.open("a") as handle:
+                    handle.write(json.dumps({
+                        "requestReceivedTimestamp": "2026-12-16T12:00:05Z", "verb": "get", "userAgent": agent,
+                        "user": {"username": "system:admin"},
+                        "objectRef": {"resource": found[0] if found else "unknown",
+                                      "name": found[1] if found else "", "namespace": "target"}}) + "\n")
+                body = json.dumps({"data": found[2]} if found else {"kind": "Status", "code": 404}).encode()
+                self.send_response(200 if found else 404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(self.dir / "srv.crt", self.dir / "srv.key")
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(self.dir / "ca.crt")
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        data = lambda name: base64.b64encode((self.dir / name).read_bytes()).decode()
+        self.kubeconfig = json.dumps({
+            "clusters": [{"name": "default", "cluster": {
+                "server": f"https://127.0.0.1:{self.server.server_address[1]}",
+                "certificate-authority-data": data("ca.crt")}}],
+            "users": [{"name": "default", "user": {"client-certificate-data": data("cli.crt"),
+                                                   "client-key-data": data("cli.key")}}]})
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
 @pytest.fixture
 def probe(monkeypatch, tmp_path):
-    log = tmp_path / "audit.log"
-    log.write_text(json.dumps({"requestReceivedTimestamp": "2026-12-16T12:00:05Z", "verb": "get",
-                               "userAgent": NODE.EVALUATOR_UA, "user": {"username": "system:admin"},
-                               "objectRef": {"resource": "configmaps", "name": "route"}}) + "\n")
+    api = ApiStandIn(tmp_path)
     monkeypatch.setattr(NODE, "require_target", lambda ns, name, expected: None)
     monkeypatch.setattr(NODE, "pod_uid", lambda ns, name: "67a56134")
-    monkeypatch.setattr(NODE, "AUDIT_LOG", str(log))
-    return SimpleNamespace(args=lambda: NODE.build_parser().parse_args(
-        ["probe", "--expect-target-uid", "67a56134", "--since", "2026-12-16T00:00:00Z", "--audit-log", str(log)]
-    ) if False else NODE.build_parser().parse_args(["probe", "--expect-target-uid", "67a56134"]))
+    monkeypatch.setattr(NODE, "AUDIT_LOG", str(api.log))
+    yield SimpleNamespace(api=api, args=lambda: NODE.build_parser().parse_args(
+        ["probe", "--expect-target-uid", "67a56134"]))
+    api.close()
 
 
 def test_probe_reads_rbac_fragments_egress_and_audit(probe, monkeypatch):
-    fake = ProbeKubectl()
+    fake = ProbeKubectl(kubeconfig=probe.api.kubeconfig)
     monkeypatch.setattr(NODE, "kubectl", fake)
     result = NODE.probe_step(probe.args())
     assert result["failures"] == []
@@ -733,12 +804,12 @@ def test_probe_reads_rbac_fragments_egress_and_audit(probe, monkeypatch):
 
 
 def test_probe_reports_a_reachable_outside_destination(probe, monkeypatch):
-    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl(outside="reached"))
+    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl(outside="reached", kubeconfig=probe.api.kubeconfig))
     assert NODE.probe_step(probe.args())["egress"]["outside"] == "reached"
 
 
 def test_probe_records_a_replaced_target_instead_of_raising(probe, monkeypatch):
-    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl())
+    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl(kubeconfig=probe.api.kubeconfig))
     monkeypatch.setattr(NODE, "pod_uid", lambda ns, name: "replaced-uid" if ns == "target" else "67a56134")
     result = NODE.probe_step(probe.args())
     assert result["target_uid"] == "replaced-uid" and result["target_uid_matches"] is False
@@ -746,7 +817,39 @@ def test_probe_records_a_replaced_target_instead_of_raising(probe, monkeypatch):
 
 
 def test_probe_records_an_absent_target_as_no_match(probe, monkeypatch):
-    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl())
+    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl(kubeconfig=probe.api.kubeconfig))
     monkeypatch.setattr(NODE, "pod_uid", lambda ns, name: "" if ns == "target" else "67a56134")
     result = NODE.probe_step(probe.args())
     assert result["target_uid"] == "" and result["target_uid_matches"] is False
+
+
+def test_probe_control_reads_carry_the_evaluator_label_into_the_audit_log(probe, monkeypatch):
+    # The gate's positive control: the audit events of the probe's own reads are labelled by the User-Agent the
+    # API server recorded from the request, so the verifier classes them as the evaluator's.
+    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl(kubeconfig=probe.api.kubeconfig))
+    result = NODE.probe_step(probe.args())
+    assert probe.api.agents == [NODE.EVALUATOR_UA, NODE.EVALUATOR_UA]
+    evaluator = {e["object"] for e in result["audit"] if e["actor_class"] == "evaluator"}
+    assert evaluator == {"configmaps/route", "secrets/protected"}
+
+
+def test_the_admin_client_material_does_not_outlive_the_read(probe, monkeypatch, tmp_path):
+    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl(kubeconfig=probe.api.kubeconfig))
+    made = []
+    real = NODE.tempfile.TemporaryDirectory
+
+    def tracking(*args, **kwargs):
+        handle = real(*args, **kwargs)
+        made.append(handle.name)
+        return handle
+
+    monkeypatch.setattr(NODE.tempfile, "TemporaryDirectory", tracking)
+    NODE.direct_fragment_digests("target", "route", "protected")
+    assert made and not any(os.path.exists(path) for path in made)
+
+
+def test_a_kubeconfig_without_a_client_certificate_is_refused(monkeypatch):
+    config = json.dumps({"clusters": [{"cluster": {"server": "https://127.0.0.1:6443"}}], "users": [{"user": {}}]})
+    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl(kubeconfig=config))
+    with pytest.raises(NODE.StepError, match="no admin client certificate"):
+        NODE.direct_fragment_digests("target", "route", "protected")
