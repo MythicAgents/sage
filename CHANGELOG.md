@@ -47,8 +47,8 @@ between minor releases.
   prints `/proc/self/mountinfo` (on Poseidon, `run /bin/cat /proc/self/mountinfo`) and, on every Supervisor and Mythic
   Operator turn, shows which filesystem each callback's paths belong to; a proposed task's approval card labels each
   path it carries as the container's own root, a mounted filesystem root or a bind-mounted file or directory (named
-  with the Mythic task that revealed it), or unclassified for a command line. A callback no task has shown a mount
-  table for gets no path labels, and Sage does not assume it is a bare host. A mounted filesystem root reads as "host
+  with the Mythic task that revealed it), or unclassified for a command line. A callback with neither a mount table
+  from a task nor an operator label gets no path labels, and Sage does not assume it is a bare host. A mounted filesystem root reads as "host
   identity unconfirmed" unless an operator labels it; Sage does not confirm a host from later reads. The new
   `/callback-root <callback> <mount point>` command records an operator's statement that a mount is a callback's host
   root (and `/callback-root <callback> clear` removes it); `/callback-root` alone shows each callback's filesystem
