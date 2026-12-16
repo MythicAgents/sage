@@ -18,6 +18,7 @@ import json
 import math
 from typing import Any
 
+from mythic import mythic
 from mythic_container.ChatBase import ChatRequest, ChatSlashCommandDefinition
 
 try:  # match the rest of the container's logging
@@ -58,6 +59,13 @@ SAGE_SLASH_COMMANDS = [
         ),
     ),
     ChatSlashCommandDefinition(Name="state", Description="Show or correct the shared engagement state ledger: /state, /state reconcile|remove|restore|invalidate|objective|wipe."),
+    ChatSlashCommandDefinition(
+        Name="callback-root",
+        Description=(
+            "Show each callback's filesystem context, or label which mount is a callback's host root: /callback-root, "
+            "/callback-root <callback> <mount point>, /callback-root <callback> clear."
+        ),
+    ),
     ChatSlashCommandDefinition(Name="list", Description="List active Sage chat sessions."),
     ChatSlashCommandDefinition(
         Name="tools",
@@ -452,6 +460,137 @@ async def _handle_state(model: Any, request: ChatRequest, arg: str = "") -> str:
     if sub and sub != "show":
         return _STATE_UNKNOWN + _STATE_USAGE
     return _render_ledger_markdown(tools, request, model)
+
+
+_CALLBACK_ROOT_USAGE = (
+    "Usage: `/callback-root` (show each callback's filesystem context) · `/callback-root <callback> <mount point>` "
+    "(label that mount as the callback's host root, for example `/callback-root 3 /host`) · "
+    "`/callback-root <callback> clear` (remove the label). A label is context for Sage and the approval card, not "
+    "evidence: the mounts Mythic task output showed keep their task numbers. In a locked chat only its owner can "
+    "post; otherwise an operator or lead of this operation (or a Mythic admin) may set or clear a label."
+)
+
+_CALLBACK_ROOT_ROLE_QUERY = """
+query SageCallbackRootRole($operator_id: Int!, $operation_id: Int!) {
+  operator(where: {id: {_eq: $operator_id}}, limit: 2) { id admin }
+  operatoroperation(where: {operator_id: {_eq: $operator_id}, operation_id: {_eq: $operation_id}}, limit: 2) {
+    view_mode
+  }
+}
+"""
+_CALLBACK_ROOT_ROLES = frozenset({"operator", "lead"})
+
+
+async def _callback_root_refusal(tools: Any, request: ChatRequest) -> str:
+    """"" when the requester may set or clear a callback-root label, else why not.
+
+    Mythic itself refuses a message to a locked AI chat from anyone but its lock owner, on every route that sends
+    Sage a request (new message, card response, retry), so a locked chat's requests already come from its owner.
+    The role is checked here: an operator or lead of this operation, or a Mythic admin. A spectator, a request with
+    no operator, or a role that cannot be read is refused."""
+    operator_id = getattr(request, "OperatorID", 0)
+    operation_id = getattr(request, "OperationID", 0)
+    if type(operator_id) is not int or operator_id <= 0 or type(operation_id) is not int or operation_id <= 0:
+        return "this request carries no Mythic operator, so its role cannot be checked"
+    client = getattr(tools, "client", None)
+    if client is None:
+        return "no Mythic session to check the requester's role — send one message on this channel first"
+    try:
+        result = await mythic.execute_custom_query(
+            client, _CALLBACK_ROOT_ROLE_QUERY, {"operator_id": operator_id, "operation_id": operation_id})
+    except Exception as exc:
+        return f"the requester's role could not be read from Mythic ({type(exc).__name__})"
+    operators = (result or {}).get("operator") if isinstance(result, dict) else None
+    roles = (result or {}).get("operatoroperation") if isinstance(result, dict) else None
+    if isinstance(operators, list) and len(operators) == 1 and operators[0].get("admin") is True:
+        return ""
+    if not isinstance(roles, list) or len(roles) != 1:
+        return "the requester is not a member of this operation"
+    view_mode = str(roles[0].get("view_mode") or "").strip().casefold()
+    if view_mode not in _CALLBACK_ROOT_ROLES:
+        return f"the requester's role in this operation ({view_mode or 'unknown'}) cannot change shared context"
+    return ""
+
+
+def _callback_root_actor(request: ChatRequest):
+    try:
+        from ai.langgraph import engagement_store
+    except ImportError:  # pragma: no cover
+        from ..ai.langgraph import engagement_store  # type: ignore
+    return engagement_store.Actor(
+        kind="operator",
+        name=str(getattr(request, "OperatorUsername", "") or "operator"),
+        actor_id=str(getattr(request, "OperatorID", "") or ""),
+        channel_id=str(getattr(request, "ChannelID", "") or ""),
+        request_id=f"request:{getattr(request, 'RequestID', '')};message:{getattr(request, 'RequestMessageID', '')}",
+    )
+
+
+def _render_callback_contexts(tools: Any, notice: str = "") -> str:
+    contexts = [context for context in tools._callback_contexts() if context.known]
+    lines = [notice] if notice else []
+    if not contexts:
+        lines.append("No callback in this operation has filesystem context yet: no mount table read by a Mythic task "
+                     "(for example `cat /proc/self/mountinfo` on the callback) and no operator label.")
+        return "\n\n".join(lines)
+    rows = ["| Callback | Mount table | Mounted filesystem roots | Operator label |", "|---|---|---|---|"]
+    for context in contexts:
+        roots = [str(tree.get("mount_point")) for tree in context.trees if tree.get("filesystem_root")]
+        observed = f"Mythic task {context.task_display_id}" if context.layout is not None else "not observed"
+        label = f"`{context.label_mount_point}` ({context.label_actor or 'operator'})" if context.label_mount_point else "—"
+        rows.append(f"| {context.callback_display_id} | {observed} | "
+                    f"{', '.join(f'`{root}`' for root in roots) or 'none'} | {label} |")
+    lines.append("\n".join(rows))
+    return "\n\n".join(lines)
+
+
+async def _handle_callback_root(model: Any, request: ChatRequest, arg: str = "") -> str:
+    """Show callback filesystem context, or set or clear an operator's host-root label for one callback."""
+    try:
+        from ai.langgraph import callback_context
+    except ImportError:  # pragma: no cover
+        from ..ai.langgraph import callback_context  # type: ignore
+    parts = (arg or "").split()
+    if parts and parts[0].casefold() == "help":
+        return _CALLBACK_ROOT_USAGE
+    if len(parts) not in (0, 2) or (parts and not parts[0].isdigit()):
+        return _CALLBACK_ROOT_USAGE
+    tools = await _resolve_chat_ledger(model, request)
+    if tools is None:
+        return ("Couldn't resolve this channel's operation from Mythic yet. Send one message to start a session, then "
+                "try `/callback-root` again.")
+    if not parts:
+        try:
+            return _render_callback_contexts(tools)
+        except Exception as exc:
+            return f"⚠️ Callback context is unavailable: {exc}"
+    callback = int(parts[0])
+    target = parts[1]
+    clearing = target.casefold() == "clear"
+    mount_point = "" if clearing else callback_context.normalize_label_mount_point(target)
+    if not clearing and not mount_point:
+        return "The mount point must be one absolute path, such as `/host`.\n\n" + _CALLBACK_ROOT_USAGE
+    refusal = await _callback_root_refusal(tools, request)
+    if refusal:
+        return f"⛔ Not changed: {refusal}."
+    store, binding = tools._callback_context_binding()
+    if store is None:
+        return "⚠️ Not changed: this channel's operation ledger is not bound yet."
+    actor = _callback_root_actor(request)
+    try:
+        if clearing:
+            written = store.record_callback_context(binding, callback, kind="label_cleared", actor=actor)
+            notice = (f"Cleared the host-root label on callback {callback}. Mounts Mythic task output showed stay."
+                      if written else f"Callback {callback} had no label; nothing changed.")
+        else:
+            written = store.record_callback_context(
+                binding, callback, kind="label", payload={"mount_point": mount_point}, actor=actor)
+            notice = (f"Labelled `{mount_point}` as callback {callback}'s host root, set by "
+                      f"{actor.name}. Sage shows it as your label, not as task evidence."
+                      if written else f"Callback {callback} already has that label; nothing changed.")
+    except Exception as exc:
+        return f"⚠️ The label was not recorded: {exc}"
+    return _render_callback_contexts(tools, notice=notice)
 
 
 def _reconcile_citations(text: str) -> tuple[list[str], bool, list[str]]:
@@ -1205,6 +1344,8 @@ async def handle_slash(chat: Any, request: ChatRequest, model: Any, response_key
         text = await chat.handle_watcher_command(request, arg)
     elif name == "state":
         text = await _handle_state(model, request, arg)
+    elif name == "callback-root":
+        text = await _handle_callback_root(model, request, arg)
     elif name == "list":
         text = await _handle_list()
     elif name == "tools":
@@ -1232,7 +1373,7 @@ async def handle_slash(chat: Any, request: ChatRequest, model: Any, response_key
         text = await _handle_acp(request, arg)
     else:
         text = (
-            "Unknown Sage slash command. Available commands: `/findings`, `/watcher`, `/state`, "
+            "Unknown Sage slash command. Available commands: `/findings`, `/watcher`, `/state`, `/callback-root`, "
             "`/report [identity|ghostwriter [check]]`, `/list`, `/tools`, `/skills`, `/skill <name> <request>`, `/mode`, `/goal`, `/model`, `/stop`, `/mcp`, `/bloodhound`, "
             "`/sandbox`, and `/acp`."
         )

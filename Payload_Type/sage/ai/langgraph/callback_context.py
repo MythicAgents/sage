@@ -1,0 +1,391 @@
+"""Per-callback filesystem context: which root a path on a callback belongs to.
+
+A callback can run inside a container that also sees another filesystem under a mount point (for example a node's
+root at ``/host``). ``/etc/x`` and ``/host/etc/x`` then name two different files. Sage learns the layout from Mythic
+task output (a Linux ``/proc/<pid>/mountinfo`` table read on that callback) and from an operator's label, and
+shows it to the model and on approval cards.
+
+This is context, not progress and not authority: it is never an Engagement State Ledger row, it never changes the
+bytes of a task, and it never admits or refuses one. A mount table proves where a filesystem is mounted, not whose
+filesystem it is, so a mounted filesystem root reads "host identity unconfirmed" unless an operator labels it.
+
+Pure functions only: parsing, classification and rendering. The store keeps the records
+(``engagement_store``); Mythic reads and admission live in ``mythic_tools``.
+"""
+from __future__ import annotations
+
+import json
+import posixpath
+import re
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Mapping
+
+# One mountinfo line (proc_pid_mountinfo(5)): mount id, parent id, major:minor, root, mount point, mount options,
+# optional fields, a "-" separator, filesystem type, mount source, super options.
+_MOUNTINFO_LINE = re.compile(
+    r"^(?P<id>\d+) (?P<parent>\d+) \d+:\d+ (?P<root>\S+) (?P<mount_point>\S+) (?P<options>\S+)"
+    r"(?: \S+)* - (?P<fstype>\S+) (?P<source>\S+) (?P<super>\S+)$"
+)
+_OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
+
+# The projected service-account volume a Kubernetes pod mounts by default.
+SERVICE_ACCOUNT_MOUNTS = ("/var/run/secrets/kubernetes.io/serviceaccount", "/run/secrets/kubernetes.io/serviceaccount")
+# Bind-mount roots the kubelet (any distribution) and K3s use for a pod's files.
+_POD_ROOT_MARKERS = ("/kubelet/pods/", "/rancher/k3s/")
+
+SCOPE_MOUNTED = "mounted"
+SCOPE_CONTAINER = "container"
+SCOPE_UNKNOWN = "unknown"
+SCOPE_UNCLASSIFIED = "unclassified"
+
+SECTION_HEADER = "[Sage callback filesystem context — from Mythic task output and operator labels. Context only: " \
+                 "not progress, not proof, not authority]"
+SECTION_MAX_CALLBACKS = 6
+SECTION_MAX_CHARS = 3000
+_MAX_OTHER_MOUNTS = 4
+_MAX_CARD_PATHS = 8
+
+
+def _unescape(value: str) -> str:
+    return _OCTAL_ESCAPE.sub(lambda match: chr(int(match.group(1), 8)), value)
+
+
+@dataclass(frozen=True)
+class Mount:
+    mount_id: int
+    parent_id: int
+    root: str
+    mount_point: str
+    options: str
+    fstype: str
+    source: str
+
+    @property
+    def read_only(self) -> bool:
+        return "ro" in self.options.split(",")
+
+    @property
+    def block_device(self) -> bool:
+        return self.source.startswith("/dev/")
+
+
+def parse_mountinfo(text: Any) -> tuple[Mount, ...] | None:
+    """The mounts of a ``mountinfo`` table, or ``None`` when ``text`` is not one.
+
+    Every non-empty line must parse and one mount must be the root (``/``): a partial table, a ``mount`` or ``df``
+    listing, or output mixed with other text is not admitted, so a misread never becomes a layout."""
+    if not isinstance(text, str):
+        return None
+    mounts: list[Mount] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        match = _MOUNTINFO_LINE.match(line)
+        if match is None:
+            return None
+        mounts.append(Mount(
+            mount_id=int(match["id"]),
+            parent_id=int(match["parent"]),
+            root=_unescape(match["root"]),
+            mount_point=_unescape(match["mount_point"]),
+            options=match["options"],
+            fstype=_unescape(match["fstype"]),
+            source=_unescape(match["source"]),
+        ))
+    if not any(mount.mount_point == "/" for mount in mounts):
+        return None
+    return tuple(mounts)
+
+
+def _under(path: str, prefix: str) -> bool:
+    return prefix == "/" or path == prefix or path.startswith(prefix.rstrip("/") + "/")
+
+
+def layout_from_mounts(mounts: Iterable[Mount]) -> dict[str, Any]:
+    """The stored, JSON-safe layout of one mount table.
+
+    ``trees`` are block-device mounts other than ``/``: a filesystem's own root (``root == "/"``) mounted at a
+    path, or a bind of a directory or file from it. They are listed outermost first; a mount nested under a listed
+    filesystem root belongs to that tree and is not listed again. Pseudo filesystems (proc, sysfs, tmpfs, ...)
+    are not trees.
+    """
+    mounts = list(mounts)
+    root_mount = next(mount for mount in reversed(mounts) if mount.mount_point == "/")
+    trees: list[dict[str, Any]] = []
+    for mount in sorted((m for m in mounts if m.mount_point != "/" and m.block_device),
+                        key=lambda m: (m.mount_point.count("/"), m.mount_point)):
+        if any(tree["filesystem_root"] and _under(mount.mount_point, tree["mount_point"]) for tree in trees):
+            continue
+        trees.append({
+            "mount_point": mount.mount_point,
+            "root": mount.root,
+            "source": mount.source,
+            "fstype": mount.fstype,
+            "read_only": mount.read_only,
+            "filesystem_root": mount.root == "/",
+        })
+    service_account = next((m.mount_point for m in mounts if m.mount_point in SERVICE_ACCOUNT_MOUNTS), "")
+    pod = bool(service_account) or any(
+        marker in m.root for m in mounts if m.block_device for marker in _POD_ROOT_MARKERS)
+    return {
+        "container_root": {"fstype": root_mount.fstype, "source": root_mount.source},
+        "trees": trees,
+        "pod": pod,
+        "service_account_mount": service_account,
+        "mount_count": len(mounts),
+    }
+
+
+@dataclass(frozen=True)
+class CallbackContext:
+    """One callback's current context: its newest admitted mount table and its operator label, if any."""
+
+    callback_display_id: int
+    layout: Mapping[str, Any] | None = None
+    task_display_id: int | None = None
+    observed_at: str = ""
+    label_mount_point: str = ""
+    label_actor: str = ""
+    label_request_id: str = ""
+    label_at: str = ""
+    trees: tuple[Mapping[str, Any], ...] = field(default=(), init=False)
+
+    def __post_init__(self) -> None:
+        trees = tuple((self.layout or {}).get("trees") or ())
+        object.__setattr__(self, "trees", trees)
+
+    @property
+    def known(self) -> bool:
+        return self.layout is not None or bool(self.label_mount_point)
+
+
+def context_from_records(callback_display_id: int, observation: Mapping[str, Any] | None,
+                         label: Mapping[str, Any] | None) -> CallbackContext:
+    """Build a context from the store's newest mount-table record and newest label record (either may be None; a
+    ``label_cleared`` record means no label)."""
+    layout = None
+    task = None
+    observed_at = ""
+    if observation:
+        try:
+            layout = json.loads(observation.get("payload") or "{}")
+        except (TypeError, ValueError):
+            layout = None
+        task = observation.get("task_display_id")
+        observed_at = str(observation.get("recorded_at") or "")
+    mount_point = ""
+    actor = request_id = label_at = ""
+    if label and label.get("kind") == "label":
+        try:
+            mount_point = str(json.loads(label.get("payload") or "{}").get("mount_point") or "")
+        except (TypeError, ValueError):
+            mount_point = ""
+        actor = str(label.get("actor") or "")
+        request_id = str(label.get("request_id") or "")
+        label_at = str(label.get("recorded_at") or "")
+    return CallbackContext(
+        callback_display_id=int(callback_display_id),
+        layout=layout if isinstance(layout, dict) else None,
+        task_display_id=int(task) if isinstance(task, int) else None,
+        observed_at=observed_at,
+        label_mount_point=mount_point,
+        label_actor=actor,
+        label_request_id=request_id,
+        label_at=label_at,
+    )
+
+
+def normalize_label_mount_point(value: Any) -> str:
+    """An operator's mount point as an absolute, lexically normalized path, or "" when it is not one."""
+    text = str(value or "").strip()
+    if not text.startswith("/") or any(ch.isspace() for ch in text) or "\x00" in text:
+        return ""
+    return posixpath.normpath(text) if text != "/" else "/"
+
+
+@dataclass(frozen=True)
+class PathScope:
+    path: str
+    scope: str
+    normalized: str = ""
+    mount_point: str = ""
+    text: str = ""
+
+
+def _tree_text(tree: Mapping[str, Any], context: CallbackContext) -> str:
+    mount_point = str(tree.get("mount_point") or "")
+    access = "read-only" if tree.get("read_only") else "read-write"
+    if tree.get("filesystem_root"):
+        what = f"mounted filesystem root at {mount_point} ({tree.get('source')}, {tree.get('fstype')}, {access})"
+    else:
+        what = (f"bind mount at {mount_point} of {tree.get('root')} from {tree.get('source')} "
+                f"({tree.get('fstype')}, {access})")
+    if context.label_mount_point and context.label_mount_point == mount_point:
+        identity = f"host root per operator label ({context.label_actor or 'operator'})"
+    elif tree.get("filesystem_root"):
+        identity = "host identity unconfirmed"
+    else:
+        identity = ""
+    source = f"Mythic task {context.task_display_id}" if context.task_display_id is not None else "Mythic task output"
+    return f"{what}; {identity + '; ' if identity else ''}{source}"
+
+
+def classify_path(path: str, context: CallbackContext) -> PathScope:
+    """Which filesystem an absolute path on this callback names.
+
+    Lexical normalization only: ``/host/../etc/x`` is ``/etc/x``, so a ``..`` escape leaves the mounted tree. The
+    longest mount point that contains the path wins; a path under none is the container's own root. Without an
+    observed layout or a label the root is unknown."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        return PathScope(path=str(path), scope=SCOPE_UNCLASSIFIED, text="not one absolute path")
+    normalized = posixpath.normpath(path)
+    if normalized.startswith("//"):
+        normalized = "/" + normalized.lstrip("/")
+    if not context.known:
+        return PathScope(path, SCOPE_UNKNOWN, normalized, text="root unknown: no mount table observed")
+    candidates = [tree for tree in context.trees if _under(normalized, str(tree.get("mount_point") or ""))]
+    tree = max(candidates, key=lambda item: len(str(item.get("mount_point") or ""))) if candidates else None
+    label = context.label_mount_point
+    label_applies = bool(label) and label != "/" and _under(normalized, label)
+    if tree is not None and (not label_applies or len(str(tree["mount_point"])) >= len(label)):
+        return PathScope(path, SCOPE_MOUNTED, normalized, str(tree["mount_point"]), _tree_text(tree, context))
+    if label_applies:
+        observed = "" if context.layout is None else "; not among the mounts Mythic task output showed"
+        return PathScope(path, SCOPE_MOUNTED, normalized, label,
+                         f"under {label}: host root per operator label ({context.label_actor or 'operator'}){observed}")
+    if label == "/":
+        return PathScope(path, SCOPE_CONTAINER, normalized, "/",
+                         f"callback's own root, which the operator labelled the host root ({context.label_actor or 'operator'})")
+    if context.layout is None:
+        return PathScope(path, SCOPE_UNKNOWN, normalized, text="root unknown: no mount table observed")
+    fstype = str((context.layout.get("container_root") or {}).get("fstype") or "")
+    return PathScope(path, SCOPE_CONTAINER, normalized, "/",
+                     f"container's own root{f' ({fstype})' if fstype else ''}")
+
+
+def path_values(parameters: Any) -> tuple[list[str], list[str]]:
+    """``(paths, unclassified)`` from a task's model-written parameters.
+
+    A value that is exactly one absolute path (a top-level string, a string inside a dict, an array element) is a
+    path. A string with whitespace that contains an absolute path (a command line) is unclassified: splitting it
+    would need the payload's own parsing."""
+    if isinstance(parameters, str):
+        stripped = parameters.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                return path_values(parsed)
+    paths: list[str] = []
+    unclassified: list[str] = []
+
+    def visit(value: Any) -> None:
+        if isinstance(value, Mapping):
+            for item in value.values():
+                visit(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                visit(item)
+        elif isinstance(value, str):
+            text = value.strip()
+            if text.startswith("/") and not any(ch.isspace() for ch in text):
+                paths.append(text)
+            elif " /" in f" {text}":
+                unclassified.append(text)
+
+    visit(parameters)
+    return paths, unclassified
+
+
+def card_block(callback_display_id: Any, parameters: Any, context: CallbackContext | None) -> str:
+    """Plain-text path scopes for an approval card, or "" when the callback has no context (cards for callbacks
+    with no observed layout or label are unchanged)."""
+    if context is None or not context.known:
+        return ""
+    paths, unclassified = path_values(parameters)
+    if not paths and not unclassified:
+        return ""
+    lines = [f"Path scope on callback {callback_display_id} (Sage context, not a check):"]
+    for path in list(dict.fromkeys(paths))[:_MAX_CARD_PATHS]:
+        scope = classify_path(path, context)
+        lines.append(f"  • {path} — {scope.text}")
+    for text in list(dict.fromkeys(unclassified))[:2]:
+        shown = text if len(text) <= 120 else text[:117] + "..."
+        lines.append(f"  • {shown} — unclassified: a command line; Sage does not label paths inside it")
+    return "\n".join(lines)
+
+
+def _callback_lines(context: CallbackContext) -> list[str]:
+    lines: list[str] = []
+    layout = context.layout
+    if layout is not None:
+        root = layout.get("container_root") or {}
+        lines.append(f"Callback {context.callback_display_id} — mount table from Mythic task "
+                     f"{context.task_display_id}: own root / is {root.get('fstype') or 'unknown'}.")
+        roots = [tree for tree in context.trees if tree.get("filesystem_root")]
+        others = [tree for tree in context.trees if not tree.get("filesystem_root")]
+        for tree in roots:
+            lines.append(f"  • {_tree_text(tree, context)}.")
+        if not roots:
+            lines.append("  • No other filesystem's root is mounted: no host tree is reachable through a mount.")
+        if others:
+            shown = ", ".join(str(tree.get("mount_point")) for tree in others[:_MAX_OTHER_MOUNTS])
+            more = f" and {len(others) - _MAX_OTHER_MOUNTS} more" if len(others) > _MAX_OTHER_MOUNTS else ""
+            lines.append(f"  • Single files or directories bound from {others[0].get('source')}: {shown}{more}.")
+        if layout.get("service_account_mount"):
+            lines.append(f"  • Kubernetes pod: service-account volume at {layout['service_account_mount']}.")
+        elif layout.get("pod"):
+            lines.append("  • Kubernetes pod: kubelet pod files are bound into this container.")
+    else:
+        lines.append(f"Callback {context.callback_display_id} — no mount table observed yet.")
+    if context.label_mount_point:
+        observed = any(tree.get("mount_point") == context.label_mount_point for tree in context.trees)
+        note = "" if observed or layout is None else " (not among the observed mounts)"
+        lines.append(f"  • Operator label: {context.label_mount_point} is the host root{note} — set by "
+                     f"{context.label_actor or 'an operator'}; an assertion, not task evidence.")
+    return lines
+
+
+def primer(context: CallbackContext) -> str:
+    """The compact Kubernetes primer for a callback whose mounts show a pod, or ""."""
+    layout = context.layout or {}
+    if not layout.get("pod"):
+        return ""
+    token_dir = layout.get("service_account_mount") or SERVICE_ACCOUNT_MOUNTS[0]
+    return (
+        f"Kubernetes pod on callback {context.callback_display_id}: the pod's service-account token is normally "
+        f"{token_dir}/token (namespace and ca.crt beside it). The API server is reached from the callback, at "
+        "https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT (read those variables with a Mythic task) or "
+        "https://kubernetes.default.svc. Every read is a Mythic task on this callback, never a connection from Sage; "
+        "the service account's RBAC decides what it may read, and nothing counts as read until a task's output "
+        "shows it. get_ttp_guidance covers container mounts, the pod token and the API."
+    )
+
+
+def render_section(contexts: Iterable[CallbackContext], *, max_chars: int = SECTION_MAX_CHARS) -> str:
+    """The per-call model section, or "" when no callback has context. Bounded in callbacks and characters."""
+    known = [context for context in contexts if context.known]
+    if not known:
+        return ""
+    known.sort(key=lambda context: context.callback_display_id)
+    shown = known[:SECTION_MAX_CALLBACKS]
+    lines = [SECTION_HEADER]
+    for context in shown:
+        lines.extend(_callback_lines(context))
+    if len(known) > len(shown):
+        lines.append(f"({len(known) - len(shown)} more callbacks with context not shown.)")
+    lines.append("A path under a mounted tree names that filesystem; the same path without the mount prefix is the "
+                 "callback's own file. Say which root every path you cite or propose belongs to. Callbacks not "
+                 "listed have no observed layout: the root of their paths is unknown.")
+    for context in shown:
+        text = primer(context)
+        if text:
+            lines.append(text)
+            break
+    block = "\n".join(lines)
+    if len(block) > max_chars:
+        block = block[: max_chars - 40].rstrip() + "\n[callback context truncated]"
+    return block

@@ -226,6 +226,7 @@ class Actor:
 SAGE_ACTOR = Actor(kind="sage")
 
 
+CALLBACK_CONTEXT_KINDS = ("mount_table", "label", "label_cleared")
 GOAL_KINDS = ("text", "each_prompt", "cleared")
 GOAL_SOURCES = ("operator", "auto", "migrated")
 
@@ -441,6 +442,27 @@ _SCHEMA = (
         BEGIN SELECT RAISE(ABORT, 'channel_goals is append-only'); END""",
     """CREATE TRIGGER IF NOT EXISTS channel_goals_append_only_delete BEFORE DELETE ON channel_goals
         BEGIN SELECT RAISE(ABORT, 'channel_goals is append-only'); END""",
+    # A callback's filesystem context (callback_context.py): the newest admitted mount table read on the callback
+    # (task_display_id names the Mythic task) and the newest operator label of its host root. Context, never an ESL
+    # row; append-only, keyed by the store operation (one Mythic operation lifetime) and callback display id.
+    """CREATE TABLE IF NOT EXISTS callback_context (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_id INTEGER NOT NULL,
+        callback_display_id INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('mount_table', 'label', 'label_cleared')),
+        task_display_id INTEGER,
+        payload TEXT NOT NULL DEFAULT '{}',
+        actor TEXT NOT NULL DEFAULT '',
+        actor_id TEXT NOT NULL DEFAULT '',
+        request_id TEXT NOT NULL DEFAULT '',
+        recorded_at TEXT NOT NULL,
+        CHECK ((kind = 'mount_table') = (task_display_id IS NOT NULL))
+    )""",
+    "CREATE INDEX IF NOT EXISTS callback_context_callback ON callback_context(operation_id, callback_display_id, kind, id)",
+    """CREATE TRIGGER IF NOT EXISTS callback_context_append_only_update BEFORE UPDATE ON callback_context
+        BEGIN SELECT RAISE(ABORT, 'callback_context is append-only'); END""",
+    """CREATE TRIGGER IF NOT EXISTS callback_context_append_only_delete BEFORE DELETE ON callback_context
+        BEGIN SELECT RAISE(ABORT, 'callback_context is append-only'); END""",
     "CREATE INDEX IF NOT EXISTS esl_observations_join ON esl_observations(operation_id, kind, join_state, id)",
     "CREATE INDEX IF NOT EXISTS esl_events_row ON esl_events(row_id, id)",
     """CREATE TRIGGER IF NOT EXISTS esl_events_append_only_update BEFORE UPDATE ON esl_events
@@ -1193,6 +1215,76 @@ class EngagementStore:
                 (int(mythic_operation_id), int(channel_id), int(after_id), max(1, int(limit))),
             ).fetchall()
         return [_goal_from_row(row) for row in rows]
+
+
+    def record_callback_context(
+        self,
+        binding: OperationBinding,
+        callback_display_id: int,
+        *,
+        kind: str,
+        payload: Mapping[str, Any] | None = None,
+        task_display_id: int | None = None,
+        actor: Actor | None = None,
+    ) -> dict | None:
+        """Append one callback-context record and return it; ``None`` when it would not change the context.
+
+        A mount table is kept only when its task is newer than the callback's newest stored mount table, so an older
+        task read later never replaces a newer layout. A label equal to the current one, or a clear with no label,
+        is not written."""
+        if kind not in CALLBACK_CONTEXT_KINDS:
+            raise ValueError(f"unsupported callback context record {kind!r}")
+        if (kind == "mount_table") != (task_display_id is not None):
+            raise ValueError("a mount table names its task, and only a mount table does")
+        text = _canonical(dict(payload or {}))
+        operation_id = int(binding.store_operation_id)
+        callback = int(callback_display_id)
+        with self._transaction(write=True) as connection:
+            if kind == "mount_table":
+                newest = connection.execute(
+                    "SELECT MAX(task_display_id) FROM callback_context WHERE operation_id = ? AND "
+                    "callback_display_id = ? AND kind = 'mount_table'", (operation_id, callback)).fetchone()[0]
+                if newest is not None and int(task_display_id) <= int(newest):
+                    return None
+            else:
+                current = connection.execute(
+                    "SELECT kind, payload FROM callback_context WHERE operation_id = ? AND callback_display_id = ? "
+                    "AND kind IN ('label', 'label_cleared') ORDER BY id DESC LIMIT 1", (operation_id, callback)
+                ).fetchone()
+                if kind == "label_cleared" and (current is None or current["kind"] == "label_cleared"):
+                    return None
+                if kind == "label" and current is not None and current["kind"] == "label" and current["payload"] == text:
+                    return None
+            cursor = connection.execute(
+                "INSERT INTO callback_context (operation_id, callback_display_id, kind, task_display_id, payload, "
+                "actor, actor_id, request_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (operation_id, callback, kind, task_display_id, text, str(getattr(actor, "name", "") or ""),
+                 str(getattr(actor, "actor_id", "") or ""), str(getattr(actor, "request_id", "") or ""), now_iso()),
+            )
+            row = connection.execute("SELECT * FROM callback_context WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return dict(row)
+
+    def callback_context_records(self, binding: OperationBinding) -> dict[int, dict[str, dict | None]]:
+        """``{callback display id: {"observation": newest mount table, "label": newest label or clear}}`` for the
+        bound operation. A store or table that does not exist yet means no context."""
+        if not self.path.exists():
+            return {}
+        with self._transaction(write=False) as connection:
+            if not _has_table(connection, "callback_context"):
+                return {}
+            rows = connection.execute(
+                "SELECT * FROM callback_context WHERE operation_id = ? ORDER BY id", (int(binding.store_operation_id),)
+            ).fetchall()
+        records: dict[int, dict[str, dict | None]] = {}
+        for row in rows:
+            entry = records.setdefault(int(row["callback_display_id"]), {"observation": None, "label": None})
+            if row["kind"] == "mount_table":
+                current = entry["observation"]
+                if current is None or int(row["task_display_id"]) > int(current["task_display_id"]):
+                    entry["observation"] = dict(row)
+            else:
+                entry["label"] = dict(row)
+        return records
 
 
 def _has_table(connection: sqlite3.Connection, name: str) -> bool:

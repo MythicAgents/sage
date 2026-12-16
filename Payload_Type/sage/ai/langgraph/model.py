@@ -76,6 +76,7 @@ from .operator_error import (
 from . import engagement_ledger
 from . import worker_outcome as _worker_outcome
 from . import catalog_binding as _catalog_binding
+from . import callback_context
 from . import foreign_route as _foreign_route
 from . import handoff_brief as _handoff_brief
 from . import step_bounds as _step_bounds
@@ -3237,6 +3238,7 @@ class _EngagementLedgerViewMiddleware(AgentMiddleware):
     async def awrap_model_call(self, request, handler):
         if self._agent_name == "Supervisor":
             await self._model._refresh_catalog_footholds()
+        await self._model._refresh_callback_context()
         return await handler(self._augment(request))
 
 
@@ -14331,6 +14333,10 @@ class Model:
         if candidates:
             found, reason = self._catalog_candidates(snapshot)
             block += "\n\n" + _catalog_binding.render(found, reason=reason)
+        context_view = getattr(client, "_callback_context_view", None)
+        context_block = context_view() if callable(context_view) else ""
+        if context_block:
+            block += "\n\n" + context_block
         return block, snapshot.revision
 
     def _engagement_ledger_view_for_call(self, agent_name: str, request: Any) -> tuple[str, int | None]:
@@ -14355,6 +14361,19 @@ class Model:
         """Whether `worker`'s step must bind a current catalog candidate, which then owns its targeting."""
         return (worker in _handoff_brief.TARGET_FACING_WORKERS and _needs_catalog_binding(brief)
                 and self._catalog_binding_active())
+
+    async def _refresh_callback_context(self) -> None:
+        """Admit new mount tables read on this operation's callbacks before a Supervisor or Mythic_Operator call
+        builds its view. Never blocks the call: a failure is kept on the client and shown in the view."""
+        refresh = getattr(getattr(self, "mythic_client", None), "_refresh_callback_context", None)
+        if not callable(refresh):
+            return
+        try:
+            await refresh()
+        except _COLLECTION_CONTROL_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.debug(f"callback context refresh failed (non-fatal): {type(exc).__name__}: {exc}")
 
     async def _refresh_catalog_footholds(self) -> None:
         """Re-read live footholds from Mythic before an ordinary supervised request derives catalog candidates (the
@@ -19052,6 +19071,10 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                     logger.debug(f"capability card plan render failed (non-fatal): {e}")
             elif str(action.get("name") or "") == "issue_task_and_waitfor_task_output":
                 try:
+                    blocks.append(self._issue_task_card_path_scope(args))
+                except Exception as e:
+                    logger.debug(f"issue-task card path scope render failed (non-fatal): {e}")
+                try:
                     blocks.append(self._issue_task_card_verification_text(args))
                 except Exception as e:
                     logger.debug(f"issue-task card verification render failed (non-fatal): {e}")
@@ -19060,6 +19083,15 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
                 except Exception as e:
                     logger.debug(f"issue-task card tool note render failed (non-fatal): {e}")
         return "\n\n".join(block for block in blocks if block)
+
+    def _issue_task_card_path_scope(self, args: dict[str, Any]) -> str:
+        """Which root each path in a proposed task names on its callback ("" when the callback has no context)."""
+        client = getattr(self, "mythic_client", None)
+        lookup = getattr(client, "_callback_context_for", None)
+        if not callable(lookup):
+            return ""
+        callback = args.get("callback_display_id")
+        return callback_context.card_block(callback, args.get("parameters"), lookup(callback))
 
     def _capability_card_plan_text(self, args: dict[str, Any]) -> str:
         """Render the planned inner-task sequence for an execute_capability card."""

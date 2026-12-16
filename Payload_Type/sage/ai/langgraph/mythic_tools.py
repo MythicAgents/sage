@@ -201,6 +201,17 @@ _TASK_RECORD_QUERY = (
     "status status_timestamp_processing status_timestamp_processed callback { display_id } "
     "responses(limit: 1) { id } " + _task_evidence.HANDLER_FIELDS + " } }"
 )
+# Completed tasks of the current operation that may have read a mount table, oldest first after a cursor (the global
+# task id). Selection by "mount" in the command or its parameters only limits the output reads; a task is admitted by
+# its output's shape (callback_context.parse_mountinfo), never by its command.
+_CALLBACK_CONTEXT_TASK_QUERY = (
+    "query SageCallbackContextTasks($operation_id: Int!, $after: Int!, $limit: Int!) { task(where: {operation_id: "
+    "{_eq: $operation_id}, id: {_gt: $after}, completed: {_eq: true}, _or: [{command_name: {_ilike: \"%mount%\"}}, "
+    "{display_params: {_ilike: \"%mount%\"}}, {original_params: {_ilike: \"%mount%\"}}]}, order_by: {id: asc}, "
+    "limit: $limit) { id display_id operation_id completed status status_timestamp_processing "
+    "status_timestamp_processed callback { display_id } " + _task_evidence.HANDLER_FIELDS + " } }"
+)
+_CALLBACK_CONTEXT_SCAN_LIMIT = 20
 # Mythic may still be running a completion function when the output wait returns; wait briefly for its verdict.
 _TASK_RECORD_SETTLE_ATTEMPTS = 4
 _TASK_RECORD_SETTLE_SECONDS = 0.5
@@ -22254,6 +22265,123 @@ class MythicTools:
                         logger.debug(f"Failed to decode base64 response_text for task output {item.get('id', 'unknown')}: {e}")
                         pass
         return resp, cache_hit
+
+    def _callback_context_binding(self):
+        """``(store, binding)`` for callback context, or ``(None, None)`` when no operation ledger is bound."""
+        try:
+            return self._ledger_store(), self._require_ledger_binding()
+        except Exception:
+            return None, None
+
+    async def _refresh_callback_context(self) -> None:
+        """Admit mount tables read on this operation's callbacks since the last scan (bounded, oldest first).
+
+        Runs before a model call's view is built. A failed read keeps the stored context and is reported in the view;
+        nothing here issues a task."""
+        if self.client is None:
+            return
+        operation_id = self._positive_operation_id()
+        store, binding = self._callback_context_binding()
+        if operation_id is None or store is None:
+            return
+        if binding.mythic_operation_id is not None and binding.mythic_operation_id != operation_id:
+            return
+        cursors = getattr(self, "_callback_context_cursor", None)
+        if not isinstance(cursors, dict):
+            cursors = self._callback_context_cursor = {}
+        after = int(cursors.get(binding.store_operation_id, 0))
+        try:
+            resp = await mythic.execute_custom_query(
+                mythic=self.client,
+                query=_CALLBACK_CONTEXT_TASK_QUERY,
+                variables={"operation_id": operation_id, "after": after, "limit": _CALLBACK_CONTEXT_SCAN_LIMIT},
+            )
+            rows = (resp or {}).get("task") if isinstance(resp, dict) else None
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict) or type(row.get("id")) is not int:
+                    continue
+                await self._admit_callback_mount_table(row, operation_id, store, binding)
+                after = max(after, row["id"])
+            cursors[binding.store_operation_id] = after
+            self._callback_context_error = ""
+        except _issuer_control_exceptions():
+            raise
+        except Exception as exc:
+            cursors[binding.store_operation_id] = after
+            self._callback_context_error = f"Mythic task records could not be read ({type(exc).__name__})"
+
+    async def _admit_callback_mount_table(self, record: dict, operation_id: int, store, binding) -> str:
+        """Record one completed task's mount table for its callback. Returns "" when recorded, else why not.
+
+        Admitted only from a terminal success on the current operation whose every output row names the same task,
+        operation and callback, and whose decoded output is one complete mountinfo table."""
+        try:
+            from . import callback_context
+        except ImportError:  # pragma: no cover
+            import callback_context  # type: ignore
+        task_display_id = record.get("display_id")
+        callback = record.get("callback") if isinstance(record.get("callback"), dict) else {}
+        callback_display_id = callback.get("display_id")
+        if type(task_display_id) is not int or type(callback_display_id) is not int:
+            return "the task record has no task or callback number"
+        if record.get("operation_id") != operation_id:
+            return "the task belongs to another operation"
+        rows, _cached = await self._task_output_rows(task_display_id)
+        rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        task_record = _task_evidence.task_record_from_row(record, has_output=bool(rows))
+        if _task_evidence.classify_task(task_record) != _task_evidence.TERMINAL_SUCCESS:
+            return "the task did not end in success"
+        for row in rows:
+            task = row.get("task") if isinstance(row.get("task"), dict) else {}
+            row_callback = task.get("callback") if isinstance(task.get("callback"), dict) else {}
+            if (task.get("display_id") != task_display_id or task.get("operation_id") != operation_id
+                    or row_callback.get("display_id") != callback_display_id):
+                return "an output row names another task, operation or callback"
+        chunks = [str(row.get("response_text") or "") for row in sorted(rows, key=lambda item: item.get("id") or 0)]
+        mounts = callback_context.parse_mountinfo("".join(chunks)) or callback_context.parse_mountinfo("\n".join(chunks))
+        if mounts is None:
+            return "the output is not a mount table"
+        store.record_callback_context(binding, callback_display_id, kind="mount_table",
+                                      task_display_id=task_display_id,
+                                      payload=callback_context.layout_from_mounts(mounts))
+        return ""
+
+    def _callback_contexts(self) -> list:
+        """Every callback of the bound operation that has context (a mount table or a label)."""
+        try:
+            from . import callback_context
+        except ImportError:  # pragma: no cover
+            import callback_context  # type: ignore
+        store, binding = self._callback_context_binding()
+        if store is None:
+            return []
+        records = store.callback_context_records(binding)
+        return [callback_context.context_from_records(callback, entry.get("observation"), entry.get("label"))
+                for callback, entry in sorted(records.items())]
+
+    def _callback_context_for(self, callback_display_id: Any):
+        """One callback's context, or ``None`` when it has none."""
+        try:
+            wanted = int(callback_display_id)
+        except (TypeError, ValueError):
+            return None
+        return next((context for context in self._callback_contexts() if context.callback_display_id == wanted), None)
+
+    def _callback_context_view(self) -> str:
+        """The per-call model section ("" when no callback has context). Never raises."""
+        try:
+            from . import callback_context
+        except ImportError:  # pragma: no cover
+            import callback_context  # type: ignore
+        try:
+            block = callback_context.render_section(self._callback_contexts())
+        except Exception as exc:
+            return f"{callback_context.SECTION_HEADER}\nUNAVAILABLE for this call ({type(exc).__name__}): the root " \
+                   "of a callback's paths is unknown."
+        error = getattr(self, "_callback_context_error", "")
+        if block and error:
+            block += f"\nThe latest scan for new mount tables failed: {error}. Shown context may be older."
+        return block
 
     @tool_safety(TOOL_SAFETY_READ_ONLY)
     async def get_all_task_output_by_task_id(self, task_id: Annotated[int, "The Mythic task ID to retrieve output for"]) -> str:
