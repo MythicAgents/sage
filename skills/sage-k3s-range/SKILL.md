@@ -100,7 +100,7 @@ precondition (including a target pod replaced since the ACL step), 4 a failed ch
 snapshot must be listed in [`ludus/poseidon-kubernetes/snapshots.json`](../../ludus/poseidon-kubernetes/snapshots.json)
 with the `--layout` given; the registry also holds the role, manifest and K3s digests the snapshot was built from,
 the target pod UID and the ACL digest, so a checkout whose fixture source changed is refused until new snapshots
-are built and registered (the cairn snapshot registry page is the human copy).
+are built and registered (a private registry document holds the human-readable copy).
 
 ```bash
 .venv/bin/python skills/sage-k3s-range/scripts/k3s_fixture.py readiness --range-id <bound-id> --layout host-mounted --snapshot poseidon-host-mounted-v1 --operation <fresh-operation> --payload-file <private-payload> --c2-file <private-c2> --capacity-sample <capacity.jsonl> --record <new.json>
