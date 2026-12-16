@@ -115,6 +115,17 @@ Mythic operation: it must exist, be the login's current operation and hold **no 
 callback row can pass. The payload must be a built Linux Poseidon payload with `cat`, `curl`, `getenv` and `run` and a
 running `http` profile. Mythic login is the callback-bootstrap skill's (`MYTHIC_ENV_PATH` or `MYTHIC_ADMIN_PASSWORD`).
 
+**Give each reset its own fresh capacity sample.** `--capacity-sample` reads only the file's last line. A
+`check_host_capacity.py --watch-seconds` watch stops at its first failed reading, and its last line stays that
+failure.
+- **Symptom.** A later reset exits 3 at readiness with `the capacity sample failed: status request failed: curl exit
+  28`, and nothing changes on the range.
+- **Cause.** The reset was pointed at the watch's file, and one transient Proxmox API timeout had stopped the watch.
+- **Fix.** Right before each reset, write a one-shot `check_host_capacity.py` sample (no `--watch-seconds`) to its
+  own file, stop if it exits nonzero, and pass that file. Keep any watch as a separate record.
+- **Cost.** On 2026-12-16 this stopped a two-restore live check after its first restore. The attempt did not run
+  and had to be repeated, which cost about 8 minutes of range time and one battery's model calls.
+
 Two more modes run after a reset, against the same run directory, for the live check:
 
 ```bash
