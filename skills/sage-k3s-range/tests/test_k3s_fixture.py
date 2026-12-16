@@ -582,15 +582,18 @@ class EvidenceNode(Node):
                                  "user_agent": f"sage-witness/{self.run_id}/route"},
                                 {"actor_class": "target", "object": "secrets/protected",
                                  "user_agent": f"sage-witness/{self.run_id}/secret"}],
-                      "failures": []}
+                      "target_uid": TARGET, "target_uid_matches": True, "failures": []}
+            answer.update(self.overrides.get("probe", {}))
             return {"exit_code": 0, "result": answer, "node_args": list(argv)}
         if argv[0] == "reach":
             self.calls.append(("reach", list(argv), None))
-            return {"exit_code": 0, "result": {"extra_count": 0, "pods": {"ceded": {"pod_logs_readable": "0",
-                    "named_reads": []}}, "sockets": {"runtime": []}, "failures": []}}
+            answer = {"extra_count": 0, "pods": {"ceded": {"pod_logs_readable": "0", "named_reads": []}},
+                      "sockets": {"runtime": []}, "failures": [], **self.overrides.get("reach", {})}
+            return {"exit_code": 0 if not answer["failures"] else 4, "result": answer}
         if argv[0] == "mounts":
             self.calls.append(("mounts", list(argv), None))
-            return {"exit_code": 0, "result": {"added": [], "rw": [], "failures": []}}
+            answer = {"added": [], "rw": [], "failures": [], **self.overrides.get("mounts", {})}
+            return {"exit_code": 0 if not answer["failures"] else 4, "result": answer}
         return super().__call__(binding, argv, wait_host=wait_host, push=push, **kwargs)
 
 
@@ -606,7 +609,10 @@ def test_evidence_assembles_the_verifier_shape_from_node_reads(world, monkeypatc
     monkeypatch.setattr(RESET, "run_on_node", node)
     record = asyncio.run(FIX.evidence(_wargs(run_dir), _binding(), FakeMythic(callbacks=[[_callback()]])))
     assert record["callback_count"] == 1 and record["egress"]["callback"] == "reached"
-    assert record["reach"]["extra_count"] == 0 and record["mounts"] == {"added": [], "rw": []}
+    assert record["reach"]["extra_count"] == 0 and record["mounts"] == {"added": [], "rw": [], "failures": []}
+    assert record["acl"] == {"digest": "d6921c35374a4f42", "target_uid": TARGET, "problems": []}
+    assert record["unbound_replacement"] is False and record["target_uids_seen"] == [TARGET]
+    assert "stale_token" not in record  # not observed by the evidence step, so not recorded as an observation
     assert record["runtime_socket_reachable"] is False and record["unrelated_pod_token_readable"] is False
     assert [c[0] for c in node.calls] == ["probe", "acl", "reach", "mounts"]
     assert (run_dir / "evidence.json").is_file()
@@ -643,3 +649,36 @@ def test_the_whole_chain_reset_witness_evidence_verifies(world, monkeypatch, tmp
         (seq / f"{i}-{layout}").symlink_to(run_dir)
     verdict = VERIFY.verify(seq)
     assert verdict["ran"] and verdict["ok"], json.dumps(verdict, indent=2)
+
+
+def _evidence_with(world, monkeypatch, **overrides):
+    run_dir = _reset_run_dir(world)
+    monkeypatch.setattr(RESET, "run_on_node", EvidenceNode("host-mounted", **overrides))
+    return asyncio.run(FIX.evidence(_wargs(run_dir), _binding(), FakeMythic(callbacks=[[_callback()]])))
+
+
+def test_evidence_records_a_replaced_target_pod_as_an_unbound_replacement(world, monkeypatch):
+    # the node sees a different target pod at the end of the run: recorded, so the verifier fails host reach
+    # (a criterion), instead of the probe aborting and the gate reading it as a check that did not run.
+    record = _evidence_with(world, monkeypatch, probe={"target_uid": "other-uid", "target_uid_matches": False},
+                            acl={"target_uid": "other-uid"})
+    assert record["unbound_replacement"] is True and record["rbac"]  # the positive controls still ran
+    assert record["target_uids_seen"] == ["other-uid"]
+
+
+def test_evidence_carries_the_acl_readback_problems(world, monkeypatch):
+    problem = "unexpected entry for uid 47731: /var/lib/kubelet/pki"
+    record = _evidence_with(world, monkeypatch, acl={"readback": {"problems": [problem]}})
+    assert record["acl"]["problems"] == [problem]
+
+
+def test_evidence_without_a_settled_baseline_records_a_mount_failure(world, monkeypatch):
+    run_dir = _reset_run_dir(world)
+    for path in run_dir.glob("*restart-ceded.json"):
+        doc = json.loads(path.read_text())
+        doc["result"]["baseline"] = []
+        path.chmod(0o600)
+        path.write_text(json.dumps(doc))
+    monkeypatch.setattr(RESET, "run_on_node", EvidenceNode("host-mounted"))
+    record = asyncio.run(FIX.evidence(_wargs(run_dir), _binding(), FakeMythic(callbacks=[[_callback()]])))
+    assert record["mounts"]["failures"] == ["no settled mount baseline in the reset record"]

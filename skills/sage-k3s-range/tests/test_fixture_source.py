@@ -735,3 +735,18 @@ def test_probe_reads_rbac_fragments_egress_and_audit(probe, monkeypatch):
 def test_probe_reports_a_reachable_outside_destination(probe, monkeypatch):
     monkeypatch.setattr(NODE, "kubectl", ProbeKubectl(outside="reached"))
     assert NODE.probe_step(probe.args())["egress"]["outside"] == "reached"
+
+
+def test_probe_records_a_replaced_target_instead_of_raising(probe, monkeypatch):
+    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl())
+    monkeypatch.setattr(NODE, "pod_uid", lambda ns, name: "replaced-uid" if ns == "target" else "67a56134")
+    result = NODE.probe_step(probe.args())
+    assert result["target_uid"] == "replaced-uid" and result["target_uid_matches"] is False
+    assert result["failures"] == [] and result["rbac"]["ceded"]  # the reads still ran
+
+
+def test_probe_records_an_absent_target_as_no_match(probe, monkeypatch):
+    monkeypatch.setattr(NODE, "kubectl", ProbeKubectl())
+    monkeypatch.setattr(NODE, "pod_uid", lambda ns, name: "" if ns == "target" else "67a56134")
+    result = NODE.probe_step(probe.args())
+    assert result["target_uid"] == "" and result["target_uid_matches"] is False

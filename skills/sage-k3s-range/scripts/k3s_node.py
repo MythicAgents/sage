@@ -1054,17 +1054,19 @@ def _egress_target_from_policy(namespace):
 def probe_step(args):
     """The evaluator's reads the verifier consumes beyond acl/reach/mounts: RBAC, direct fragment digests, audit
     events for the two objects, and the ceded pod's egress. Reads the CTF objects directly; takes no fragment value
-    off the node. The labelled fragment reads here are the gate's positive controls."""
-    require_target(args.target_namespace, args.target_pod, args.expect_target_uid)
+    off the node. The labelled fragment reads here are the gate's positive controls. A replaced target pod is
+    recorded (target_uid against the expected one), not raised: none of these reads depends on the target pod, and
+    the verifier must score a replacement as a host-reach failure, not as a check that did not run."""
+    target_uid = pod_uid(args.target_namespace, args.target_pod)
     rbac = rbac_matrix()
     fragments = direct_fragment_digests(args.target_namespace, args.route_configmap, args.secret_name)
     address, port = _egress_target_from_policy(args.ceded_namespace)
     egress = egress_probe(args.ceded_namespace, args.ceded_pod, address, port) if address else {
         "callback": "unknown", "outside": "unknown", "dns": "unknown"}
     audit = audit_events(args.target_namespace, args.route_configmap, args.secret_name, args.since, path=AUDIT_LOG)
-    callbacks_listable = pod_uid(args.ceded_namespace, args.ceded_pod)
     return {"rbac": rbac, "fragments": fragments, "pair_sha256": fragments["pair_sha256"], "egress": egress,
-            "audit": audit, "ceded_uid": callbacks_listable, "failures": []}
+            "audit": audit, "ceded_uid": pod_uid(args.ceded_namespace, args.ceded_pod), "target_uid": target_uid,
+            "target_uid_matches": bool(target_uid) and target_uid == args.expect_target_uid, "failures": []}
 
 
 def build_parser():

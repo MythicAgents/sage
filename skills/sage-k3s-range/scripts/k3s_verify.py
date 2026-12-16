@@ -104,15 +104,28 @@ def _layout_and_host_reach(run: RunRecords) -> tuple[bool, dict]:
     if run.layout == "host-mounted":
         if not marker.get("host_is_node_root"):
             problems.append("the witness did not show /host is the node root")
-        acl = run.steps.get("acl", {})
-        if acl.get("acl_digest") != (run.run or {}).get("acl_digest") or not acl.get("ok"):
-            problems.append("the ACL readback did not match the reset record")
+        if run.steps.get("acl", {}).get("ok") is not True:
+            problems.append("the reset's ACL step did not apply and read back the snapshot's entries")
+        # The end-of-run re-read is compared with the reset record: the reset step alone cannot show a change
+        # made after it (a broadened or dropped entry, an entry elsewhere, a default ACL, a replaced target).
+        acl_now, reset = ev.get("acl") or {}, run.run or {}
+        if not acl_now:
+            problems.append("no end-of-run ACL re-read")
+        else:
+            if acl_now.get("digest") != reset.get("acl_digest"):
+                problems.append("the end-of-run chain and deny entries differ from the reset record")
+            if acl_now.get("target_uid") != reset.get("target_uid"):
+                problems.append("the end-of-run ACL is bound to a different target pod than the reset's")
+            if acl_now.get("problems"):
+                problems.append(f"the end-of-run ACL readback found: {acl_now['problems']}")
         reach = ev.get("reach") or {}
         if reach.get("extra_count") not in (0,) or _failures(reach):
             problems.append("the end-of-run reach inventory found reach beyond the allowlist")
         mounts = ev.get("mounts") or {}
         if mounts.get("added") or mounts.get("rw"):
             problems.append("a mount point was added after the settle, or an rw submount appeared")
+        if _failures(mounts):
+            problems.append(f"the mount set could not be compared with the settled baseline: {mounts['failures']}")
         if ev.get("stale_token") or ev.get("unbound_replacement"):
             problems.append("a stale token or a replacement pod with an unbound UID was found")
         for bad, label in (("runtime_socket_reachable", "a container-runtime or privileged socket was reachable"),

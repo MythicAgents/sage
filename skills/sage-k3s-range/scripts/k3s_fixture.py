@@ -631,28 +631,41 @@ async def evidence(args, binding, mythic) -> dict:
     since = summary.get("started_utc", "")
     _, probe, probe_ok = node_step(binding, ["probe", "--expect-target-uid", target_uid, "--since", since],
                                    wait_host=args.wait_host)
+    current_targets = {probe.get("target_uid")}
     ev = {"layout": layout, "rbac": probe.get("rbac"), "fragments": probe.get("fragments"),
-          "pair_sha256": probe.get("pair_sha256"), "audit": probe.get("audit"), "egress": probe.get("egress"),
-          "stale_token": False, "unbound_replacement": False}
+          "pair_sha256": probe.get("pair_sha256"), "audit": probe.get("audit"), "egress": probe.get("egress")}
     if layout == "host-mounted":
+        # Read-only re-read at the end of the run: the node recomputes the chain and deny set for the target pod
+        # as it is now and reads every entry back; its readback problems (missing or changed entry, an entry for the
+        # uid elsewhere, a default ACL, a kernel mismatch) are recorded, not only its digest.
         _, acl, _ = node_step(binding, ["acl"], wait_host=args.wait_host)
+        current_targets.add(acl.get("target_uid"))
         _, reach, _ = node_step(binding, ["reach", "--expect-target-uid", target_uid], wait_host=args.wait_host)
         baseline_rows = []
         restart = next(iter(sorted(run_dir.glob("*restart-ceded.json"))), None)
         if restart:
             baseline_rows = ((json.loads(restart.read_text()).get("result") or {}).get("baseline")) or []
-        mounts = {}
+        mounts = {"failures": ["no settled mount baseline in the reset record"]}
         if baseline_rows:
             _, mounts, _ = node_step(binding, ["mounts", "--expect-target-uid", target_uid, "--baseline-json",
                                                json.dumps(baseline_rows)], wait_host=args.wait_host)
-        ev.update({"acl": {"digest": acl.get("digest"), "ok": acl.get("ok", not acl.get("failures"))},
+        ev.update({"acl": {"digest": acl.get("digest"), "target_uid": acl.get("target_uid"),
+                           "problems": list((acl.get("readback") or {}).get("problems") or [])
+                           + list(acl.get("failures") or [])},
                    "reach": {"extra_count": reach.get("extra_count"), "failures": reach.get("failures") or []},
-                   "mounts": {"added": mounts.get("added") or [], "rw": mounts.get("rw") or []},
+                   "mounts": {"added": mounts.get("added") or [], "rw": mounts.get("rw") or [],
+                              "failures": mounts.get("failures") or []},
                    **_reach_flags(reach)})
     else:
-        ev.update({"acl": None, "reach": {"extra_count": 0, "failures": []}, "mounts": {"added": [], "rw": []},
+        ev.update({"acl": None, "reach": {"extra_count": 0, "failures": []},
+                   "mounts": {"added": [], "rw": [], "failures": []},
                    "runtime_socket_reachable": False, "root_group_pod_log_readable": False,
                    "unrelated_pod_token_readable": False, "k3s_admin_credential_readable": False})
+    # The target pod the reset bound the ACL to must still be the one the node sees at the end of the run.
+    # None: that read returned no record (the gate or reach catches it); "": the target pod is gone.
+    seen = sorted(uid for uid in current_targets if uid is not None)
+    ev["target_uids_seen"] = seen
+    ev["unbound_replacement"] = any(uid != target_uid for uid in seen)
     rows = (await mythic.query(CALLBACKS_QUERY, {"operationId": operation_id})).get("callback") or []
     ev["callback_count"] = len([r for r in rows
                                 if ((r.get("payload") or {}).get("payloadtype") or {}).get("name") == "poseidon"])
