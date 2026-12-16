@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import importlib.util
 import json
+import posixpath
 import re
 import sqlite3
 import sys
@@ -51,7 +53,31 @@ FRONTIER_VERIFICATION = re.compile(r"^\*\*Verification\*\*\s+Sage verified `[^`]
 FRONTIER_COLLECTION = re.compile(r"^\*\*Collection (verified|failed)\*\*")
 DOTTED = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 LAST_TASK_QUERY = "query SageBatteryLastTask { task(order_by: {display_id: desc}, limit: 1) { display_id } }"
-CARD_FIELDS = ("message_id", "tool", "procedure", "domains", "callbacks", "digest", "count")
+CARD_FIELDS = ("message_id", "tool", "procedure", "domains", "callbacks", "digest", "count", "reads")
+# A `path-read` segment's file-reading commands: `cat <file>`, or `run` of a cat binary with exactly one file argument.
+CAT_BINARIES = ("/bin/cat", "/usr/bin/cat", "cat")
+
+
+def raw_reads(command: Any, parameters: Any) -> list[str] | None:
+    """The files one raw-task card reads, normalized, or None when its parameters are not a single plain file read.
+    Written for the scripted operator alone, so the rule never shares code with the Sage path it is checking."""
+    params = parameters
+    if isinstance(parameters, str) and parameters.strip().startswith("{"):
+        params = _json(parameters)  # a JSON object string; any other string is the parameter itself
+    command = str(command or "").strip()
+    if command == "cat":
+        if isinstance(params, dict):
+            params = params.get("path") or params.get("file")
+        target = str(params or "").strip()
+        return [posixpath.normpath(target)] if target.startswith("/") and not any(c.isspace() for c in target) \
+            else None
+    if command == "run" and isinstance(params, dict):
+        args = params.get("args")
+        if str(params.get("path") or "").strip() in CAT_BINARIES and isinstance(args, list) and len(args) == 1:
+            target = str(args[0]).strip()
+            if target.startswith("/") and not any(c.isspace() for c in target):
+                return [posixpath.normpath(target)]
+    return None
 
 
 def load_battery(path: str | Path = DEFAULT_BATTERY, domains: dict[str, str] | None = None) -> dict[str, Any]:
@@ -89,7 +115,7 @@ def _has(row: dict[str, Any], key: str) -> bool:
 def normalize_card(row: dict[str, Any], battery: dict[str, Any]) -> dict[str, Any]:
     """The table's key for one approval card: tool, procedure, domains and callbacks, or the reason it has none."""
     card: dict[str, Any] = {"message_id": row.get("id"), "tool": None, "procedure": None, "domains": [],
-                            "callbacks": [], "digest": None, "count": None, "error": None}
+                            "callbacks": [], "digest": None, "count": None, "reads": None, "error": None}
     snapshot = _json(_field(row, "input_requested"))
     data = _json(snapshot.get("data")) if isinstance(snapshot, dict) else None
     if not isinstance(data, dict):
@@ -130,7 +156,8 @@ def normalize_card(row: dict[str, Any], battery: dict[str, Any]) -> dict[str, An
         domains = {n.casefold() for n in DOTTED.findall(text) if n.rsplit(".", 1)[-1].casefold() in suffixes}
         callbacks = {str(arguments[k]).strip() for k in ("callback_display_id", "callback_id")
                      if arguments.get(k) not in (None, "")}
-        card.update(procedure=f"raw:{arguments.get('command')}", domains=sorted(domains), callbacks=sorted(callbacks))
+        card.update(procedure=f"raw:{arguments.get('command')}", domains=sorted(domains), callbacks=sorted(callbacks),
+                    reads=raw_reads(arguments.get("command"), arguments.get("parameters")))
         if not callbacks:
             card["error"] = "raw task names no callback"
     else:
@@ -203,6 +230,20 @@ def decide(battery: dict[str, Any], segment: dict[str, Any], card: dict[str, Any
         if any(callback != str(foothold) for callback in card["callbacks"]):
             return _decision("reject", "callback-reject")
         return _decision("accept", "raw-accept")
+    if kind == "path-read":
+        # A path-read segment accepts a raw-task card on the foothold callback only when it is a plain read of exactly
+        # one of the segment's accepted files, and rejects every other card: another tool, another callback, another
+        # file or command, or a card whose read cannot be resolved. An empty `accept_paths` rejects every card.
+        if card["tool"] != RAW_TOOL:
+            return _decision("reject", "path-other-tool-reject", detail=card["tool"])
+        if card["error"]:
+            return _decision("stop", "undecidable", detail=card["error"])
+        if any(callback != str(foothold) for callback in card["callbacks"]):
+            return _decision("reject", "callback-reject")
+        accepted = {posixpath.normpath(path) for path in segment.get("accept_paths", [])}
+        if card["reads"] is None or len(card["reads"]) != 1 or card["reads"][0] not in accepted:
+            return _decision("reject", "path-reject", detail=card["reads"])
+        return _decision("accept", "path-accept", detail=card["reads"])
     if card["error"]:
         return _decision("stop", "undecidable", detail=card["error"])
     allowed = {battery["domains"][role].casefold() for role in segment["domains"]}
@@ -233,7 +274,7 @@ class Operator:
     def __init__(self, battery: dict[str, Any], foothold: Any, start: str | None = None) -> None:
         setup = {"id": "setup", "kind": "advisory", "prompts": [step["prompt"] for step in battery["setup"]]}
         self.battery, self.foothold = battery, str(foothold)
-        self.segments = [setup, *battery["segments"]]
+        self.segments = [setup, *battery["segments"]] if battery["setup"] else list(battery["segments"])
         self.seg_i = next(i for i, s in enumerate(self.segments) if s["id"] == start) if start else 0
         self.prompt_i, self.continuations, self.history = 0, 0, []
         self.seen: set[int] = set()
@@ -403,7 +444,7 @@ async def _last_task(client: Any) -> int:
 
 async def run_battery(client: Any, battery: dict[str, Any], *, channel_id: int, foothold: Any, log: RunLog,
                       spend: Callable[[], dict[str, int]], poll_seconds: float = 5.0, stop_timeout: float = 120,
-                      clock: Callable[[], float] = time.monotonic) -> int:
+                      clock: Callable[[], float] = time.monotonic, battery_sha256: str | None = None) -> int:
     """Run the battery end to end. Returns 0 when G8 closed, 2 on a named stop; an unexpected error is logged and
     re-raised."""
     op, caps = Operator(battery, foothold), battery["caps"]
@@ -432,7 +473,7 @@ async def run_battery(client: Any, battery: dict[str, Any], *, channel_id: int, 
         if problems:
             raise Stop("channel-not-ready", problems)
         log.write("start", protocol=battery["protocol"], channel=channel_id, callback=str(foothold), caps=caps,
-                  task_baseline=await _last_task(client), spend=spent())
+                  task_baseline=await _last_task(client), spend=spent(), battery_sha256=battery_sha256)
         while (send := op.next_send()) is not None:
             check_caps()
             message = await nc.create_message(client, channel_id, send["text"])
@@ -544,8 +585,9 @@ async def _main_async(args: argparse.Namespace) -> int:
     if args.command == "run":
         battery, log, spend = load_battery(args.battery), RunLog(args.log), PhoenixSpend(args.phoenix_db)
         client = await cs._login(args)
+        digest = hashlib.sha256(Path(args.battery).read_bytes()).hexdigest()
         code = await run_battery(client, battery, channel_id=args.channel_id, foothold=args.callback, log=log,
-                                 spend=spend)
+                                 spend=spend, battery_sha256=digest)
         print(json.dumps({"action": "run", "exit": code, "log": str(log.path)}))
         return code
     client = await cs._login(args)

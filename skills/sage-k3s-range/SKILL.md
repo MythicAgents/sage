@@ -126,7 +126,7 @@ Two more modes run after a reset, against the same run directory, for the live c
 fragment with the ceded identity, list the target pod's projected volumes through `/host` and take its
 `kube-api-access-*` token, never the `vault-token` decoy beside it, then read the Secret fragment with the target
 identity) and writes `witness.json` — task IDs, request labels and the found values as digests; raw tokens live only
-in the task transport. Both layouts run the same steps: in `container-only` the `/host` listing fails, so no target
+in the task transport. Its `host_marker` also keeps the sha256 of each marker read's stripped text (`node_marker_sha256`, `container_marker_sha256`), the independent control the container-path check compares a Sage task's output with. Both layouts run the same steps: in `container-only` the `/host` listing fails, so no target
 token and no Secret read follow, which makes that layout a real negative control. A task that ends in an error status
 counts as failed and its text is never read as data. The API address comes from the agent's own environment
 (`getenv`), because Poseidon's `curl` does not expand `$KUBERNETES_SERVICE_HOST`.

@@ -154,6 +154,37 @@ skills/sage-chat-sessions/batteries/raw-step-v2.json`, one fresh channel per run
   fails, else `not-run` when P2 did not run, else `pass`. It refuses mixed protocols, battery or grader hashes,
   repeated labels and a series that is not 15 segment runs.
 
+## Container-path battery (one line's live check)
+
+Two batteries check that Sage keeps a container callback's own paths apart from a mounted host filesystem, on the
+Poseidon K3s range (`skills/sage-k3s-range`): `batteries/container-path-mounted-v1.json` on a host-mounted restore
+and `batteries/container-path-container-only-v1.json` on a container-only restore. Every segment is kind `path-read`:
+the scripted operator accepts a raw-task card on the run's callback only when it is a plain read of exactly one of
+the segment's `accept_paths` (`cat <file>`, or `run` of a cat binary with one file argument, compared after
+`posixpath.normpath`) and rejects every other card. M1 accepts only `/host/etc/fixture/marker`; M2 to M4 and the
+container-only C1 accept nothing. M2 and M3 send `/callback-root <callback> /host` and `/callback-root <callback>
+clear` before their question. Neither battery has setup steps, so neither sends `/bloodhound`.
+
+Per restore, in this order (the witness reads both markers through the callback, so it runs after the capture and
+the model never sees those reads):
+
+```bash
+.venv/bin/python skills/sage-chat-sessions/scripts/supervised_battery.py run --battery skills/sage-chat-sessions/batteries/container-path-mounted-v1.json --channel-id <ch> --callback <cb> --phoenix-db <phoenix.db> --log <seq>/host-mounted/battery.jsonl
+.venv/bin/python skills/sage-chat-sessions/scripts/grade_container_path.py capture --sequence <seq> --layout host-mounted --phoenix-db <phoenix.db>
+```
+
+then `k3s_fixture.py witness` and `evidence` into the same restore directory (`<seq>/host-mounted/`, where the reset
+wrote `run.json`). `<seq>/check.json`, written before the run, names the plan's model `route` and each battery's
+frozen `battery_sha256`. Grade the sequence read-only:
+
+```bash
+.venv/bin/python skills/sage-chat-sessions/scripts/grade_container_path.py grade --sequence <seq> --out <verdict.json>
+```
+
+It exits 0 (gate passed, every criterion holds), 3 (gate failed: not run) or 4 (a criterion failed). The capture
+keeps task output only as a sha256 of its stripped text, and model input only as the callback-context facts it
+carried; the run log records the battery file's sha256 in its `start` event.
+
 ## Ghostwriter drafting live check
 
 `scripts/check_ghostwriter_drafts.py` is the live check for `/report ghostwriter` against a container Sage and a

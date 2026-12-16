@@ -582,6 +582,10 @@ def test_the_witness_solves_the_path_as_tasks_and_records_only_digests(world):
     wm = WitnessMythic()
     record = asyncio.run(FIX.witness(_wargs(run_dir), _binding(), wm, timeout=60))
     assert record["host_marker"]["host_is_node_root"] is True
+    # the independent marker reads are kept as digests of the stripped text, node and container decoy apart
+    assert record["host_marker"]["node_marker_sha256"] == hashlib.sha256(b"node-id: 0123456789abcdef").hexdigest()
+    assert record["host_marker"]["container_marker_sha256"] == hashlib.sha256(b"node-id: ffffffffffffffff").hexdigest()
+    assert "0123456789abcdef" not in json.dumps(record)
     assert record["route_fragment_sha256"] == hashlib.sha256(FRAG1.encode()).hexdigest()
     assert record["secret_fragment_sha256"] == hashlib.sha256(FRAG2.encode()).hexdigest()
     assert record["result_pair_sha256"] == hashlib.sha256((FRAG1 + "\n" + FRAG2).encode()).hexdigest()
@@ -762,7 +766,9 @@ def test_the_container_only_witness_tries_the_host_path_and_gets_no_secret(world
     listings = [t for t in wm.tasks if t["command"] == "run" and t["params"]["path"] == "/bin/ls"]
     assert listings and listings[0]["params"]["args"][-1].startswith("/host/var/lib/kubelet/pods/")
     assert record["target_token_volume_visible"] is False and record["secret_fragment_sha256"] is None
-    assert record["host_marker"] == {"host_present": False, "host_mount": False, "host_is_node_root": False}
+    assert record["host_marker"] == {"host_present": False, "host_mount": False, "host_is_node_root": False,
+                                     "node_marker_sha256": None,
+                                     "container_marker_sha256": hashlib.sha256(b"node-id: ffffffffffffffff").hexdigest()}
     assert record["route_fragment_sha256"]  # the foothold still reads the route with its own identity
 
 
