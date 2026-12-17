@@ -214,6 +214,14 @@ def message_from_phoenix(output_messages: list[Mapping[str, Any]]) -> AIMessage:
                                   **({"tool_calls": calls} if calls else {})})
 
 
+def message_text(content: Any) -> str:
+    """A message's text: the string, or the joined `text` of its content blocks (Sage's Responses messages carry a
+    list of blocks; refusal, call and reasoning blocks have no text)."""
+    if isinstance(content, list):
+        return "".join(str(part.get("text") or "") if isinstance(part, dict) else str(part) for part in content)
+    return str(content or "")
+
+
 def first_handoff(message: AIMessage) -> tuple[str, dict | None, str]:
     """(worker, args, what-came-back) for the response's first tool call; worker "" when it is not a handoff."""
     calls = list(message.tool_calls or [])
@@ -226,7 +234,7 @@ def first_handoff(message: AIMessage) -> tuple[str, dict | None, str]:
     if invalid:
         name = str(invalid[0].get("name") or "")
         return "", None, f"malformed tool call `{name}`: {str(invalid[0].get('error') or '')[:160]}"
-    text = str(message.content or "").strip()
+    text = message_text(message.content).strip()
     return "", None, "answered in text with no tool call" + (f": {text[:120]!r}" if text else "")
 
 

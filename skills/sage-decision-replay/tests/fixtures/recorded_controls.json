@@ -1,6 +1,6 @@
 {
  "controls": {
-  "control-gemma-g5": {
+  "control-gemma": {
    "chat": "3",
    "folder": "reset-20261201-1631",
    "llm_span": {
@@ -160,7 +160,7 @@
     }
    ]
   },
-  "control-sonnet-g5": {
+  "control-sonnet": {
    "chat": "3",
    "folder": "reset-20261129-2004",
    "llm_span": {
@@ -478,5 +478,5 @@
    ]
   }
  },
- "provenance": "The two G5 control decisions (Sonnet 4.6 context, Gemma 4 31B context): Supervisor LLM span, the list_callbacks TOOL span before it, and the request's decision-record events, from Sage runtime archives; host, user, domain and GPO names renamed; the Supervisor prompt body and earlier turns omitted (the turn-authority suffix, the ledger view with its candidate section and the operator input kept)."
+ "provenance": "The two control decisions (Sonnet 4.6 context, Gemma 4 31B context): Supervisor LLM span, the list_callbacks TOOL span before it, and the request's decision-record events, from Sage runtime archives; host, user, domain and GPO names renamed; the Supervisor prompt body and earlier turns omitted (the turn-authority suffix, the ledger view with its candidate section and the operator input kept)."
 }

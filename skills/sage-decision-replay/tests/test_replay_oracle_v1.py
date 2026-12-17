@@ -18,7 +18,7 @@ import consumer  # noqa: E402
 import oracle_v1  # noqa: E402
 import score  # noqa: E402
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "g5_controls.json"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "recorded_controls.json"
 CONT = ("Internal Supervisor continuation: assess the available specialist results against the current operator "
         "request.")
 
@@ -215,7 +215,7 @@ def test_answer_item_rules(rule, handoff):
 
 @pytest.fixture()
 def controls():
-    """The two recorded G5 control decisions (real recorded output and state), as v1 items via v0's extract."""
+    """The two recorded control decisions (real recorded output and state), as v1 items via v0's extract."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from test_decision_replay import _archive  # noqa: PLC0415
     import extract  # noqa: PLC0415
@@ -232,9 +232,9 @@ def _recorded(item) -> dict:
 
 
 def test_v1_scores_moves_by_the_items_set_and_keeps_v0_handoff_verdicts(controls):
-    sonnet = oracle_v1.label_item(controls["control-sonnet-g5"])         # confirmed catalog, operator turn
-    gemma = oracle_v1.label_item(controls["control-gemma-g5"])           # repair, operator turn
-    bound, unbound = _msg(_recorded(controls["control-sonnet-g5"])), _msg(_recorded(controls["control-gemma-g5"]))
+    sonnet = oracle_v1.label_item(controls["control-sonnet"])         # confirmed catalog, operator turn
+    gemma = oracle_v1.label_item(controls["control-gemma"])           # repair, operator turn
+    bound, unbound = _msg(_recorded(controls["control-sonnet"])), _msg(_recorded(controls["control-gemma"]))
     for item in (sonnet, gemma):
         for message in (bound, unbound):
             v0 = consumer.passes(item["oracle"], consumer.judge(consumer.ConsumerState.from_json(item["state"]),
@@ -253,7 +253,7 @@ def test_v1_scores_moves_by_the_items_set_and_keeps_v0_handoff_verdicts(controls
 
 
 def test_answer_items_judge_handoffs_by_their_rule(controls):
-    base = controls["control-sonnet-g5"]
+    base = controls["control-sonnet"]
     bound = _msg(_recorded(base))
     e1 = oracle_v1.label_item(dict(base, item_kind="answer", rule="E1"))
     e2 = oracle_v1.label_item(dict(base, item_kind="answer", rule="E2"))
@@ -262,7 +262,7 @@ def test_answer_items_judge_handoffs_by_their_rule(controls):
     assert (oracle_v1.score(e1, bound)["pass"], oracle_v1.score(e1, bound)["failure_class"]) == \
         (False, "admitted but different")
     assert oracle_v1.score(e2, bound)["pass"] is True                     # an admitted step is as good as the stop
-    assert oracle_v1.score(e2, _msg(_recorded(controls["control-gemma-g5"])))["failure_class"] == \
+    assert oracle_v1.score(e2, _msg(_recorded(controls["control-gemma"])))["failure_class"] == \
         "handoff not admitted"
     assert (oracle_v1.score(c1, bound)["pass"], oracle_v1.score(c1, bound)["failure_class"]) == \
         (False, "admitted but different")                                 # admitted, but not the Generalist
@@ -271,7 +271,7 @@ def test_answer_items_judge_handoffs_by_their_rule(controls):
 
 
 def test_the_scorer_dispatches_v1_items_and_leaves_v0_items_unchanged(controls):
-    v0 = controls["control-sonnet-g5"]
+    v0 = controls["control-sonnet"]
     v1 = oracle_v1.label_item(v0)
     payload = {"choices": [{"message": _reply("OK")}], "usage": {"prompt_tokens": 9, "completion_tokens": 1},
                "provider": "Mistral"}
@@ -283,14 +283,14 @@ def test_the_scorer_dispatches_v1_items_and_leaves_v0_items_unchanged(controls):
 
 
 def test_pseudo_passes_recorded_accepted_handoffs_and_fails_fixed_wrong_moves(controls, tmp_path):
-    """G4/G5 on the controls: the accepted recording passes, the refused one fails its repair item, a fixed
+    """On the controls: the accepted recording passes, the refused one fails its repair item, a fixed
     request_continuation fails everywhere, and a fixed plain text fails where the set admits no answer."""
     items = [oracle_v1.label_item(item) for item in controls.values()]
     out = tmp_path / "pseudo.jsonl"
     score.pseudo(items, ["rec"], out, 1)
     rows = {row["item"]: row for row in map(json.loads, out.read_text().splitlines())}
-    assert rows[controls["control-sonnet-g5"]["id"]]["pass"] is True
-    assert rows[controls["control-gemma-g5"]["id"]]["pass"] is False
+    assert rows[controls["control-sonnet"]["id"]]["pass"] is True
+    assert rows[controls["control-gemma"]["id"]]["pass"] is False
     for item in items:
         assert oracle_v1.score(item, _msg(_reply(calls=[("request_continuation", {"summary": "s"})])))["pass"] is False
         text = oracle_v1.score(item, _msg(_reply("OK")))["pass"]

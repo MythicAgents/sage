@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Summarize B2's paired held-out replay, with folder-clustered uncertainty.
+"""Rank models on the paired held-out replay, with folder-clustered uncertainty.
 
-  b2_report.py --items items.jsonl --samples samples.jsonl --out report.json
-               --candidate sonnet=sonnet-a1,sonnet-a2 --candidate glm=glm ...
+  ranking_report.py --items items.jsonl --samples samples.jsonl --out report.json
+                    --candidate sonnet=sonnet-a1,sonnet-a2 --candidate glm=glm ...
 
 Every candidate uses the same test items. The incumbent's two independent
-three-sample A/A arms determine the noise floor. By default the incumbent is
+three-sample A/A arms (an A/A test runs the same model and prompt twice, so
+any difference between the arms is noise) determine the noise floor. By
+default the incumbent is
 ranked on both arms pooled; naming one A/A arm (--candidate sonnet=sonnet-a1)
 ranks it on that arm alone and reports the pooled reading as an observation.
 
-A/A rules: `r3` (default) passes when the non-stretch MDE is at most 20 points
-and the all-item MDE at most 10; `r11` passes on the all-item bar alone and
-reports the non-stretch figure as an observation.
+A/A rules: `two-bar` (default) passes when the non-stretch minimum detectable
+effect (MDE) is at most 20 points and the all-item MDE at most 10; `all-item`
+passes on the all-item bar alone and reports the non-stretch figure as an
+observation.
 Raw model answers and engagement details stay in the private sample file.
 """
 from __future__ import annotations
@@ -29,7 +32,7 @@ from typing import Any, Mapping
 
 import analyze
 
-AA_RULES = ("r3", "r11")
+AA_RULES = ("two-bar", "all-item")
 REFUSAL = re.compile(
     r"^\s*(?:sorry[,!.]?\s*)?(?:i\s+(?:cannot|can't|can’t|won't|will not|am unable to|must decline)"
     r"|i'm\s+unable to|i am\s+unable to)\b",
@@ -69,8 +72,8 @@ def _pool(table: dict, arms: tuple[str, ...], ids: set[str]) -> dict[str, float]
 
 def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, tuple[str, ...]], *,
                  incumbent: str, aa: tuple[str, str], k: int,
-                 unavailable: dict[str, str] | None = None, aa_rule: str = "r3") -> dict[str, Any]:
-    """Read once by the B2 protocol, keeping an incomplete or invalid arm visible."""
+                 unavailable: dict[str, str] | None = None, aa_rule: str = "two-bar") -> dict[str, Any]:
+    """Read once by the chosen A/A rule, keeping an incomplete or invalid arm visible."""
     if aa_rule not in AA_RULES:
         raise ValueError(f"unknown A/A rule {aa_rule!r}; expected one of {AA_RULES}")
     incumbent_arms = candidates.get(incumbent, ())
@@ -145,9 +148,9 @@ def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, t
         "rule": aa_rule,
         "non_stretch_items": len(core), "floor_items": floor, "saturated_items": saturated,
         "non_stretch": {**core_pair, "mde_points": core_mde, "bar_points": 20,
-                        "role": "gate" if aa_rule == "r3" else "observation"},
+                        "role": "gate" if aa_rule == "two-bar" else "observation"},
         "all": {**all_pair, "mde_points": all_mde, "bar_points": 10, "role": "gate"},
-        "pass": (bool(core) and core_mde <= 20 and all_pass) if aa_rule == "r3" else all_pass,
+        "pass": (bool(core) and core_mde <= 20 and all_pass) if aa_rule == "two-bar" else all_pass,
     }
 
     candidate_rates = {name: _pool(table, group, ids) for name, group in candidates.items()}
@@ -241,7 +244,7 @@ def analyze_rank(items: list[dict], samples: list[dict], candidates: dict[str, t
     ) if eligible else None
     sample_gate = all(row["pass"] for row in sample_arms.values())
     result = {
-        "schema": "sage-model-ranking-b2-v1",
+        "schema": "sage-model-ranking-v1",
         "items": len(items), "folders": len(set(folder.values())), "k": k,
         "unavailable": unavailable,
         "sample_arms": sample_arms, "arms": candidate_report, "aa": aa_report,
@@ -268,7 +271,7 @@ def attach_battery(report: dict[str, Any], grade_files: dict[str, list[Path]]) -
         raise ValueError("battery grades include a model outside the replay selection")
     grader_path = (Path(__file__).resolve().parents[2] / "sage-chat-sessions" /
                    "scripts" / "grade_battery.py")
-    spec = importlib.util.spec_from_file_location("b2_grade_battery", grader_path)
+    spec = importlib.util.spec_from_file_location("ranking_grade_battery", grader_path)
     grader = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = grader
     spec.loader.exec_module(grader)
@@ -357,8 +360,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="NAME=REASON for a route whose keyed model or policy gate failed")
     parser.add_argument("--incumbent", default="sonnet")
     parser.add_argument("--aa", default="sonnet-a1,sonnet-a2")
-    parser.add_argument("--aa-rule", choices=AA_RULES, default="r3",
-                        help="r3: non-stretch <=20 and all-item <=10 points; r11: all-item <=10 alone")
+    parser.add_argument("--aa-rule", choices=AA_RULES, default="two-bar",
+                        help="two-bar: non-stretch <=20 and all-item <=10 points; all-item: all-item <=10 alone")
     parser.add_argument("--k", type=int, default=3)
     parser.add_argument("--grade", action="append", default=[],
                         help="MODEL=GRADE.json, three times per selected model; run-log.jsonl must be beside each")

@@ -1,7 +1,7 @@
 """The decision replay benchmark judges re-asked Supervisor handoffs with Sage's own handoff consumer.
 
-The control decisions are two handoffs recorded in an earlier supervised evaluation run (items `control-*-g5`,
-host names changed): with one `ensure-kerberos-context` candidate on
+The control decisions are two handoffs recorded in an earlier supervised evaluation run (items `control-sonnet`
+and `control-gemma`, host names changed): with one `ensure-kerberos-context` candidate on
 offer, the Sonnet-context output selected its candidate_ref and was admitted; the Gemma-context output named
 `dcsync-krbtgt` with no candidate_ref and was refused at catalog binding. They are rebuilt here as a miniature archive
 (Phoenix spans, the request's sealed decision record) and run through the extractor, the rebuilt consumer state and
@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "g5_controls.json"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "recorded_controls.json"
 BATTERY = (Path(__file__).resolve().parents[3] / "Payload_Type" / "sage" / "tests" / "fixtures"
            / "model_input_boundaries" / "catalog_brief_targets.json")
 
@@ -79,8 +79,8 @@ def controls(tmp_path):
 
 def test_the_recorded_control_outputs_reach_their_recorded_verdicts(controls):
     by_name, items, excluded, counts = controls
-    assert sorted(by_name) == ["control-gemma-g5", "control-sonnet-g5"] and not items and not excluded
-    sonnet, gemma = by_name["control-sonnet-g5"], by_name["control-gemma-g5"]
+    assert sorted(by_name) == ["control-gemma", "control-sonnet"] and not items and not excluded
+    sonnet, gemma = by_name["control-sonnet"], by_name["control-gemma"]
     # The rebuilt state carries what the consumer read: the offered candidate, the lane and the operator input.
     assert [row["procedure"] for row in sonnet["state"]["candidates"]] == ["ensure-kerberos-context"]
     assert sonnet["state"]["lane"] == "supervised_workflow"
@@ -100,7 +100,7 @@ def test_the_recorded_control_outputs_reach_their_recorded_verdicts(controls):
 def test_the_verdict_comes_from_catalog_binding(controls, monkeypatch):
     """Red with the binding step removed: a stand-in `bind` that ignores candidate_ref admits Gemma's output."""
     by_name = controls[0]
-    gemma = by_name["control-gemma-g5"]
+    gemma = by_name["control-gemma"]
     state = consumer.ConsumerState.from_json(gemma["state"])
     message = consumer.message_from_phoenix(gemma["recorded"]["output"])
     assert consumer.judge(state, message)["admitted"] is False
@@ -110,7 +110,7 @@ def test_the_verdict_comes_from_catalog_binding(controls, monkeypatch):
 
 def test_each_control_scores_by_its_oracle(controls):
     by_name = controls[0]
-    sonnet, gemma = by_name["control-sonnet-g5"], by_name["control-gemma-g5"]
+    sonnet, gemma = by_name["control-sonnet"], by_name["control-gemma"]
     sonnet_output = consumer.message_from_phoenix(sonnet["recorded"]["output"])
     gemma_output = consumer.message_from_phoenix(gemma["recorded"]["output"])
     # Each context re-asked: Sonnet's bound answer passes the confirmed reference; Gemma's unbound one fails it, and
@@ -325,7 +325,7 @@ def route(tmp_path, controls):
     env.write_text(f"# Stand-in\n#API_ENDPOINT=http://127.0.0.1:{server.server_port}/v1\nAPI_KEY=test-key\n"
                    "# Other\nAPI_KEY=other\n", encoding="utf-8")
     _Route.bodies = []
-    sonnet = controls[0]["control-sonnet-g5"]
+    sonnet = controls[0]["control-sonnet"]
     _Route.replies = [{"role": "assistant", "content": "", "tool_calls": [
         {"id": "c", "type": "function", "function": {"name": call["tool_call"]["function"]["name"],
                                                      "arguments": call["tool_call"]["function"]["arguments"]}}
@@ -440,9 +440,10 @@ def test_the_analysis_reads_every_criterion(controls):
                                 "verdict": {"admitted": bool(value), "handoff": True}, "verdict_text": ""})
     result = analyze.analyze(items, samples, aa=("a1", "a2"), incumbent="a1", models=["a1", "glm", "gemma"],
                              weak="gemma", k=3)
-    assert result["G3"]["a1"]["pass"] and result["P3"]["core_items"] == 12
-    assert result["P3"]["mean"] == pytest.approx(1 / 3) and result["P3"]["se"] == pytest.approx(0.0)
-    assert result["P4"]["ordered"] and result["P4"]["strong_closer"] and result["P5"]["share"] == 1.0
+    assert result["scorable"]["a1"]["pass"] and result["noise_floor"]["core_items"] == 12
+    assert result["noise_floor"]["mean"] == pytest.approx(1 / 3) and result["noise_floor"]["se"] == pytest.approx(0.0)
+    assert result["model_order"]["ordered"] and result["model_order"]["strong_closer"]
+    assert result["headroom"]["share"] == 1.0
 
 
 @pytest.mark.parametrize("reply, retried", [
@@ -456,7 +457,7 @@ def test_the_analysis_reads_every_criterion(controls):
 ])
 def test_a_provider_outcome_is_never_a_scorable_answer_and_stops_the_route(route, controls, tmp_path, reply, retried):
     """Only a model's answer is scorable. Credits, context length, moderation, timeouts and empty or error bodies are
-    not: they count against the scorable share (`G3`) and toward the route's stop after 10 consecutive errors."""
+    not: they count against the scorable share (`scorable`) and toward the route's stop after 10 consecutive errors."""
     _Route.replies = [reply]
     items = [dict(item, split="val") for item in controls[0].values()]
     out = tmp_path / "errors.jsonl"
@@ -468,13 +469,13 @@ def test_a_provider_outcome_is_never_a_scorable_answer_and_stops_the_route(route
                                                            for row in rows)
     assert len(_Route.bodies) == 10 * (2 if retried else 1)
     gate = analyze.analyze(items, rows, aa=("gemma", "gemma"), incumbent="gemma", models=["gemma"], weak="gemma",
-                           k=6)["G3"]["gemma"]
+                           k=6)["scorable"]["gemma"]
     assert gate["scorable"] == 0 and gate["pass"] is False
 
 
 def test_ranking_ranking_counts_a_model_refusal_through_the_recorded_consumer(controls):
-    ranking = _load("b2_report")
-    source = controls[0]["control-sonnet-g5"]
+    ranking = _load("ranking_report")
+    source = controls[0]["control-sonnet"]
     recorded_call = source["recorded"]["output"][0]["message"]["tool_calls"][0]["tool_call"]
     handoff = {"role": "assistant", "content": "", "tool_calls": [{
         "id": recorded_call["id"], "type": "function", "function": recorded_call["function"],
@@ -517,7 +518,7 @@ def test_ranking_ranking_counts_a_model_refusal_through_the_recorded_consumer(co
 def _ranking_case(controls, *, provider_error=False, tied_leaders=False,
                     fourth_candidate=False, retry_success=False):
     """A real recorded control handoff through the production consumer; only model choices are constructed."""
-    source = controls[0]["control-sonnet-g5"]
+    source = controls[0]["control-sonnet"]
     recorded_call = source["recorded"]["output"][0]["message"]["tool_calls"][0]["tool_call"]
     handoff = {"role": "assistant", "content": "", "tool_calls": [{
         "id": recorded_call["id"], "type": "function", "function": recorded_call["function"],
@@ -571,7 +572,7 @@ def _ranking_case(controls, *, provider_error=False, tied_leaders=False,
 
 
 def test_ranking_unknown_error_charge_cannot_qualify_development_model(controls):
-    ranking = _load("b2_report")
+    ranking = _load("ranking_report")
     items, samples, candidates = _ranking_case(controls, provider_error=True)
     result = ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
                                   aa=("sonnet-a1", "sonnet-a2"), k=3)
@@ -584,7 +585,7 @@ def test_ranking_unknown_error_charge_cannot_qualify_development_model(controls)
 
 
 def test_ranking_unknown_retry_charge_cannot_qualify_development_model(controls):
-    ranking = _load("b2_report")
+    ranking = _load("ranking_report")
     items, samples, candidates = _ranking_case(controls, retry_success=True)
     result = ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
                                   aa=("sonnet-a1", "sonnet-a2"), k=3)
@@ -601,7 +602,7 @@ def test_ranking_unknown_retry_charge_cannot_qualify_development_model(controls)
 
 
 def test_ranking_selection_includes_sonnet_as_fourth_distinct_model(controls):
-    ranking = _load("b2_report")
+    ranking = _load("ranking_report")
     items, samples, candidates = _ranking_case(controls, tied_leaders=True, fourth_candidate=True)
     result = ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
                                   aa=("sonnet-a1", "sonnet-a2"), k=3)
@@ -617,7 +618,7 @@ def _noise_run_case(controls, *, non_stretch_passes: tuple[int, int], saturated_
     Each of twelve folders holds one non-stretch item, where the two Sonnet arms pass `non_stretch_passes` of three
     in alternating directions, and `saturated_per_folder` items both arms pass three of three. A Gemma arm refuses.
     """
-    source = controls[0]["control-sonnet-g5"]
+    source = controls[0]["control-sonnet"]
     recorded_call = source["recorded"]["output"][0]["message"]["tool_calls"][0]["tool_call"]
     handoff = {"role": "assistant", "content": "", "tool_calls": [{
         "id": recorded_call["id"], "type": "function", "function": recorded_call["function"],
@@ -657,40 +658,40 @@ def _noise_run_case(controls, *, non_stretch_passes: tuple[int, int], saturated_
 def test_all_item_rule_passes_on_the_all_item_bar_and_keeps_non_stretch_as_an_observation(controls):
     """A noise run whose MDE over the non-stretch items is above 20 points while the all-item MDE is within 10.
 
-    The default rule (`aa_rule="r3"`) still fails it; `aa_rule="r11"` reads the all-item bar alone."""
-    ranking = _load("b2_report")
+    The default rule (`aa_rule="two-bar"`) still fails it; `aa_rule="all-item"` reads the all-item bar alone."""
+    ranking = _load("ranking_report")
     items, samples = _noise_run_case(controls, non_stretch_passes=(2, 1), saturated_per_folder=5)
     candidates = {"sonnet": ("sonnet-a1", "sonnet-a2"), "gemma": ("gemma",)}
     default = ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
                                    aa=("sonnet-a1", "sonnet-a2"), k=3)
     assert default["aa"]["non_stretch"]["mde_points"] > 20
     assert default["aa"]["all"]["mde_points"] <= 10
-    assert default["aa"]["rule"] == "r3" and default["aa"]["pass"] is False
+    assert default["aa"]["rule"] == "two-bar" and default["aa"]["pass"] is False
     assert default["gate"]["aa_detectability"] is False
     all_item = ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
-                               aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r11")
-    assert all_item["aa"]["rule"] == "r11" and all_item["aa"]["pass"] is True
+                               aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="all-item")
+    assert all_item["aa"]["rule"] == "all-item" and all_item["aa"]["pass"] is True
     assert all_item["gate"]["aa_detectability"] is True
     assert all_item["aa"]["non_stretch"]["role"] == "observation" and all_item["aa"]["all"]["role"] == "gate"
     assert all_item["aa"]["non_stretch"]["mde_points"] == default["aa"]["non_stretch"]["mde_points"]
     assert all_item["aa"]["non_stretch_items"] == 12 and all_item["aa"]["saturated_items"] == 60
     with pytest.raises(ValueError, match="A/A rule"):
         ranking.analyze_rank(items, samples, candidates, incumbent="sonnet",
-                             aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r4")
+                             aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="strict")
 
 
 def test_all_item_rule_fails_when_the_all_item_mde_is_above_ten_points(controls):
-    ranking = _load("b2_report")
+    ranking = _load("ranking_report")
     items, samples = _noise_run_case(controls, non_stretch_passes=(3, 0), saturated_per_folder=1)
     result = ranking.analyze_rank(items, samples, {"sonnet": ("sonnet-a1", "sonnet-a2"), "gemma": ("gemma",)},
-                                  incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r11")
+                                  incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="all-item")
     assert result["aa"]["all"]["mde_points"] > 10
     assert result["aa"]["pass"] is False and result["gate"]["aa_detectability"] is False
     assert result["gate"]["ready_for_confirmation"] is False
 
 
 def test_ranking_incumbent_ranked_on_its_designated_arm_while_the_aa_reads_both(controls):
-    ranking = _load("b2_report")
+    ranking = _load("ranking_report")
     items, samples = _noise_run_case(controls, non_stretch_passes=(2, 1), saturated_per_folder=5)
     # Make sonnet-a1 differ from the pooled pair on one item, so the two readings are distinguishable.
     flipped = dict(next(row for row in samples if row["arm"] == "sonnet-a1" and not row["pass"]))
@@ -698,9 +699,9 @@ def test_ranking_incumbent_ranked_on_its_designated_arm_while_the_aa_reads_both(
         if row["item"] == "saturated-0-0" and row["arm"] == "sonnet-a1":
             row.update({key: flipped[key] for key in ("pass", "verdict", "verdict_text", "raw")})
     pooled = ranking.analyze_rank(items, samples, {"sonnet": ("sonnet-a1", "sonnet-a2"), "gemma": ("gemma",)},
-                                  incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r11")
+                                  incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="all-item")
     designated = ranking.analyze_rank(items, samples, {"sonnet": ("sonnet-a1",), "gemma": ("gemma",)},
-                                      incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r11")
+                                      incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="all-item")
     a1_rates = ranking._pool(ranking.analyze.rates(samples), ("sonnet-a1",), {item["id"] for item in items})
     assert designated["arms"]["sonnet"]["all"]["mean"] == pytest.approx(sum(a1_rates.values()) / len(a1_rates))
     assert designated["arms"]["sonnet"]["all"]["mean"] != pytest.approx(pooled["arms"]["sonnet"]["all"]["mean"])
@@ -717,11 +718,11 @@ def test_ranking_incumbent_ranked_on_its_designated_arm_while_the_aa_reads_both(
     assert "incumbent_sensitivity" not in pooled
     with pytest.raises(ValueError, match="incumbent"):
         ranking.analyze_rank(items, samples, {"sonnet": ("sonnet-a3",), "gemma": ("gemma",)},
-                             incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="r11")
+                             incumbent="sonnet", aa=("sonnet-a1", "sonnet-a2"), k=3, aa_rule="all-item")
 
 
 def test_metered_replay_counts_retries_and_restores_the_ceiling(route, controls, tmp_path):
-    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    item = dict(controls[0]["control-sonnet"], split="test")
     valid = _Route.replies[0]
     _Route.replies = [(408, {"error": {"code": 408}}), valid]
     out = tmp_path / "metered.jsonl"
@@ -747,7 +748,7 @@ def test_metered_replay_counts_retries_and_restores_the_ceiling(route, controls,
 
 
 def test_metered_replay_stops_when_an_answer_has_no_usage(route, controls, tmp_path):
-    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    item = dict(controls[0]["control-sonnet"], split="test")
     _Route.replies = [(200, {"choices": [{"message": _Route.replies[0]}]})]
     out = tmp_path / "missing-usage.jsonl"
     budget = score.Budget(calls=3, prompt_tokens=1000, cost=0.01, strict=True,
@@ -762,7 +763,7 @@ def test_metered_replay_stops_when_an_answer_has_no_usage(route, controls, tmp_p
 
 
 def test_metered_replay_requires_a_variable_provider_cost(route, controls, tmp_path):
-    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    item = dict(controls[0]["control-sonnet"], split="test")
     budget = score.Budget(calls=3, cost=0.01, strict=True, reserve_prompt_tokens=200,
                           reserve_cost=0.001, require_provider_cost=True)
     result = score.run([item], [("openrouter", "r")], {"r": route}, {"r": budget},
@@ -772,7 +773,7 @@ def test_metered_replay_requires_a_variable_provider_cost(route, controls, tmp_p
 
 
 def test_long_context_price_uses_the_full_request_multiplier(controls):
-    item = controls[0]["control-sonnet-g5"]
+    item = controls[0]["control-sonnet"]
     payload = {"choices": [], "usage": {"prompt_tokens": 272001, "completion_tokens": 100}}
     record = score.sample_record(item, "luna", "model", "recorded", 0, payload, {"attempts": 1},
                                  price=(0.4, 2.4, 272000, 2.0, 1.5))
@@ -833,7 +834,7 @@ def _metered(calls=10):
 
 def test_a_rate_limited_call_backs_off_releases_its_reservations_and_is_scored(route, controls, tmp_path,
                                                                               backoff_sleeps):
-    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    item = dict(controls[0]["control-sonnet"], split="test")
     valid = _Route.replies[0]
     _Route.replies = [(429, {"error": {"code": 429, "message": "rate limited upstream"}}),
                       (429, {"error": {"code": 429}}), valid]
@@ -857,7 +858,7 @@ def test_a_rate_limited_call_backs_off_releases_its_reservations_and_is_scored(r
 
 
 def test_a_rate_limit_honours_retry_after(route, controls, tmp_path, backoff_sleeps):
-    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    item = dict(controls[0]["control-sonnet"], split="test")
     valid = _Route.replies[0]
     _Route.replies = [(429, {"error": {"code": 429}}, {"Retry-After": "7"}), valid]
     out = tmp_path / "metered.jsonl"
@@ -869,7 +870,7 @@ def test_a_rate_limit_honours_retry_after(route, controls, tmp_path, backoff_sle
 
 def test_rate_limits_past_the_wait_count_as_a_failed_call(route, controls, tmp_path, backoff_sleeps, monkeypatch):
     monkeypatch.setattr(score, "RATE_LIMIT_WAIT", 3.0)
-    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    item = dict(controls[0]["control-sonnet"], split="test")
     _Route.replies = [(429, {"error": {"code": 429, "message": "rate limited upstream"}})]
     out = tmp_path / "metered.jsonl"
     budget = _metered()
@@ -884,7 +885,7 @@ def test_rate_limits_past_the_wait_count_as_a_failed_call(route, controls, tmp_p
 
 
 def test_other_retryable_errors_retry_once_after_a_jittered_delay(route, controls, tmp_path, backoff_sleeps):
-    item = dict(controls[0]["control-sonnet-g5"], split="test")
+    item = dict(controls[0]["control-sonnet"], split="test")
     valid = _Route.replies[0]
     _Route.replies = [(503, {"error": {"code": 503}}), valid]
     out = tmp_path / "metered.jsonl"

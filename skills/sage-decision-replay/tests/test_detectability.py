@@ -20,7 +20,7 @@ import build_v1  # noqa: E402
 import detectability  # noqa: E402
 import oracle_v1  # noqa: E402
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "g5_controls.json"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "recorded_controls.json"
 IDENTITY = {"model": "m", "provider_pin": "p/fp8", "served_by": "P", "prompt": "inc.md"}
 
 

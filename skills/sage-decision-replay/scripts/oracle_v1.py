@@ -12,7 +12,7 @@ A response's move is classified here (`move_of`) from the response alone:
 
 Labels (`handoff_labels`, `answer_labels`) read only the item: its recorded input, consumer state, v0 oracle and lane,
 or, for an answer item, the rule its build assigned from the run's records. They never read a sample. Each label names
-its rule ID and basis (`evidence` or `rule`) from the plan's tables. `score` judges one response: a handoff through
+its rule ID and basis (`evidence` or `rule`) from `RULES`. `score` judges one response: a handoff through
 `consumer.judge` (unchanged) and `consumer.passes` (rule H) or admission (E2, C1); an answer or read by its label.
 Nothing is left out of the denominator: a move the item does not admit is a failure with its own class.
 """
@@ -85,10 +85,7 @@ def answer_args_error(args: Mapping[str, Any]) -> str:
     return ""
 
 
-def _text(content: Any) -> str:
-    if isinstance(content, list):
-        return "".join(str(part.get("text") or "") if isinstance(part, dict) else str(part) for part in content)
-    return str(content or "")
+_text = consumer.message_text
 
 
 def move_of(message: Any) -> dict[str, Any]:
@@ -219,7 +216,7 @@ def read_labels(item: Mapping[str, Any]) -> dict[str, dict]:
 
 
 def handoff_labels(item: Mapping[str, Any]) -> dict[str, dict]:
-    """The plan's handoff-item table, in the order that reproduces its measured counts."""
+    """The handoff-item rules, in the order that reproduces their measured label counts."""
     oracle = item.get("oracle") or {}
     kind, reference = oracle.get("kind"), oracle.get("reference") or {}
     if item.get("worker") == "Generalist":

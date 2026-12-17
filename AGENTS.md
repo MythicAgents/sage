@@ -164,8 +164,11 @@ not after every edit, and rerun only the affected test files after a test-only f
 | Development evaluation and trajectory | `Payload_Type/sage/ai/hillclimb/`, `Payload_Type/sage/evals/`, `Payload_Type/sage/ai/trajectory/` |
 | Tests and operator tools | `Payload_Type/sage/tests/`, `skills/` |
 
-Public files must be committable as-is: no personal paths, private model pins, maintainer tooling, or instructions
-to read files absent from a clone. Runtime must not import development evaluation/range/operator packages.
+Public files must be committable as-is: no personal paths, private model pins, maintainer tooling, instructions
+to read files absent from a clone, or internal planning names (step, gate, revision, session or tracker codes).
+Name files, tests, flags and outputs by what they do, and define a standard term (such as "A/A test") where it
+first appears, so a reader with only a clone can tell what each file is for. Runtime must not import development
+evaluation/range/operator packages.
 Reusable tools belong under `skills/`, not private planning directories.
 
 Keep durable private contracts, decisions, transcripts, rejected/accepted evidence, and handoffs under

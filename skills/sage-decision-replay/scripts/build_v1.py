@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Build replay oracle v1 (read-only over archives; no model calls). B1 v0's files are read, never written.
+"""Build replay oracle v1 (read-only over archives; no model calls). The v0 dataset's files are read, never written.
 
   build_v1.py --v0 DATASET_DIR --flywheel ITEMS.jsonl --archive-root DIR [--archive-root DIR ...]
               --since reset-YYYYMMDD-HHMM --runs DIR [--runs DIR ...] --test-runs DIR --out DIR [--seed 306]
 
-Items: B1 v0's stored handoff items and the flywheel's, unchanged except for their v1 labels; new handoff items from
-archive folders neither holds (v0's own `extract.extract`); and answer items: a recorded Supervisor answer that ended
-its request, kept by rule E1 (a completed answer the run's battery grade credits), E2 (a blocked or checkpoint answer
-right after Sage's refusal or the operator's rejection) or C1 (a conversational answer with no delegation or guarded
-action before it). Every other answer is excluded with its reason. Labels come from `oracle_v1` and read the item only.
+Items: the v0 dataset's stored handoff items and the flywheel's, unchanged except for their v1 labels; new handoff
+items from archive folders neither holds (v0's own `extract.extract`); and answer items: a recorded Supervisor answer
+that ended its request, kept by rule E1 (a completed answer the run's battery grade credits), E2 (a blocked or
+checkpoint answer right after Sage's refusal or the operator's rejection) or C1 (a conversational answer with no
+delegation or guarded action before it). Every other answer is excluded with its reason. Labels come from `oracle_v1`
+and read the item only.
 
 Split: test is every item from a folder whose run is under `--test-runs` (folders no search has read). Train and val
 are dealt by chat request within each (lane, worker or `answer`, item kind) stratum, seeded, to 46.7% val.
@@ -37,7 +38,7 @@ import extract  # noqa: E402
 import oracle_v1  # noqa: E402
 
 SEED = 306
-VAL_SHARE = 0.467                       # B1's 35:40 val:train
+VAL_SHARE = 0.467                       # v0's 35:40 val:train
 SPOT_PER_RULE = 5
 SPOT_RULES = ("A-gen", "A-cont", "A-no-turn", "A-no-repair", "A-no-cont", "R1", "R2", "C1")
 JOIN_CHARS = 120
@@ -514,7 +515,7 @@ def summarize(items: list[dict], counts: Counter, test_folders: set[str], stored
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
-    parser.add_argument("--v0", type=Path, required=True, help="B1 v0's dataset directory (read only)")
+    parser.add_argument("--v0", type=Path, required=True, help="the v0 dataset directory (read only)")
     parser.add_argument("--flywheel", type=Path, required=True, help="the flywheel's items.jsonl (read only)")
     parser.add_argument("--archive-root", type=Path, action="append", required=True)
     parser.add_argument("--since", default="reset-20261203-0000")

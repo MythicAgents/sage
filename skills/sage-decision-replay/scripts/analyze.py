@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read a decision replay attempt by the plan's pre-written rule.
+"""Read a decision replay attempt by a rule written before the run.
 
   analyze.py --items items.jsonl --samples samples.jsonl --out analysis.json
              [--split val] [--aa A1,A2] [--incumbent A1] [--models A1,GLM,GEMMA] [--weak GEMMA]
@@ -7,14 +7,17 @@
 Per item and arm, the pass rate is passes / scorable samples. Standard errors are cluster-robust (CR1) by archive
 folder, the run group. Reported:
 
-* G3: the share of planned samples per arm that are scorable: the model answered (a 2xx response with a choice; a
-  text answer or a malformed call is scorable and fails). A provider error, transport error or timeout is not.
-* P3: A/A on the incumbent over the non-stretch items. An item is stretch when the two A/A arms' pooled samples all
-  pass (saturated) or all fail (floor); pooling both arms keeps the split symmetric between them. MDE =
+* `scorable`: the share of planned samples per arm that are scorable: the model answered (a 2xx response with a
+  choice; a text answer or a malformed call is scorable and fails). A provider error, transport error or timeout is
+  not.
+* `noise_floor`: an A/A test (the incumbent run as two identical arms, so any difference between them is noise)
+  over the non-stretch items. An item is stretch when the two A/A arms' pooled samples all pass (saturated) or all
+  fail (floor); pooling both arms keeps the split symmetric between them. The minimum detectable effect (MDE) =
   (t_0.975,G-1 + t_0.80,G-1) * SE of the mean per-item difference.
-* P4: each strong model minus the weak one, paired over all items, with a 95% clustered CI; and whether the two strong
-  models are closer to each other than either is to the weak one.
-* P5: the share of items with a pass rate strictly between 0 and 1 (1/3 or 2/3 at k = 3) for at least one model.
+* `model_order`: each strong model minus the weak one, paired over all items, with a 95% clustered CI; and whether the
+  two strong models are closer to each other than either is to the weak one.
+* `headroom`: the share of items with a pass rate strictly between 0 and 1 (1/3 or 2/3 at k = 3) for at least one
+  model.
 * Observations: admit and reference-match rates, admitted-but-different by oracle kind, pass^k, the A/A mean
   difference with its CI, the unclustered MDE, analytic MDEs for the other models, tokens, cost, latency, provider errors
   (unscorable) and consumer errors.
@@ -159,18 +162,18 @@ def analyze(items: list[dict], samples: list[dict], *, aa: tuple[str, str], incu
     arms = sorted(table)
     out: dict[str, Any] = {"items": len(items), "folders": len(set(folder.values())), "k": k, "arms": arms}
 
-    # G3: scorable share of planned samples, per arm.
+    # Scorable share of planned samples, per arm.
     planned = len(items) * k
-    out["G3"] = {arm: {"planned": planned, "returned": sum(cell["n"] for cell in table[arm].values()),
+    out["scorable"] = {arm: {"planned": planned, "returned": sum(cell["n"] for cell in table[arm].values()),
                        "scorable": sum(cell["scorable"] for cell in table[arm].values())} for arm in arms}
-    for arm, row in out["G3"].items():
+    for arm, row in out["scorable"].items():
         row["scorable_share"] = row["scorable"] / planned if planned else None
         row["pass"] = bool(planned) and row["scorable"] / planned >= 0.95
 
     def item_rates(arm: str) -> dict[str, float]:
         return {key: cell["rate"] for key, cell in table.get(arm, {}).items() if cell["rate"] is not None}
 
-    # P3: A/A over non-stretch items (pooled A1+A2 samples neither all pass nor all fail).
+    # Noise floor: A/A over non-stretch items (pooled A1+A2 samples neither all pass nor all fail).
     first, second = aa
     pooled: dict[str, tuple[int, int]] = {}
     for key in ids:
@@ -186,11 +189,11 @@ def analyze(items: list[dict], samples: list[dict], *, aa: tuple[str, str], incu
                       "floor": sorted(key for key in stretch if pooled[key][0] == 0)}
     out["stretch_counts"] = {"saturated": len(out["stretch"]["saturated"]), "floor": len(out["stretch"]["floor"]),
                              "core": len(core)}
-    out["P3"] = {"core_items": len(core), **core_diff, "mde": mde(core_diff["se"], core_diff["clusters"]),
+    out["noise_floor"] = {"core_items": len(core), **core_diff, "mde": mde(core_diff["se"], core_diff["clusters"]),
                  "mde_points": 100 * mde(core_diff["se"], core_diff["clusters"])}
-    out["P3"]["pass"] = bool(core) and out["P3"]["mde_points"] <= 15.0
+    out["noise_floor"]["pass"] = bool(core) and out["noise_floor"]["mde_points"] <= 15.0
 
-    # P4: validity on all items.
+    # Model order: validity on all items.
     strong = [arm for arm in models if arm != weak]
     means = {arm: (sum(item_rates(arm).values()) / len(item_rates(arm)) if item_rates(arm) else float("nan"))
              for arm in models}
@@ -198,14 +201,14 @@ def analyze(items: list[dict], samples: list[dict], *, aa: tuple[str, str], incu
     gap = paired(item_rates(strong[0]), item_rates(strong[1]), folder) if len(strong) == 2 else None
     ordered = all(row["mean"] > 0 and row["ci95"][0] > 0 for row in diffs.values())
     closer = gap is not None and abs(gap["mean"]) < min(row["mean"] for row in diffs.values())
-    out["P4"] = {"means": means, "differences": diffs, "strong_gap": gap, "ordered": ordered, "strong_closer": closer,
-                 "pass": ordered and closer}
+    out["model_order"] = {"means": means, "differences": diffs, "strong_gap": gap, "ordered": ordered,
+                          "strong_closer": closer, "pass": ordered and closer}
 
-    # P5: headroom.
+    # Headroom.
     middle = [key for key in ids if any(
         (rate := table.get(arm, {}).get(key, {}).get("rate")) is not None and 0 < rate < 1 for arm in models)]
-    out["P5"] = {"items_in_band": len(middle), "share": len(middle) / len(ids) if ids else None}
-    out["P5"]["pass"] = bool(ids) and out["P5"]["share"] >= 0.40
+    out["headroom"] = {"items_in_band": len(middle), "share": len(middle) / len(ids) if ids else None}
+    out["headroom"]["pass"] = bool(ids) and out["headroom"]["share"] >= 0.40
 
     # Observations.
     observations: dict[str, Any] = {}
@@ -253,7 +256,7 @@ def analyze(items: list[dict], samples: list[dict], *, aa: tuple[str, str], incu
     observations["aa_core_unclustered_mde_points"] = 100 * (_NORMAL.inv_cdf(0.975) + _NORMAL.inv_cdf(0.80)) * \
         core_diff["naive_se"] if core else None
     out["observations"] = observations
-    out["pass"] = bool(out["P3"]["pass"] and out["P4"]["pass"] and out["P5"]["pass"])
+    out["pass"] = bool(out["noise_floor"]["pass"] and out["model_order"]["pass"] and out["headroom"]["pass"])
     return out
 
 
@@ -287,8 +290,8 @@ def main(argv: list[str] | None = None) -> int:
     result = analyze(items, samples, aa=tuple(args.aa.split(",")), incumbent=args.incumbent,
                      models=args.models.split(","), weak=args.weak, k=args.k)
     args.out.write_text(json.dumps(_clean(result), indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(json.dumps(_clean({key: result[key] for key in ("G3", "P3", "P4", "P5", "pass", "stretch_counts")}),
-                     indent=1, sort_keys=True)[:4000])
+    summary = ("scorable", "noise_floor", "model_order", "headroom", "pass", "stretch_counts")
+    print(json.dumps(_clean({key: result[key] for key in summary}), indent=1, sort_keys=True)[:4000])
     return 0
 
 

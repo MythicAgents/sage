@@ -6,7 +6,8 @@
                   [--k 3 | --depth depth.json] [--retry-unscorable] [--prompt supervisor=FILE]
                   [--budget ROUTE=CALLS:PROMPT_TOKENS:COST_USD ...]
                   [--reserve ROUTE=PROMPT_TOKENS:COST_USD ...] [--price ROUTE=INPUT:OUTPUT ...]
-                  [--require-provider-cost ROUTE ...] [--concurrency 4] [--timeout 120]
+                  [--require-provider-cost ROUTE ...] [--concurrency 4] [--timeout 120] [--rows N]
+                  [--api ROUTE=responses] [--access-program ROUTE=PROGRAM] [--reasoning-effort ROUTE=EFFORT]
   score.py pseudo --items items.jsonl --out samples.jsonl --arm ARM [...] [--split val] [--k 3]
 
 `ready` proves each route with a keyed `GET <endpoint>/models` (status code and whether the model is listed; never
@@ -16,6 +17,10 @@ partial arms; an existing sample line is never re-sent. `pseudo` writes the reco
 calls), which exercises the analyzer end to end. An item marked `oracle_version: 1` (replay oracle v1, `build_v1.py`)
 is judged by its admissible set (`oracle_v1.score`); every other item by v0's consumer and oracle, unchanged.
 `--provider-pin ROUTE=TAG` pins an OpenRouter route to one endpoint tag with fallbacks off and records `served_by`.
+`--api ROUTE=responses` sends that route on OpenAI's Responses API, with the request body built by Sage's own OpenAI
+provider (`ai/openai_api.adapter_options` on the pinned `ChatOpenAI`) and the answer read by the same adapter's
+Responses conversion before the same consumer judges it. `--access-program` and `--reasoning-effort` set the two
+Responses options Sage takes from its environment (`SAGE_OPENAI_ACCESS_PROGRAM`, `SAGE_REASONING_EFFORT`).
 
 A route is `ENV_FILE:BLOCK:MODEL`: the provider block's `API_ENDPOINT` and `API_KEY` are read from that env file
 (keys may be commented out within the block). Paths come from the operator; none is written here.
@@ -52,8 +57,18 @@ import oracle_v1  # noqa: E402
 RETRY_STATUSES = {408, 429, 500, 502, 503, 504}       # 408 is a timeout
 STOP_AFTER_ERRORS = 10
 # Metered replay's ceiling on concurrent calls per route. Each in-flight call holds its reservation, and the worker
-# count that a pinned provider serves without rate limiting is measured per run (start low and step up).
-METERED_MAX_WORKERS = 16
+# count that a pinned provider serves without rate limiting is measured per run (start low and step up). It is the
+# highest count a measured sweep chose: on OpenAI's Responses API one model still gained throughput at 32 workers (the
+# largest step tested) without a rate-limit wait, while others chose 4 and 8.
+METERED_MAX_WORKERS = 32
+# A throughput measurement step (`--rows`: a bounded number of new samples per route) may test worker counts above
+# the open-ended cap, up to this many; its reservations bound spend exactly as in an open-ended run.
+MEASURE_MAX_WORKERS = 32
+CHAT_COMPLETIONS, RESPONSES = "chat_completions", "responses"
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")     # Sage's SAGE_REASONING_EFFORT
+# The only response headers a sample keeps: OpenAI's documented rate-limit state, never the rest of the response.
+RATE_LIMIT_HEADERS = ("x-ratelimit-limit-requests", "x-ratelimit-limit-tokens", "x-ratelimit-remaining-requests",
+                      "x-ratelimit-remaining-tokens", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens")
 # HTTP 429: the provider refused the request without running the model. A call backs off (honouring Retry-After, at
 # most RATE_LIMIT_MAX_DELAY per wait) for up to RATE_LIMIT_WAIT seconds in all before a 429 counts as a failed
 # attempt; a refused attempt's metered reservation is released, so waiting spends nothing. Other retryable errors keep
@@ -104,6 +119,37 @@ class Route:
     # An OpenRouter endpoint tag (e.g. `mistral/fp8`) every request is pinned to, with fallbacks off: one model ID is
     # served by many backends (quantizations, tokenizers) whose answers differ, so a comparison needs one of them.
     provider: str | None = None
+    # The API the route speaks. Responses takes Sage's two Responses settings: the access program (blank means Sage's
+    # default, `standard`) and the reasoning effort (blank sends none, as Sage does when it is unset).
+    api: str = CHAT_COMPLETIONS
+    access_program: str = ""
+    reasoning_effort: str = ""
+    _adapter: Any = field(default=None, repr=False, compare=False)
+    _adapter_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    @property
+    def path(self) -> str:
+        return "/responses" if self.api == RESPONSES else "/chat/completions"
+
+    def responses_adapter(self) -> Any:
+        """Sage's OpenAI provider for this route on Responses: `ChatOpenAI` with `openai_api.adapter_options` of the
+        validated route (Sage's own validation, so a setting Sage refuses is refused here). It only builds request
+        bodies and reads answers; it holds a placeholder key and never sends anything."""
+        with self._adapter_lock:
+            if self._adapter is None:
+                from ai import openai_api
+                from langchain_openai import ChatOpenAI
+                validated = openai_api.validate_route(
+                    provider=openai_api.OPENAI if "api.openai.com" in self.endpoint else openai_api.OPENAI_COMPATIBLE,
+                    model=self.model, api=openai_api.RESPONSES, access_program=self.access_program,
+                    endpoint=self.endpoint)
+                options = openai_api.adapter_options(validated)
+                options.pop("timeout", None)                     # a client setting, not part of the request body
+                if self.reasoning_effort:
+                    options["reasoning_effort"] = self.reasoning_effort
+                self._adapter = ChatOpenAI(model=self.model, api_key="request-body-only", base_url=self.endpoint,
+                                           **options)
+            return self._adapter
 
 
 def ssl_context(certs_dir: Path | None, scratch: Path) -> ssl.SSLContext:
@@ -159,7 +205,61 @@ def apply_prompt(item: dict, rendered: str | None) -> list[dict]:
     return messages
 
 
+def _history(messages: list[dict]) -> list[tuple]:
+    """The recorded history's identity, in order: each message's role and text, each call's id, name and arguments,
+    each tool reply's call id and text. Arguments compare as parsed JSON (a re-serialized argument string is the same
+    call)."""
+    rows: list[tuple] = []
+    for message in messages:
+        if message.get("role") == "tool":
+            rows.append(("reply", message.get("tool_call_id"), message.get("content") or ""))
+            continue
+        calls = message.get("tool_calls") or []
+        if message.get("content") or not calls:
+            rows.append(("message", message.get("role"), message.get("content") or ""))
+        for call in calls:
+            function = call.get("function") or {}
+            rows.append(("call", call.get("id"), function.get("name"), json.loads(function.get("arguments") or "{}")))
+    return rows
+
+
+def _responses_history(items: list[dict]) -> list[tuple]:
+    rows: list[tuple] = []
+    for entry in items:
+        kind = entry.get("type")
+        if kind == "message":
+            content = entry.get("content")
+            text = content if isinstance(content, str) else "".join(
+                str(block.get("text") or "") for block in content or [] if isinstance(block, dict))
+            rows.append(("message", entry.get("role"), text))
+        elif kind == "function_call":
+            rows.append(("call", entry.get("call_id"), entry.get("name"), json.loads(entry.get("arguments") or "{}")))
+        elif kind == "function_call_output":
+            rows.append(("reply", entry.get("call_id"), entry.get("output")))
+        else:
+            rows.append((str(kind),))
+    return rows
+
+
+def responses_body(item: dict, route: Route, messages: list[dict]) -> dict:
+    """The Responses request Sage's OpenAI provider sends for this history and these tools: the adapter's own
+    conversion (`ChatOpenAI._get_request_payload`), with `extra_body` merged into the body as the OpenAI SDK merges
+    it. Raises ValueError when the conversion would not carry every recorded message, call and reply unchanged."""
+    from langchain_openai.chat_models.base import _convert_dict_to_message
+    adapter = route.responses_adapter()
+    tools = adapter.bind_tools(item["input"]["tools"]).kwargs["tools"]
+    body = adapter._get_request_payload([_convert_dict_to_message(message) for message in messages], tools=tools,
+                                        **item["input"].get("parameters", {}))
+    body.update(body.pop("extra_body", None) or {})
+    body["stream"] = False
+    if _responses_history(body["input"]) != _history(messages):
+        raise ValueError("the Responses conversion does not carry the recorded history unchanged")
+    return body
+
+
 def request_body(item: dict, route: Route, messages: list[dict]) -> dict:
+    if route.api == RESPONSES:
+        return responses_body(item, route, messages)
     body = {"model": route.model, "messages": messages, "tools": item["input"]["tools"], "stream": False,
             **item["input"].get("parameters", {})}
     if "openrouter.ai" in route.endpoint:
@@ -167,6 +267,16 @@ def request_body(item: dict, route: Route, messages: list[dict]) -> dict:
     if route.provider:
         body["provider"] = {"order": [route.provider], "allow_fallbacks": False}
     return body
+
+
+def _keep_rate_limit(meta: dict, headers: Any) -> None:
+    """The last attempt's rate-limit headers (`RATE_LIMIT_HEADERS` only), when the provider sent any."""
+    kept = {name: str(headers.get(name)) for name in RATE_LIMIT_HEADERS
+            if headers is not None and headers.get(name) is not None}
+    if kept:
+        meta["rate_limit"] = kept
+    else:
+        meta.pop("rate_limit", None)
 
 
 def send(route: Route, body: dict, timeout: float, retry_claim: Any = None,
@@ -185,15 +295,17 @@ def send(route: Route, body: dict, timeout: float, retry_claim: Any = None,
             return None, meta
         sent += 1
         meta["attempts"] += 1
-        request = urllib.request.Request(route.endpoint + "/chat/completions", data=data, headers={
+        request = urllib.request.Request(route.endpoint + route.path, data=data, headers={
             "Authorization": "Bearer " + route.key, "Content-Type": "application/json"})
         started = time.monotonic()
         try:
             with urllib.request.urlopen(request, context=route.context, timeout=timeout) as response:
+                _keep_rate_limit(meta, response.headers)
                 payload = json.load(response)
             meta["latency_ms"] = int((time.monotonic() - started) * 1000)
             return payload, meta
         except urllib.error.HTTPError as exc:
+            _keep_rate_limit(meta, exc.headers)
             meta.update({"error": f"HTTP {exc.code}", "latency_ms": int((time.monotonic() - started) * 1000)})
             try:
                 meta["error_body"] = exc.read()[:300].decode("utf-8", "replace")
@@ -237,24 +349,81 @@ def judge_item(item: dict, message: Any) -> dict:
             "verdict_text": consumer.verdict_text(verdict, (item["oracle"] or {}).get("reference"))}
 
 
+def responses_answer(payload: dict) -> tuple[dict | None, str]:
+    """(raw, "") when a Responses body carries the model's answer, else (None, why not). An answer is a function
+    call, non-blank output text or a refusal; reasoning alone, blank text, no output or an error is not. `raw` keeps
+    the answer in chat-completions form (text, calls with their ids and argument strings, refusal), so a stored sample
+    can be re-judged later the way a Chat Completions sample is; encrypted reasoning is never kept."""
+    if payload.get("error"):
+        return None, "provider error in a 2xx response"
+    output = payload.get("output")
+    if not isinstance(output, list):
+        return None, "no output in the response"
+    texts: list[str] = []
+    refusals: list[str] = []
+    calls: list[dict] = []
+    for entry in output:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == "function_call":
+            calls.append({"id": entry.get("call_id"), "type": "function",
+                          "function": {"name": entry.get("name"), "arguments": entry.get("arguments")}})
+        elif entry.get("type") == "message":
+            for block in entry.get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "output_text":
+                    texts.append(str(block.get("text") or ""))
+                elif isinstance(block, dict) and block.get("type") == "refusal":
+                    refusals.append(str(block.get("refusal") or ""))
+    text, refusal = "".join(texts), "".join(refusals)
+    if not calls and not text.strip() and not refusal.strip():
+        return None, "no answer in the response"
+    return {"content": text, "tool_calls": calls or None, "refusal": refusal or None}, ""
+
+
+def responses_message(payload: dict) -> Any:
+    """The AIMessage Sage's OpenAI provider makes of a Responses body: the OpenAI SDK's lenient model construction
+    (as it builds a `Response` from the HTTP body) and langchain-openai's Responses conversion, in Sage's output
+    version."""
+    from langchain_openai.chat_models.base import _construct_lc_result_from_responses_api
+    from openai.types.responses import Response
+    result = _construct_lc_result_from_responses_api(Response.construct(**payload), output_version="responses/v1")
+    return result.generations[0].message
+
+
 def sample_record(item: dict, arm: str, model: str, prompt_id: str, index: int, payload: dict | None,
                   meta: dict, price: tuple[float, float, int | None, float, float] | None = None,
-                  provider_pin: str | None = None) -> dict:
-    """One sample: the raw choice, the consumer's verdict, pass/fail and accounting. Never raises."""
+                  provider_pin: str | None = None, api: str = CHAT_COMPLETIONS) -> dict:
+    """One sample: the raw answer, the consumer's verdict, pass/fail and accounting. Never raises."""
     record: dict[str, Any] = {"item": item["id"], "folder": item["folder"], "arm": arm, "model": model,
                               "prompt": prompt_id, "sample": index, "latency_ms": meta.get("latency_ms"),
                               "attempts": meta.get("attempts")}
-    for key in ("rate_limited", "rate_limited_seconds", "retry_after"):
+    for key in ("rate_limited", "rate_limited_seconds", "retry_after", "rate_limit"):
         if meta.get(key) is not None:
             record[key] = meta[key]
     payload = payload if isinstance(payload, dict) else {}
     record["provider_pin"] = provider_pin
     record["served_by"] = payload.get("provider") if isinstance(payload.get("provider"), str) else None
+    if isinstance(payload.get("model"), str):
+        record["response_model"] = payload["model"]
     usage = payload.get("usage")
     usage = usage if isinstance(usage, dict) else {}
+    prompt_name, completion_name = (("input_tokens", "output_tokens") if api == RESPONSES
+                                    else ("prompt_tokens", "completion_tokens"))
+    if api == RESPONSES:
+        record["api"] = RESPONSES
+        record["response_status"] = payload.get("status") if isinstance(payload.get("status"), str) else None
+        details = payload.get("incomplete_details")
+        if isinstance(details, dict) and details.get("reason"):
+            record["incomplete_reason"] = str(details["reason"])
+        for name, section, key in (("cached_tokens", "input_tokens_details", "cached_tokens"),
+                                   ("cache_write_tokens", "input_tokens_details", "cache_write_tokens"),
+                                   ("reasoning_tokens", "output_tokens_details", "reasoning_tokens")):
+            value = (usage.get(section) or {}).get(key) if isinstance(usage.get(section), dict) else None
+            if isinstance(value, int) and not isinstance(value, bool):
+                record[name] = value
     try:
-        prompt_tokens = int(usage["prompt_tokens"]) if usage.get("prompt_tokens") is not None else None
-        completion_tokens = int(usage["completion_tokens"]) if usage.get("completion_tokens") is not None else None
+        prompt_tokens = int(usage[prompt_name]) if usage.get(prompt_name) is not None else None
+        completion_tokens = int(usage[completion_name]) if usage.get(completion_name) is not None else None
         cost = float(usage["cost"]) if usage.get("cost") is not None else None
         if prompt_tokens is not None and prompt_tokens < 0 or completion_tokens is not None and completion_tokens < 0:
             raise ValueError("negative token usage")
@@ -272,13 +441,20 @@ def sample_record(item: dict, arm: str, model: str, prompt_id: str, index: int, 
         cost_source = "rate"
     record.update({"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
                    "cost": cost, "cost_source": cost_source})
-    choices = payload.get("choices")
-    choice = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
-    if not isinstance(choice, dict) or payload.get("error"):
-        # Scorable means the model answered: a 2xx response carrying a choice. Anything else counts toward the
-        # route's consecutive-error stop and against analyze.py's scorable share (`G3`).
-        error = meta.get("error") or ("provider error in a 2xx response" if payload.get("error")
-                                      else "no choice in the response")
+    if api == RESPONSES:
+        raw, missing = responses_answer(payload) if payload else (None, "no response")
+        choice = raw
+    else:
+        choices = payload.get("choices")
+        choice = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) \
+            else None
+        missing = "provider error in a 2xx response" if payload.get("error") else "no choice in the response"
+        if payload.get("error"):
+            choice = None
+    if not isinstance(choice, dict):
+        # Scorable means the model answered: a 2xx response carrying a choice (on Responses, an answer item). Anything
+        # else counts toward the route's consecutive-error stop and against analyze.py's scorable share (`scorable`).
+        error = meta.get("error") or missing
         record.update({"scorable": False, "pass": False, "verdict": {"admitted": False, "errors": [error]},
                        "verdict_text": f"not scorable: {error}", "error": error})
         if meta.get("error_body"):
@@ -287,7 +463,8 @@ def sample_record(item: dict, arm: str, model: str, prompt_id: str, index: int, 
     try:
         record["raw"] = {"content": choice.get("content"), "tool_calls": choice.get("tool_calls"),
                          "refusal": choice.get("refusal")}
-        record.update({"scorable": True, **judge_item(item, consumer.message_from_response(choice))})
+        message = responses_message(payload) if api == RESPONSES else consumer.message_from_response(choice)
+        record.update({"scorable": True, **judge_item(item, message)})
     except Exception as exc:  # noqa: BLE001 - per-sample failures score 0 (GEPA adapter contract)
         record.update({"scorable": True, "pass": False, "consumer_error": True,
                        "verdict": {"admitted": False, "errors": [repr(exc)[:200]]},
@@ -498,7 +675,9 @@ def plan_tasks(items: Iterable[dict], arms: list[tuple[str, str]], k: int,
 def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route], budgets: dict[str, Budget],
         out: Path, *, k: int, prompt: str | None, prompt_id: str, concurrency: int, timeout: float,
         wall_seconds: float | None = None, depth: dict[str, int] | None = None,
-        retry_unscorable: bool = False) -> dict:
+        retry_unscorable: bool = False, rows: int | None = None) -> dict:
+    """`rows` bounds the new samples each route sends in this call (the first ones in item-major order), so one call
+    can measure throughput at one worker count and a later call resumes from where it stopped."""
     for _arm, route_name in arms:
         budgets.setdefault(route_name, Budget())
         budgets[route_name].validate()
@@ -526,14 +705,17 @@ def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route]
                     scorable_existing.add(key)
             if route_name is not None and budgets[route_name].strict:
                 if previous.get("route") != route_name or previous.get("model") != routes[route_name].model or \
-                        previous.get("prompt") != prompt_id:
-                    raise ValueError("existing sample has a different route, model or prompt")
+                        previous.get("prompt") != prompt_id or \
+                        previous.get("api", CHAT_COMPLETIONS) != routes[route_name].api:
+                    raise ValueError("existing sample has a different route, model, API or prompt")
                 budgets[route_name].restore(previous)
     tasks = plan_tasks(items, arms, k, done_keys(out, retry_unscorable), depth)
     by_route: dict[str, list] = defaultdict(list)
     for task in tasks:
-        by_route[task[2]].append(task)
+        if rows is None or len(by_route[task[2]]) < rows:
+            by_route[task[2]].append(task)
     write_lock = threading.Lock()
+    run_started = round(time.time(), 3)
     deadline = time.monotonic() + wall_seconds if wall_seconds is not None else None
     out.parent.mkdir(parents=True, exist_ok=True)
     handle = out.open("a", encoding="utf-8")
@@ -542,20 +724,31 @@ def run(items: list[dict], arms: list[tuple[str, str]], routes: dict[str, Route]
         item, arm, route_name, index = task
         route = routes[route_name]
         budget = budgets[route_name]
-        body = request_body(item, route, apply_prompt(item, prompt))
-        json.dumps(body)
-        if not budget.claim(deadline=deadline, max_attempt_duration=2 * timeout):
-            return
-        def retry_claim() -> bool:
-            return budget.claim(wait_for_in_flight=False, deadline=deadline, max_attempt_duration=timeout)
-        payload, meta = send(route, body, timeout, retry_claim=retry_claim if budget.strict else None,
-                             release=budget.release if budget.strict else None)
+        messages = apply_prompt(item, prompt)
+        try:
+            body = request_body(item, route, messages)
+            json.dumps(body)
+        except ValueError as exc:
+            if route.api != RESPONSES:
+                raise
+            # A history the Responses conversion would change is a failed row, never a silently altered request.
+            payload, meta = None, {"attempts": 0, "error": f"request not built: {exc}"[:200]}
+        else:
+            if not budget.claim(deadline=deadline, max_attempt_duration=2 * timeout):
+                return
+            def retry_claim() -> bool:
+                return budget.claim(wait_for_in_flight=False, deadline=deadline, max_attempt_duration=timeout)
+            payload, meta = send(route, body, timeout, retry_claim=retry_claim if budget.strict else None,
+                                 release=budget.release if budget.strict else None)
         price = (budget.input_price, budget.output_price, budget.long_context_threshold,
                  budget.long_input_multiplier, budget.long_output_multiplier) if budget.input_price is not None and \
             budget.output_price is not None else None
         record = sample_record(item, arm, route.model, prompt_id, index, payload, meta, price=price,
-                               provider_pin=route.provider)
-        record["route"] = route_name
+                               provider_pin=route.provider, api=route.api)
+        record.update({"route": route_name, "workers": concurrency, "run_started": run_started,
+                       "finished_at": round(time.time(), 3)})
+        if rows is not None:
+            record["step_rows"] = rows
         budget.settle(record)
         with write_lock:
             handle.write(json.dumps(record, sort_keys=True) + "\n")
@@ -608,6 +801,12 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--route", action="append", default=[], required=True)
         command.add_argument("--provider-pin", action="append", default=[],
                              help="ROUTE=TAG: pin an OpenRouter route to one endpoint tag, fallbacks off")
+        command.add_argument("--api", action="append", default=[],
+                             help="ROUTE=responses|chat_completions: the API the route speaks (default Chat Completions)")
+        command.add_argument("--access-program", action="append", default=[],
+                             help="ROUTE=PROGRAM: Sage's SAGE_OPENAI_ACCESS_PROGRAM for a Responses route")
+        command.add_argument("--reasoning-effort", action="append", default=[],
+                             help="ROUTE=EFFORT: Sage's SAGE_REASONING_EFFORT for a Responses route")
         command.add_argument("--certs-dir", type=Path)
         command.add_argument("--scratch", type=Path, default=Path("."))
     run_parser = sub.choices["run"]
@@ -631,6 +830,8 @@ def main(argv: list[str] | None = None) -> int:
                             help="JSON {item id: samples per arm} for every item (replaces --k per item)")
     run_parser.add_argument("--retry-unscorable", action="store_true",
                             help="re-send keys whose only rows are unscorable; their failed rows stay and count")
+    run_parser.add_argument("--rows", type=int,
+                            help="send at most this many new samples per route, then stop (one throughput step)")
     pseudo_parser = sub.add_parser("pseudo")
     pseudo_parser.add_argument("--items", type=Path, required=True)
     pseudo_parser.add_argument("--out", type=Path, required=True)
@@ -651,6 +852,33 @@ def main(argv: list[str] | None = None) -> int:
         if name not in routes or not tag or "openrouter.ai" not in routes[name].endpoint:
             raise SystemExit(f"--provider-pin {spec!r}: needs a named OpenRouter route and an endpoint tag")
         routes[name].provider = tag
+    for flag, specs in (("--api", args.api), ("--access-program", args.access_program),
+                        ("--reasoning-effort", args.reasoning_effort)):
+        for spec in specs:
+            name, _, value = spec.partition("=")
+            if name not in routes or not value:
+                raise SystemExit(f"{flag} {spec!r}: needs a named route and a value")
+            if flag == "--api":
+                if value not in (CHAT_COMPLETIONS, RESPONSES):
+                    raise SystemExit(f"--api {spec!r}: the API is responses or chat_completions")
+                routes[name].api = value
+            elif flag == "--access-program":
+                routes[name].access_program = value
+            elif value not in REASONING_EFFORTS:
+                raise SystemExit(f"--reasoning-effort {spec!r}: one of {', '.join(REASONING_EFFORTS)}")
+            else:
+                routes[name].reasoning_effort = value
+    for route in routes.values():
+        if (route.access_program or route.reasoning_effort) and route.api != RESPONSES:
+            raise SystemExit(f"route {route.name}: --access-program and --reasoning-effort need --api "
+                             f"{route.name}=responses")
+        if route.api == RESPONSES:
+            if route.provider:
+                raise SystemExit(f"route {route.name}: an OpenRouter provider pin is a Chat Completions route")
+            try:
+                route.responses_adapter()                        # Sage's own validation of the route's settings
+            except ValueError as exc:
+                raise SystemExit(f"route {route.name}: {exc}") from None
     if args.command == "ready":
         results = [readiness(route) for route in routes.values()]
         print(json.dumps(results, indent=2))
@@ -690,9 +918,12 @@ def main(argv: list[str] | None = None) -> int:
         if name not in budgets:
             parser.error("--require-provider-cost needs a route with --budget")
         budgets[name].require_provider_cost = True
-    if args.reserve and (args.concurrency > METERED_MAX_WORKERS or args.timeout > 120):
-        parser.error(f"metered replay is limited to {METERED_MAX_WORKERS} workers per route and 120 seconds "
-                     "per request")
+    if args.rows is not None and args.rows < 1:
+        parser.error("--rows needs a positive number of samples")
+    ceiling = MEASURE_MAX_WORKERS if args.rows is not None else METERED_MAX_WORKERS
+    if args.reserve and (args.concurrency > ceiling or args.timeout > 120):
+        parser.error(f"metered replay is limited to {ceiling} workers per route and 120 seconds per request"
+                     + ("" if args.rows is not None else f" ({MEASURE_MAX_WORKERS} in a --rows throughput step)"))
     depth = {key: int(value) for key, value in json.loads(args.depth.read_text(encoding="utf-8")).items()} \
         if args.depth else None
     items = load_items(args.items, args.split)
@@ -701,7 +932,7 @@ def main(argv: list[str] | None = None) -> int:
     summary = run(items, arms, routes, budgets, args.out, k=args.k, prompt=prompt,
                   prompt_id=prompt_id, concurrency=args.concurrency, timeout=args.timeout,
                   wall_seconds=args.wall_seconds if args.reserve else None, depth=depth,
-                  retry_unscorable=args.retry_unscorable)
+                  retry_unscorable=args.retry_unscorable, rows=args.rows)
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 

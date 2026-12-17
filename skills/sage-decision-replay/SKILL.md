@@ -22,10 +22,90 @@ Use from the repository root with the repo's `.venv`. Three steps, each a script
    swaps the Supervisor prompt (rendered as Sage renders `prompts/supervisor.md`) and keeps Sage's runtime suffix.
    `score.py pseudo` writes the recorded outputs as samples with no calls (dry runs).
 3. **Analyze**: `analyze.py --items items.jsonl --samples samples.jsonl --out analysis.json` reports four checks
-   under the keys `G3` (the share of samples that came back scorable), `P3` (the noise floor: the minimum detectable
+   under the keys `scorable` (the share of samples that came back scorable), `noise_floor` (the minimum detectable
    effect between two identical arms over the items that neither always pass nor always fail, clustered by folder),
-   `P4` (the model order, with clustered CIs) and `P5` (headroom: the share of items some model passes only
+   `model_order` (the model order, with clustered CIs) and `headroom` (the share of items some model passes only
    sometimes), plus observations.
+4. **Rank models**: `ranking_report.py --items items.jsonl --samples samples.jsonl --out report.json --candidate
+   NAME=ARM[,ARM] ...` ranks every candidate on the test items with clustered intervals and proposes a development
+   model. The incumbent's two identical arms (an A/A test) set the noise floor: `--aa-rule two-bar` (the default)
+   requires a non-stretch minimum detectable effect (MDE) of at most 20 points and an all-item MDE of at most 10;
+   `--aa-rule all-item` requires the all-item bar alone.
+   `--grade MODEL=GRADE.json` (three per selected model) joins their native battery grades.
+5. **Compare new models with recorded arms**: `model_comparison.py --items test-items.jsonl --samples run.jsonl
+   --controls controls.jsonl --recorded recorded.jsonl --baseline ARM ... --arm ARM=ROUTE:MODEL:API ... --ready
+   ready.json --ceiling ROUTE=CALLS:PROMPT_TOKENS:COST --sha items=HEX --sha recorded=HEX --out result.json` reads each
+   new arm once: first whether it ran (route listed, test items and scorer unchanged, a control answered with usage,
+   the same inputs within its ceiling), then whether it passes (stored answers re-judge the same, every key present
+   with at least 95% scored, a folder-clustered interval and paired difference against each recorded arm, a measured
+   worker ceiling, no duplicate scored key). An arm that did not run reads `not run`, never a model failure.
+
+## OpenAI's Responses API
+
+`score.py --api ROUTE=responses` sends that route to `<endpoint>/responses` with the body Sage's own OpenAI provider
+sends: `ChatOpenAI` with `ai/openai_api.adapter_options` (`store: false`, `include: ["reasoning.encrypted_content"]`,
+`access_programs`), the recorded history converted by langchain-openai's own Responses conversion, and `extra_body`
+merged as the OpenAI SDK merges it. `--access-program ROUTE=PROGRAM` and `--reasoning-effort ROUTE=EFFORT` set the two
+values Sage reads from `SAGE_OPENAI_ACCESS_PROGRAM` and `SAGE_REASONING_EFFORT`; Sage's own route validation refuses
+what Sage refuses. The differences from a running Sage are its streaming (replay sends `stream: false` and reads the
+whole response) and the single request per item (replay sends the recorded history once, so returned encrypted
+reasoning is never sent back, and it is never stored). A history the conversion would change (any message, call or
+reply not carried unchanged, arguments compared as JSON) fails its row with `request not built` and sends nothing.
+
+The answer is read by the same adapter: the OpenAI SDK's lenient `Response` construction and langchain-openai's
+Responses conversion, in Sage's output version, before `consumer.judge`. An answer is a function call, non-blank
+output text or a refusal; reasoning alone, blank text, an error body or no output is not scorable. A refusal is a
+scored answer (it fails). Each row stores the answer in chat-completions form (`raw`: text, calls with their ids and
+argument strings, refusal), so `detectability.py rescore` re-judges it like any other row; the two forms agree on pass,
+move and failure class (only a malformed call's error wording differs between the two adapters). Usage is
+`input_tokens`/`output_tokens`, kept as `prompt_tokens`/`completion_tokens` for the meter, with `cached_tokens`,
+`cache_write_tokens` and `reasoning_tokens` beside them. OpenAI returns no cost, so a metered Responses route needs
+`--price`.
+
+### Provider cybersecurity safeguards
+
+Replayed Supervisor conversations are authorized offensive-security work, so a provider's cybersecurity safeguard
+decides whether a model answers at all. How a refusal shows up decides what the scorer does with it:
+
+- **A refusal sent as an HTTP error** (OpenAI's 400) leaves the row unscorable. Ten in a row stop the route.
+- **A safeguard's empty HTTP 200 on the Chat Completions route** is scored as a failed answer ("empty response"). It
+  never stops the route, and the meter keeps charging whatever usage it reports. Only `model_comparison.py` keeps it
+  out of a result: its `model_answered` and `complete` checks do not count an empty reply as an answer.
+
+Passing controls do not show that test items will pass. Before a paid run, send a few test items once and read only
+whether they were answered, not their verdicts.
+
+- **OpenAI.** On the default access program (`standard`), `gpt-5.6-luna` answered the three outside-test controls.
+  OpenAI then refused 31 of the 35 test calls a run sent, with HTTP 400 `cyber_policy`, covering every one of the 12
+  items it reached. The ten-error stop ended the route, and the run cost a live attempt. The meter charges each
+  refused call its full reservation.
+  - Send Sol, Terra and Luna models with `--access-program ROUTE=daybreak_blue`, and `gpt-5.6-cyber` with
+    `daybreak_red`.
+  - Each tier must be enabled on the key's project; otherwise the request gets 403 `access_program_not_enabled`.
+  - On Blue, a few calls still came back HTTP 400 "Request blocked" (5 of Luna's 1,746 keys and 1 of Terra's). The
+    retry pass answered every one.
+- **Claude 5 models on Amazon Bedrock**, through a LiteLLM gateway, return replay items as HTTP 200 with
+  `finish_reason: content_filter`, empty content and zero usage. A trivial request answers normally.
+  - That is the model's own safeguard, not the gateway's.
+  - Claude Sonnet 5 instead bills the input and returns an empty answer.
+  - The scorer records these as scored failures and keeps sending, and the route never stops on them. On Sonnet 5 it
+    keeps paying for the input until a ceiling is reached.
+  - The verifier then refuses the arm as unanswered. Send one replay item before planning a Claude 5 arm.
+
+The meter counts only its own `--out` file. A run that writes a new file starts from a fresh `--budget`, so subtract
+what earlier files already charged to the route when the limit is meant to cover all of them.
+
+## Throughput and the worker ceiling
+
+Every row records `workers`, the call's `run_started` and its own `finished_at`, and the last attempt's
+`x-ratelimit-*` headers (`rate_limit`; no other header is kept). A throughput step is a bounded call: `score.py run
+--rows N --concurrency W` sends N new samples per route and stops, writing into the run's own sample file, so the
+measured rows count as samples; the next call resumes. Open-ended metered runs are capped at `METERED_MAX_WORKERS`; a
+step may test up to `MEASURE_MAX_WORKERS`, and its reservations bound spend the same way. `throughput.py --samples
+run.jsonl --out throughput.json` reports each step's rows an hour, latency, 429 waits and rate-limit headers, and
+chooses the highest worker count reached by stepping up while each step is clean (at most 2% of rows waited on a
+429, none failed on one, no budget-accounting fault) and gains at least 10% on the step below. Run separate calls
+per route when routes need different worker counts: `--concurrency` applies to every route in a call.
 
 ## What judges an answer
 

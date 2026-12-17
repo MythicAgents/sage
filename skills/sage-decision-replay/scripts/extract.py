@@ -31,10 +31,11 @@ import consumer  # noqa: E402
 
 SEED = 279
 SPLIT_SHARES = (("test", 0.25), ("val", 0.35), ("train", 0.40))
-# The two G5 control decisions (outside every split): folder and LLM span start (UTC, to the second).
+# The two control decisions, recorded handoffs with known verdicts (outside every split): folder and LLM span start
+# (UTC, to the second).
 CONTROLS = {
-    "control-sonnet-g5": ("reset-20261129-2004", "2026-11-29 21:44:54"),
-    "control-gemma-g5": ("reset-20261201-1631", "2026-12-01 21:10:26"),
+    "control-sonnet": ("reset-20261129-2004", "2026-11-29 21:44:54"),
+    "control-gemma": ("reset-20261201-1631", "2026-12-01 21:10:26"),
 }
 SCRIPTED_MODELS = {"test-model"}
 CALLBACK_TOOLS = {"list_callbacks", "get_all_active_callbacks"}
