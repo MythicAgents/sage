@@ -51,8 +51,8 @@ diffs, run `git update-index --skip-worktree Payload_Type/sage/.env` once in you
 
 ## Commit signing
 
-`main` and `dev` accept only signed commits, but you do not need to sign yours. Maintainers re-sign the commits when
-they land your change; re-signing keeps you as each commit's author.
+`main` and `dev` accept only signed commits, but you do not need to sign yours. Maintainers sign the commits that
+land your change.
 
 ## Allow edits by maintainers
 
@@ -62,9 +62,9 @@ straight to your branch instead of asking you for each one. If it is off, a comm
 fine, and review asks for changes instead.
 
 If your fork contains workflow files (a fork of Sage does), GitHub shows the longer label
-**Allow edits and access to secrets by maintainers**. Ticking it also lets maintainers change your fork's workflows,
-and through them reach the Actions secrets stored in your fork. A fork that holds no Actions secrets of its own, which is the usual case,
-exposes nothing more. If yours does hold secrets, leave the option off.
+**Allow edits and access to secrets by maintainers**. Ticking it also lets maintainers edit your fork's workflows,
+which GitHub warns can reveal the values of your fork's Actions secrets and grant access to its other branches. If
+your fork holds Actions secrets, or branches you do not want maintainers to reach, leave the option off.
 
 You can turn the option off at any time. GitHub does not offer it for forks owned by an organization. See GitHub's
 [Allowing changes to a pull request branch created from a fork](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/allowing-changes-to-a-pull-request-branch-created-from-a-fork).
