@@ -1,0 +1,43 @@
+name: Pull request base steering
+
+# Sage takes changes on dev; main, the default branch, moves only at releases, and installs read it. GitHub opens
+# pull requests against the default branch, so this workflow moves an outside pull request from main to dev and
+# comments once to say why. It also asks, once, for "Allow edits by maintainers" on a pull request from a fork owned
+# by a personal account. Pull requests from this repository's own dev or release/* branches are left alone. The
+# decisions live in .github/scripts/pr_base_steering.py and are tested offline.
+#
+# pull_request_target runs with this repository's token, so the job never checks out or runs pull request code. The
+# workflow file and the checkout come from the default branch: no ref, no stored credentials, only the script. The
+# script reads the pull request through the API as data, and the token holds only what a base change and a comment
+# need. On a public repository GitHub blocks this event unless an Actions policy (Settings > Actions > Policies)
+# allows it for this file; without one each run fails with an error annotation. No other workflow may use the event.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited]
+
+permissions: {}
+
+concurrency:
+  group: pr-base-steering-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  steer:
+    name: Move to dev and ask for maintainer edits
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out the steering script from the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Steer the pull request
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/pr_base_steering.py
