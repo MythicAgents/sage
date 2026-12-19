@@ -184,3 +184,16 @@ the command line. These commands send the real fixed notice:
 The second form is the supported modern multi-channel strategy: each named secret contains a webhook installed
 for that destination. The third form exercises Slack's legacy payload override only. In all cases, confirm the
 message in the intended Slack channel because an accepted HTTP response proves delivery acceptance, not routing.
+
+## Lessons from live checks
+
+- **A chat setting in Mythic's channel dialog cannot be read back from Mythic.**
+  - *Symptom:* a query for the Sage container's settings finds nothing. `consuming_container` has no `metadata`
+    field, and its `subscriptions` do not list the options.
+  - *Cause:* the dialog asks the running chat container for its models and their configuration options when it
+    opens. Mythic stores no copy.
+  - *Fix:* container parity (`sage_deployment.py --mode container parity`, or the check's own parity step) proves
+    the deployed `sage_chat/models.py` declares the option. Only the dialog in a browser shows it as rendered. A
+    channel's saved values are readable: `chat_channel.ai_metadata.config` holds what the dialog or
+    `chatCreateChannel` sent. A Number field's value is stored as a JSON number.
+  - *Cost:* about ten minutes of schema searching during a live attempt.
