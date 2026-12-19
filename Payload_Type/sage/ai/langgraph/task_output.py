@@ -14,8 +14,10 @@ def parse_task_output_limit(value: str) -> int:
     except (TypeError, ValueError):
         limit = DEFAULT_TASK_OUTPUT_LIMIT - 1
     if not DEFAULT_TASK_OUTPUT_LIMIT <= limit <= TASK_OUTPUT_PAGE_CHARS:
+        # Named as Mythic's channel dialog shows it: the operator reads this as the request's error.
         raise ValueError(
-            f"Task output limit must be -1 (default), 0 (full, paged), or 1–{TASK_OUTPUT_PAGE_CHARS:,} characters"
+            "Task Output Limit must be -1 (default), 0 (full output, in pages) or a whole number from 1 to "
+            f"{TASK_OUTPUT_PAGE_CHARS:,} characters."
         )
     return limit
 

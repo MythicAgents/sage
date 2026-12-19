@@ -36,7 +36,7 @@ def test_gui_declares_limit_for_sage_and_preserves_existing_channel_defaults():
     assert not any(item.Name == option.Name for item in watcher.Metadata.ConfigurationOptions)
     assert "task_output_limit" not in build_model_kwargs(request({}))
     assert "task_output_limit" not in build_model_kwargs(request({"task_output_limit": -1}))
-    with pytest.raises(ValueError, match="Task output limit"):
+    with pytest.raises(ValueError, match="Task Output Limit"):
         build_model_kwargs(request({"task_output_limit": -2}))
 
 

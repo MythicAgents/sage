@@ -88,3 +88,164 @@ def test_a_custom_limit_never_lowers_the_modes_handback_total(mode, limit, expec
     assert all(len(record["response_text_excerpts"][0]) <= limit for record in records)
     assert _carried(records) == expected_total
     assert records[-1]["truncated"] is True
+
+
+# ── The setting as Mythic's channel dialog sends it ─────────────────────────────────────────────────────────
+
+INVALID = ("Task Output Limit must be -1 (default), 0 (full output, in pages) or a whole number from 1 to 96,000 "
+           "characters.")
+
+
+# The shapes the deployed Mythic (4.0.16) sends, read from its dialog and dispatch code: the dialog sends any
+# integer typed as a JSON integer (6000.0 arrives as 6000), a non-integer as a float, and nothing at all when
+# the field is blank, the channel was made through the API, or it was saved before the setting existed.
+@pytest.mark.parametrize("config,expected", [
+    ({}, None),
+    ({"task_output_limit": -1}, None),
+    ({"task_output_limit": 0}, 0),
+    ({"task_output_limit": 1}, 1),
+    ({"task_output_limit": 6000}, 6000),
+    ({"task_output_limit": 96000}, 96000),
+])
+def test_every_valid_value_mythic_sends_parses(config, expected):
+    kwargs = build_model_kwargs(_request(config))
+    assert kwargs.get("task_output_limit") == expected
+    if expected is None:
+        # The default adds nothing, so an existing channel's settings (and saved session) are unchanged.
+        assert "task_output_limit" not in kwargs
+        assert kwargs == build_model_kwargs(_request({}))
+
+
+@pytest.mark.parametrize("value", [6000.5, 96001, -2, "6000 characters"])
+def test_an_invalid_value_names_the_setting_and_its_range(value):
+    with pytest.raises(ValueError) as raised:
+        build_model_kwargs(_request({"task_output_limit": value}))
+    assert str(raised.value) == INVALID
+
+
+# ── What the operator sees, through the real chat handler (provider replies are synthetic) ─────────────────
+
+from sage_chat import service as chat_service  # noqa: E402
+from sage_chat import session as chat_session  # noqa: E402
+from sage_chat.session import load_channel_session_record  # noqa: E402
+from tests.openai_responses_harness import (  # noqa: E402
+    CHANNEL, CYBER_RESPONSES, OPERATION, Process, ProviderWire, install_wire, request, route_config, text_item,
+)
+
+def _route(**extra):
+    return route_config(**CYBER_RESPONSES, **extra)
+
+
+ANSWER = "An API endpoint is the URL a client calls to reach one service operation."
+_PROCESSES: list[Process] = []
+
+
+@pytest.fixture
+def chat_process():
+    asyncio.run(chat_session.remove_session(str(CHANNEL)))
+
+    def make() -> Process:
+        process = Process()
+        _PROCESSES.append(process)
+        return process
+
+    yield make
+
+    async def close():
+        await chat_session.remove_session(str(CHANNEL))
+        for process in _PROCESSES:
+            await process.close()
+
+    asyncio.run(close())
+    _PROCESSES.clear()
+    chat_service._CHANNEL_TURN_LOCKS.clear()
+
+
+def _terminal(chat, since=0):
+    [terminal] = [e for e in chat.emissions[since:] if e in chat.terminal_emissions]
+    return terminal
+
+
+def test_an_invalid_first_value_is_the_requests_error_and_is_corrected_in_place(monkeypatch, chat_process):
+    wire = ProviderWire([[text_item(ANSWER, 1)]])
+    install_wire(monkeypatch, wire)
+
+    async def scenario():
+        process = chat_process()
+        await process.chat.chat(request("What is an API endpoint?", 1, _route(task_output_limit=6000.5)))
+        failed = _terminal(process.chat)
+        after_failure = await load_channel_session_record(OPERATION, CHANNEL)
+        mark = len(process.chat.emissions)
+        await process.chat.chat(request("What is an API endpoint?", 2, _route(task_output_limit=6000)))
+        return process, failed, after_failure, mark
+
+    process, failed, after_failure, mark = asyncio.run(scenario())
+    assert failed["kind"] == "error" and failed["error"] == INVALID
+    assert after_failure is None  # nothing was saved for the channel
+    assert _terminal(process.chat, mark)["kind"] == "complete"
+    assert len(wire.requests) == 1  # the invalid request made no provider call
+    assert process.models[-1].task_output_limit == 6000
+
+
+def test_an_invalid_value_leaves_an_existing_conversation_as_it_was(monkeypatch, chat_process):
+    wire = ProviderWire([[text_item(ANSWER, 1)], [text_item(ANSWER, 2)]])
+    install_wire(monkeypatch, wire)
+
+    async def scenario():
+        process = chat_process()
+        await process.chat.chat(request("What is an API endpoint?", 1, _route()))
+        before = await load_channel_session_record(OPERATION, CHANNEL)
+        mark = len(process.chat.emissions)
+        await process.chat.chat(request("And again?", 2, _route(task_output_limit=96001)))
+        failed = _terminal(process.chat, mark)
+        after_failure = await load_channel_session_record(OPERATION, CHANNEL)
+        mark = len(process.chat.emissions)
+        await process.chat.chat(request("And again?", 3, _route()))
+        return process, before, failed, after_failure, mark, await load_channel_session_record(OPERATION, CHANNEL)
+
+    process, before, failed, after_failure, mark, after = asyncio.run(scenario())
+    assert failed["kind"] == "error" and failed["error"] == INVALID
+    assert after_failure == before
+    assert _terminal(process.chat, mark)["kind"] == "complete"
+    assert after["thread_id"] == before["thread_id"]
+    assert len(process.models) == 1
+
+
+def test_a_channel_from_before_the_setting_keeps_its_session_when_the_dialog_saves_the_default(
+        monkeypatch, chat_process):
+    """Mythic never adds the new key to a stored channel; saving its Edit dialog later writes -1."""
+    wire = ProviderWire([[text_item(ANSWER, 1)], [text_item(ANSWER, 2)]])
+    install_wire(monkeypatch, wire)
+
+    async def scenario():
+        process = chat_process()
+        await process.chat.chat(request("What is an API endpoint?", 1, _route()))
+        before = await load_channel_session_record(OPERATION, CHANNEL)
+        mark = len(process.chat.emissions)
+        await process.chat.chat(request("And again?", 2, _route(task_output_limit=-1)))
+        return process, before, mark, await load_channel_session_record(OPERATION, CHANNEL)
+
+    process, before, mark, after = asyncio.run(scenario())
+    assert _terminal(process.chat, mark)["kind"] == "complete"
+    assert after["thread_id"] == before["thread_id"]
+    assert after["config_signature"] == before["config_signature"]
+    assert len(process.models) == 1
+
+
+@pytest.mark.parametrize("changed", [{"task_output_limit": 6000}, {"max_steps": 50}])
+def test_changing_the_limit_replaces_the_session_as_changing_max_steps_does(monkeypatch, chat_process, changed):
+    wire = ProviderWire([[text_item(ANSWER, 1)], [text_item(ANSWER, 2)]])
+    install_wire(monkeypatch, wire)
+
+    async def scenario():
+        process = chat_process()
+        await process.chat.chat(request("What is an API endpoint?", 1, _route()))
+        mark = len(process.chat.emissions)
+        await process.chat.chat(request("And again?", 2, _route(**changed)))
+        return process, mark, await load_channel_session_record(OPERATION, CHANNEL)
+
+    process, mark, record = asyncio.run(scenario())
+    replaced = _terminal(process.chat, mark)
+    assert "Sage replaced this channel's session" in str(replaced.get("content") or "")
+    assert "Start a new Sage chat" in str(replaced.get("content") or "")
+    assert record["status"] == "retired"
