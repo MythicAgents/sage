@@ -22,6 +22,7 @@ from typing import Any, Mapping
 
 from mythic_container.ChatBase import ChatConfigView, ChatRequest, ChatSecretView
 from ai.langgraph.policy import POLICY_DEFAULT, resolve_policy_mode
+from ai.langgraph.task_output import DEFAULT_TASK_OUTPUT_LIMIT, parse_task_output_limit
 
 
 def _resolve(
@@ -498,6 +499,10 @@ def build_model_kwargs(request: ChatRequest) -> dict[str, Any]:
         max_steps = 200
 
     configurable: dict[str, Any] = llm_profile.configurable()
+    task_output_limit = parse_task_output_limit(
+        config.text("task_output_limit", str(DEFAULT_TASK_OUTPUT_LIMIT))
+        or str(DEFAULT_TASK_OUTPUT_LIMIT)
+    )
 
     return {
         "provider": provider,
@@ -513,6 +518,7 @@ def build_model_kwargs(request: ChatRequest) -> dict[str, Any]:
         "eval_force_capability_prefix_json": eval_force_capability_prefix_json,
         "eval_arm_deadline_epoch": eval_arm_deadline_epoch,
         "max_steps": max_steps,
+        **({"task_output_limit": task_output_limit} if task_output_limit != DEFAULT_TASK_OUTPUT_LIMIT else {}),
         "operation_id": request.OperationID,
         # Chat auth context: MythicTools mints a channel-scoped bot token from these.
         "channel_id": request.ChannelID,
