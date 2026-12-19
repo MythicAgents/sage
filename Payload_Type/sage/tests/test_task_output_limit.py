@@ -10,14 +10,12 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from langchain_core.messages import AIMessage, ToolMessage
-from mythic_container.ChatBase import ChatRequest
 import pytest
-
 from ai.langgraph.model import _handoff_task_output_evidence, _ToolResultCompactionMiddleware
 from ai.langgraph.mythic_tools import MythicTools
+from langchain_core.messages import AIMessage, ToolMessage
+from mythic_container.ChatBase import ChatRequest
 from sage_chat.config import build_model_kwargs
-
 
 TOOL = "get_all_task_output_by_task_id"
 REQUEST = "chat:1:request:1"
@@ -133,8 +131,17 @@ from sage_chat import service as chat_service  # noqa: E402
 from sage_chat import session as chat_session  # noqa: E402
 from sage_chat.session import load_channel_session_record  # noqa: E402
 from tests.openai_responses_harness import (  # noqa: E402
-    CHANNEL, CYBER_RESPONSES, OPERATION, Process, ProviderWire, install_wire, request, route_config, text_item,
+    CHANNEL,
+    CYBER_RESPONSES,
+    OPERATION,
+    Process,
+    ProviderWire,
+    install_wire,
+    request,
+    route_config,
+    text_item,
 )
+
 
 def _route(**extra):
     return route_config(**CYBER_RESPONSES, **extra)
@@ -257,13 +264,13 @@ def test_changing_the_limit_replaces_the_session_as_changing_max_steps_does(monk
 
 # ── Both handback paths to the Supervisor, through the real graph (the model is scripted: wiring only) ──────
 
-from langchain_core.messages import HumanMessage  # noqa: E402
-from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 from unittest.mock import MagicMock  # noqa: E402
 
 from ai.langgraph.model import Model  # noqa: E402
 from ai.langgraph.request_contract import build_request_contract  # noqa: E402
 from ai.langgraph.task_output import TASK_OUTPUT_PAGE_CHARS  # noqa: E402
+from langchain_core.messages import HumanMessage  # noqa: E402
+from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 from tests.test_scripted_handoff import _handoff_call, _ScriptedModel, drive_request  # noqa: E402
 
 TASK = 29

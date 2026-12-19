@@ -5,16 +5,14 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from langchain_core.messages import AIMessage, ToolMessage
-from mythic_container.ChatBase import ChatRequest
 import pytest
-
 from ai.langgraph.model import _handoff_task_output_evidence, _ToolResultCompactionMiddleware
 from ai.langgraph.mythic_tools import MythicTools
 from ai.langgraph.task_output import TASK_OUTPUT_PAGE_CHARS
+from langchain_core.messages import AIMessage, ToolMessage
+from mythic_container.ChatBase import ChatRequest
 from sage_chat.config import build_model_kwargs
 from sage_chat.models import SAGE_MODELS
-
 
 TOOL = "get_all_task_output_by_task_id"
 REQUEST = "chat:1:request:1"

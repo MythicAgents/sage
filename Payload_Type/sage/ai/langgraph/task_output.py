@@ -9,6 +9,7 @@ TASK_OUTPUT_PAGE_CHARS = 96_000
 
 
 def parse_task_output_limit(value: str) -> int:
+    """The channel's Task Output Limit as an int: -1 (default), 0 (full output, in pages) or 1 to the page size."""
     try:
         limit = int(value)
     except (TypeError, ValueError):
