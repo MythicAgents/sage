@@ -36,11 +36,12 @@ SKILLS_ROOT = REPO_ROOT / "skills"
 DEV_REQUIREMENTS = REPO_ROOT / "Payload_Type" / "sage" / "requirements-dev.txt"
 
 
-# Memory. Measured on a 15 GiB development host: each xdist worker grows to about 1.7-2.0 GiB over the run and the
-# controller to about 1.2 GiB. Budgeting 1.5 GiB per worker and nothing for the controller let the default parallel
-# run exhaust the host's memory beside Mythic and Sage. Workers are sized from MemAvailable less a reserve, and from the
-# headroom of any cgroup limit the runner already runs under.
-WORKER_MEMORY_BYTES = 2 * 2**30          # per xdist worker
+# Memory. Measured on a 15 GiB development host: each xdist worker grows to about 2.2 GiB over the run (3 workers
+# peaked at 7.9 GiB) and the controller to about 1.2 GiB. Budgeting 1.5 GiB per worker and nothing for the controller
+# let the default parallel run exhaust the host's memory beside Mythic and Sage, and 2 GiB per worker chose 4 workers
+# with 12 GiB free, which reached the pass's 9.3 GiB cap. Workers are sized from MemAvailable less a reserve, and from
+# the headroom of any cgroup limit the runner already runs under.
+WORKER_MEMORY_BYTES = 5 * 2**29          # 2.5 GiB per xdist worker
 CONTROLLER_MEMORY_BYTES = 5 * 2**28      # 1.25 GiB for the controller, or for the whole serial pass's own overhead
 RESERVED_MEMORY_BYTES = 2 * 2**30        # left for everything else running on the host
 MEMINFO = Path("/proc/meminfo")

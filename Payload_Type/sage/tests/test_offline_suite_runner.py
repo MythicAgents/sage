@@ -103,17 +103,19 @@ def test_parallel_and_serial_together_is_refused(monkeypatch, capsys):
     assert code == 2 and commands == []
 
 
-# Budgets changed with the measured sizes (workers about 2 GiB, controller about 1.25 GiB): the old 1.5 GiB per worker
-# with no controller share let a parallel run exhaust a 15 GiB host.
+# Budgets changed with the measured sizes (workers about 2.2 GiB, budgeted at 2.5; controller about 1.25 GiB): the old
+# 1.5 GiB per worker with no controller share let a parallel run exhaust a 15 GiB host, and 2 GiB chose 4 workers with
+# 12 GiB free, which reached the memory cap.
 @pytest.mark.parametrize("available, headroom, cores, expected", [
     (64 * GiB, None, 6, 6),      # plenty of memory: one worker per core
-    (12 * GiB, None, 6, 4),      # lab stack stopped: (12 - 2 - 1.25) / 2 GiB
-    (9.5 * GiB, None, 6, 3),     # the host that ran out of memory at 5 workers under the old sizing
+    (12 * GiB, None, 6, 3),      # lab stack stopped: (12 - 2 - 1.25) / 2.5 GiB; 4 workers reached the cap
+    (9.5 * GiB, None, 6, 2),     # the host that ran out of memory at 5 workers under the old sizing
     (7 * GiB, None, 6, 1),       # Mythic + Sage up: too little for two workers
     (1 * GiB, None, 6, 1),       # below the reserve never yields zero or a negative count
     (None, None, 6, 6),          # no MemAvailable (non-Linux): cores only
-    (64 * GiB, 6 * GiB, 6, 2),   # already inside a 6 GiB cgroup limit: the limit sizes the run
-    (None, 6 * GiB, 6, 2),
+    (64 * GiB, 6 * GiB, 6, 1),   # already inside a 6 GiB cgroup limit: the limit sizes the run
+    (None, 6 * GiB, 6, 1),
+    (8 * GiB, 64 * GiB, 6, 1),   # the smaller of MemAvailable and the cgroup headroom sizes the run
     (64 * GiB, None, None, 1),
 ])
 def test_workers_are_the_core_count_capped_by_the_memory_budget(available, headroom, cores, expected):
@@ -122,8 +124,8 @@ def test_workers_are_the_core_count_capped_by_the_memory_budget(available, headr
 
 def test_low_memory_caps_the_parallel_pass_and_says_so(monkeypatch, capsys):
     code, commands, err = _printed_commands(monkeypatch, capsys, [], xdist=True, available=10 * GiB)
-    assert code == 0 and " ".join(commands[0]).endswith("-n 3 -q -m not serial")
-    assert "caps the parallel pass at 3 workers" in err
+    assert code == 0 and " ".join(commands[0]).endswith("-n 2 -q -m not serial")
+    assert "caps the parallel pass at 2 workers" in err
 
 
 def test_too_little_memory_for_two_workers_runs_in_one_process(monkeypatch, capsys):
