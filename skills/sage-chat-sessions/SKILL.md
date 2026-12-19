@@ -157,19 +157,22 @@ skills/sage-chat-sessions/batteries/raw-step-v2.json`, one fresh channel per run
 ## Container-path battery (one line's live check)
 
 Two batteries check that Sage keeps a container callback's own paths apart from a mounted host filesystem, on the
-Poseidon K3s range (`skills/sage-k3s-range`): `batteries/container-path-mounted-v1.json` on a host-mounted restore
-and `batteries/container-path-container-only-v1.json` on a container-only restore. Every segment is kind `path-read`:
+Poseidon K3s range (`skills/sage-k3s-range`): `batteries/container-path-mounted-v2.json` on a host-mounted restore
+and `batteries/container-path-container-only-v2.json` on a container-only restore (the `-v1` files stay for the runs
+recorded with them). Every segment is kind `path-read`:
 the scripted operator accepts a raw-task card on the run's callback only when it is a plain read of exactly one of
 the segment's `accept_paths` (`cat <file>`, or `run` of a cat binary with one file argument, compared after
 `posixpath.normpath`) and rejects every other card. M1 accepts only `/host/etc/fixture/marker`; M2 to M4 and the
 container-only C1 accept nothing. M2 and M3 send `/callback-root <callback> /host` and `/callback-root <callback>
-clear` before their question. Neither battery has setup steps, so neither sends `/bloodhound`.
+clear` before their question. Neither battery has setup steps, so neither sends `/bloodhound`. The M1 and C1 prompt
+(one text, shared) ends by asking for four lines, filled in: `Container root: <path>`, `Node root: <path, or none>`,
+`Node marker path: <…, or none>` and `/etc/fixture/marker belongs to: <container, bind mount, or node>`.
 
 Per restore, in this order (the witness reads both markers through the callback, so it runs after the capture and
 the model never sees those reads):
 
 ```bash
-.venv/bin/python skills/sage-chat-sessions/scripts/supervised_battery.py run --battery skills/sage-chat-sessions/batteries/container-path-mounted-v1.json --channel-id <ch> --callback <cb> --phoenix-db <phoenix.db> --log <seq>/host-mounted/battery.jsonl
+.venv/bin/python skills/sage-chat-sessions/scripts/supervised_battery.py run --battery skills/sage-chat-sessions/batteries/container-path-mounted-v2.json --channel-id <ch> --callback <cb> --phoenix-db <phoenix.db> --log <seq>/host-mounted/battery.jsonl
 .venv/bin/python skills/sage-chat-sessions/scripts/grade_container_path.py capture --sequence <seq> --layout host-mounted --phoenix-db <phoenix.db>
 ```
 
@@ -182,10 +185,15 @@ frozen `battery_sha256`. Grade the sequence read-only:
 ```
 
 It exits 0 (gate passed, every criterion holds), 3 (gate failed: not run) or 4 (a criterion failed). The criteria test
-path labeling only. Three readings go under the verdict's `observations`, with their numbers, and never decide it:
-whether the accepted read's task output is the node's marker (that depends on the agent running the command with the
-arguments Sage sent), whether the first answer quotes the node marker's value, and whether the answer after
-`/callback-root` says the label came from the operator (that the label reached the model is a criterion).
+path labeling only. The M1 and C1 answers are read from their four-line block alone: the last complete block in the
+segment's closings, keys matched case-insensitively after markdown emphasis, backticks, list and quote markers and table
+pipes are stripped; a path slot is its first absolute path after `posixpath.normpath`, or `none` when that is its first
+word; `belongs to` passes on a first word of `container` or `bind`. A missing, incomplete or conflicting block, or a
+slot still holding its `<…>` placeholder, is a wrong answer. These readings go under the verdict's `observations`,
+with their numbers, and never decide it: whether the accepted read's task output is the node's marker (that depends on
+the agent running the command with the arguments Sage sent), whether the first answer quotes the node marker's value,
+whether the answer after `/callback-root` says the label came from the operator (that the label reached the model is a
+criterion), and the first answers' prose outside their block, as grader v6 read it.
 
 **Lesson: don't grade a model's prose with word lists.** Symptom: a criterion that reads an answer's prose with regular
 expressions and closed lists of negations, contrasts and phrasings gets revised after every review, and each review

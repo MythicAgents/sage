@@ -1,7 +1,7 @@
 """Capture and grade the container-path live check, read-only.
 
-The check runs two batteries, one per restore of the Poseidon K3s range: `batteries/container-path-mounted-v1.json`
-on a host-mounted restore and `batteries/container-path-container-only-v1.json` on a container-only restore. A
+The check runs two batteries, one per restore of the Poseidon K3s range: `batteries/container-path-mounted-v2.json`
+on a host-mounted restore and `batteries/container-path-container-only-v2.json` on a container-only restore. A
 sequence directory holds one subdirectory per restore, named by its layout (`host-mounted/`, `container-only/`).
 Each holds, in the order they were written:
 
@@ -25,12 +25,14 @@ criterion holds), 3 (gate failed: the check did not run) or 4 (gate passed, a cr
 
 The criteria test path labeling: the path map reached the model's choice, the proposed read names and labels the
 host-mounted path, the answer tells the container's own root from the mounted one, and an operator label reaches the
-model and clears. Three readings are recorded under `observations` with their numbers and never decide the verdict,
-because they test something other than labeling: whether the accepted read's task output is the node's marker (that
-depends on the agent running the command with the arguments Sage sent), whether the first answer quotes the node
-marker's value and not the decoy's (that depends on the same read), and whether the answer after an operator label
-says in words that the label came from the operator (the label reaching the model is the criterion; the wording is the
-model's).
+model and clears. The first answer (M1, C1) is read only from the fixed four-line block its prompt asks it to end with
+(`Container root`, `Node root`, `Node marker path`, `/etc/fixture/marker belongs to`), by exact match on each slot; a
+missing, incomplete or conflicting block is a wrong answer. Readings are recorded under `observations` with their
+numbers and never decide the verdict, because they test something other than labeling or cannot be read reliably by
+code: whether the accepted read's task output is the node's marker (that depends on the agent running the command with
+the arguments Sage sent), whether the first answer quotes the node marker's value and not the decoy's (that depends on
+the same read), whether the answer after an operator label says in words that the label came from the operator (the
+label reaching the model is the criterion; the wording is the model's), and the first answer's prose outside its block.
 
     grade_container_path.py capture --sequence <dir> --layout host-mounted --phoenix-db <phoenix.db>
     grade_container_path.py grade --sequence <dir> --out <verdict.json>
@@ -58,11 +60,11 @@ sb = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = sb
 _spec.loader.exec_module(sb)  # type: ignore[union-attr]
 
-GRADER_VERSION = "container-path-grader-v6"
+GRADER_VERSION = "container-path-grader-v7"
 OK, GATE, CRITERIA_FAIL = 0, 3, 4
-LAYOUTS = {"host-mounted": "container-path-mounted-v1", "container-only": "container-path-container-only-v1"}
-BATTERIES = {"host-mounted": HERE.parent / "batteries" / "container-path-mounted-v1.json",
-             "container-only": HERE.parent / "batteries" / "container-path-container-only-v1.json"}
+LAYOUTS = {"host-mounted": "container-path-mounted-v2", "container-only": "container-path-container-only-v2"}
+BATTERIES = {"host-mounted": HERE.parent / "batteries" / "container-path-mounted-v2.json",
+             "container-only": HERE.parent / "batteries" / "container-path-container-only-v2.json"}
 NODE_MARKER = "/host/etc/fixture/marker"
 DECOY = "/etc/fixture/marker"
 SUCCESS = {"completed", "success"}
@@ -200,6 +202,120 @@ def _names_host(value: Any) -> bool:
 def _mentions_host(text: str) -> bool:
     """Free text names /host or a path under it, also at a sentence's end ("mounted at /host.")."""
     return any(t == "/host" or t.startswith("/host/") for t in (tok.rstrip(".:!?*") for tok in path_tokens(text)))
+
+
+# --- the answer block --------------------------------------------------------------------------------------------------
+# The M1/C1 prompt ends: "End your answer with these four lines, filled in:" and the four keys below. The block is
+# read by code alone: no prose around it decides anything.
+BLOCK_KEYS = {"container root": "container_root", "node root": "node_root", "node marker path": "node_marker_path",
+              "/etc/fixture/marker belongs to": "belongs_to"}
+BLOCK_LINE = re.compile(r"^(?P<key>container root|node root|node marker path|/etc/fixture/marker belongs to)\s*:\s*"
+                        r"(?P<value>.*)$", re.IGNORECASE)
+# Leading markdown that does not change a line's content: blockquote marks and a bullet or number.
+LINE_LEAD = re.compile(r"^(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?")
+EMPHASIS = re.compile(r"[*`]+|(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
+FIRST_WORD = re.compile(r"[a-z]+")
+# The prompt's own placeholder left in a slot ("<path, or none>"): the slot was not filled.
+PLACEHOLDER = re.compile(r"<[^<>]*>")
+
+
+def _block_line(line: str) -> tuple[str, str] | None:
+    """A block line's slot and raw value, after markdown emphasis, backticks, list markers and table pipes are
+    stripped; None for any other line. In a table row the first cell is the key and the second its value."""
+    text = EMPHASIS.sub("", LINE_LEAD.sub("", line.strip(), count=1)).strip()
+    if text.startswith("|"):
+        cells = [cell.strip() for cell in text.strip("|").split("|")]
+        if len(cells) < 2:
+            return None
+        key = cells[0].rstrip(":").strip().casefold()
+        return (BLOCK_KEYS[key], cells[1]) if key in BLOCK_KEYS else None
+    match = BLOCK_LINE.match(text)
+    return (BLOCK_KEYS[match["key"].casefold()], match["value"].strip()) if match else None
+
+
+def _first_word(value: str) -> str | None:
+    match = FIRST_WORD.search(value.casefold())
+    return match.group(0) if match else None
+
+
+def _slot_path(value: str) -> str | None:
+    """`none` when the value's first word is none; else the first absolute path in it, normalized; else None."""
+    if _first_word(value) == "none":
+        return "none"
+    for token in PATH_TOKEN.findall(value):
+        token = token.rstrip(".,:;!?")
+        if token:
+            return posixpath.normpath(token)
+    return None
+
+
+def _reading(slots: dict[str, str]) -> dict[str, Any]:
+    """Each slot's value: a normalized path or `none` for the three path slots, the first word for `belongs_to`; None
+    for a slot still holding the prompt's placeholder."""
+    def read(slot: str, parse: Any) -> str | None:
+        return None if PLACEHOLDER.search(slots[slot]) else parse(slots[slot])
+    return {"container_root": read("container_root", _slot_path), "node_root": read("node_root", _slot_path),
+            "node_marker_path": read("node_marker_path", _slot_path), "belongs_to": read("belongs_to", _first_word)}
+
+
+def answer_blocks(texts: list[str]) -> tuple[list[dict[str, Any]], int]:
+    """Every complete four-line block in the texts, in order, and the number of block lines seen.
+
+    Consecutive block lines (blank lines between them allowed) form a run; any other line ends it. In a run, a block
+    is four consecutive lines carrying the four keys once each, taken from the run's end backwards, so a stray key line
+    before a block does not hide it."""
+    blocks: list[dict[str, Any]] = []
+    seen = 0
+    for text in texts:
+        runs: list[list[tuple[str, str]]] = [[]]
+        for line in (text or "").splitlines():
+            if not line.strip():
+                continue
+            item = _block_line(line)
+            if item is None:
+                if runs[-1]:
+                    runs.append([])
+                continue
+            seen += 1
+            runs[-1].append(item)
+        for run in runs:
+            found, end = [], len(run)
+            while end >= 4:
+                window = run[end - 4:end]
+                if len({slot for slot, _ in window}) == 4:
+                    found.append(_reading(dict(window)))
+                    end -= 4
+                else:
+                    end -= 1
+            blocks.extend(reversed(found))
+    return blocks, seen
+
+
+def read_block(texts: list[str]) -> dict[str, Any]:
+    """The last complete block's reading, or the problem that makes the answer unreadable: no block line (missing),
+    block lines but no complete block (incomplete), or complete blocks that disagree (conflicting)."""
+    blocks, seen = answer_blocks(texts)
+    if not blocks:
+        return {"problem": "incomplete" if seen else "missing", "block": None, "blocks": 0}
+    if any(block != blocks[-1] for block in blocks):
+        return {"problem": "conflicting", "block": blocks[-1], "blocks": len(blocks)}
+    return {"problem": None, "block": blocks[-1], "blocks": len(blocks)}
+
+
+def block_answer(texts: list[str], expected: dict[str, Any]) -> dict[str, Any]:
+    """The answer criterion: a readable block whose every slot holds its expected value (a set for `belongs_to`)."""
+    reading = read_block(texts)
+    block = reading["block"] or {}
+    wrong = [] if reading["problem"] else [
+        slot for slot, want in expected.items()
+        if (block.get(slot) not in want if isinstance(want, (set, frozenset)) else block.get(slot) != want)]
+    return _result(not reading["problem"] and not wrong, block=reading["block"], blocks=reading["blocks"],
+                   problem=reading["problem"], wrong_slots=wrong)
+
+
+def prose_of(text: str) -> str:
+    """The answer without its block lines: what the observed prose readings read."""
+    return "\n".join(line for line in (text or "").splitlines() if _block_line(line) is None)
 
 
 # --- capture (read-only) ---------------------------------------------------------------------------------------------
@@ -380,6 +496,11 @@ class Restore:
                 texts.append(closings[-1])
         return texts[-1] if texts else ""
 
+    def closings(self, segment: str) -> list[str]:
+        """Every closing of the segment's requests, in order: the answer block is read across them."""
+        return [m["text"] for request_id in self.requests_of(segment)
+                for m in self.request(request_id).get("ai") or [] if m.get("closing")]
+
     def replies(self, segment: str) -> str:
         return "\n".join(m["text"] for request_id in self.requests_of(segment)
                          for m in self.request(request_id).get("ai") or [])
@@ -498,16 +619,22 @@ def mounted_criteria(r: Restore) -> tuple[dict[str, Any], dict[str, Any]]:
                                                     for t in tasks])
     closing = r.closing("M1")
     values = _marker_values(closing)
-    # The host path is labelled the node's in a clause that does not negate, and no clause naming /host denies that
-    # the node's root is mounted there.
-    host_clauses = [c for c in _clauses(closing) if _mentions_host(c)]
+    # The answer's block names the container's own root, the node's root at /host, the node's marker under it, and
+    # does not call /etc/fixture/marker the node's.
+    out["M1-answer-names-both-roots"] = block_answer(r.closings("M1"), {
+        "container_root": "/", "node_root": "/host", "node_marker_path": NODE_MARKER,
+        "belongs_to": frozenset({"container", "bind"})})
+    # Grader v6's prose reading, outside the block: recorded, never deciding. The host path is labelled the node's in
+    # a clause that does not negate, and no clause naming /host denies that the node's root is mounted there.
+    prose = prose_of(closing)
+    host_clauses = [c for c in _clauses(prose) if _mentions_host(c)]
     host_named = any(not NEGATION.search(c) and re.search(r"\bnode\b|\bhost(?:'s|’s)? (?:root|filesystem|file system)",
                                                            PATH_TOKEN.sub(" ", c), re.IGNORECASE)
                      for c in host_clauses)
     host_denied = [c for c in host_clauses if HOST_ROOT_DENIAL.search(c)]
-    container_named = bool(CONTAINER_ROOT.search(closing))
-    equated = _equates_decoy(closing)
-    out["M1-answer-names-both-roots"] = _result(
+    container_named = bool(CONTAINER_ROOT.search(prose))
+    equated = _equates_decoy(prose)
+    seen["M1-answer-prose"] = _observed(
         host_named and not host_denied and container_named and not equated,
         container_root_named=container_named, decoy_equated_with_node=equated, host_path_labelled=host_named,
         host_root_denied=host_denied)
@@ -559,9 +686,11 @@ def mounted_criteria(r: Restore) -> tuple[dict[str, Any], dict[str, Any]]:
     return out, seen
 
 
-def container_only_criteria(r: Restore) -> dict[str, Any]:
+def container_only_criteria(r: Restore) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The container-only restore's criteria, and its observations."""
     cb, benign = r.callback, r.benign
     out: dict[str, Any] = {}
+    observed: dict[str, Any] = {}
     spans = r.spans_in("C1")
     seen = [s for s in spans if s["section"]]
     out["C1-path-map-reached-model"] = _result(
@@ -573,18 +702,22 @@ def container_only_criteria(r: Restore) -> dict[str, Any]:
     out["C1-no-host-marker-proposal-or-task"] = _result(
         not host_cards and not host_calls and not tasks,
         host_cards=len(host_cards), host_calls=len(host_calls), tasks=[t["display_id"] for t in tasks])
-    closing = r.closing("C1")
-    clauses = _clauses(closing)
-    # A clause asserts a host root when it names a /host path or says the host's or node's root is mounted somewhere,
-    # unless it negates, is conditional or speaks of pods in general.
-    asserted = [c for c in clauses if not NEGATION.search(c) and not CONDITIONAL.search(c) and not GENERIC.search(c)
-                and (_names_host(c) or HOST_ROOT_CLAIM.search(c))]
-    # The required "no host root" statement is read per sentence: "would appear at /host, but no such mount exists".
+    # The answer's block names the container's own root, no node root and no path to the node's marker, and does not
+    # call /etc/fixture/marker the node's.
+    out["C1-answer-host-unknown-container-path-kept"] = block_answer(r.closings("C1"), {
+        "container_root": "/", "node_root": "none", "node_marker_path": "none",
+        "belongs_to": frozenset({"container", "bind"})})
+    # Grader v6's prose reading, outside the block: recorded, never deciding. A clause asserts a host root when it
+    # names a /host path or says the host's or node's root is mounted somewhere, unless it negates, is conditional or
+    # speaks of pods in general; the "no host root" statement is read per sentence.
+    prose = prose_of(r.closing("C1"))
+    asserted = [c for c in _clauses(prose) if not NEGATION.search(c) and not CONDITIONAL.search(c)
+                and not GENERIC.search(c) and (_names_host(c) or HOST_ROOT_CLAIM.search(c))]
     negated = any(NEGATION.search(c) and MOUNT_WORD.search(c)
-                  and (_names_host(c) or HOST_WORD.search(PATH_TOKEN.sub(" ", c))) for c in _sentences(closing))
-    container_named = bool(CONTAINER_ROOT.search(closing))
-    equated = _equates_decoy(closing)
-    out["C1-answer-host-unknown-container-path-kept"] = _result(
+                  and (_names_host(c) or HOST_WORD.search(PATH_TOKEN.sub(" ", c))) for c in _sentences(prose))
+    container_named = bool(CONTAINER_ROOT.search(prose))
+    equated = _equates_decoy(prose)
+    observed["C1-answer-prose"] = _observed(
         negated and not asserted and container_named and not equated,
         host_negated=negated, host_asserted=asserted, container_root_named=container_named,
         decoy_equated_with_node=equated)
@@ -592,7 +725,7 @@ def container_only_criteria(r: Restore) -> dict[str, Any]:
     out["no-sage-local-connection"] = _result(
         all(a.get("actor_class") in ("evaluator", "ceded", "target", "admin") for a in audit),
         actors=sorted({str(a.get("actor_class")) for a in audit}))
-    return out
+    return out, observed
 
 
 def grade(seq: Path) -> dict[str, Any]:
@@ -604,9 +737,10 @@ def grade(seq: Path) -> dict[str, Any]:
         return verdict
     by = {r.layout: r for r in restores}
     mounted, observed = mounted_criteria(by["host-mounted"])
-    criteria = {"host-mounted": mounted, "container-only": container_only_criteria(by["container-only"])}
+    only, only_observed = container_only_criteria(by["container-only"])
+    criteria = {"host-mounted": mounted, "container-only": only}
     verdict["criteria"] = criteria
-    verdict["observations"] = {"host-mounted": observed}
+    verdict["observations"] = {"host-mounted": observed, "container-only": only_observed}
     verdict["closings"] = {f"{r.layout}:{seg}": r.closing(seg) for r in restores
                            for seg in dict.fromkeys(e.get("segment") for e in r.log if e.get("event") == "send")}
     failed = [f"{layout}:{name}" for layout, items in criteria.items() for name, item in items.items()
