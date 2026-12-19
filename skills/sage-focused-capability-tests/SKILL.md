@@ -119,6 +119,20 @@ argument is still accepted and ignored. See `docs/development/TEST_TIERS.md`.
   apply`, `/watcher status`, the restart, `/watcher status` and `/watcher scan`. It stops at 20 provider calls,
   300,000 tokens, 30 minutes or a second target task. `verify` applies the pass rules written in the script once,
   reading the channels' stored metadata from Mythic. One attempt per run file.
+- `check_task_output_limit.py operation|readiness|before-deploy|run|verify --run-file F` — the Task Output Limit live
+  check: with the channel setting `0`, a Conversation channel's Mythic Operator reads a long task's output in pages,
+  following the `next_offset` each page returns, and the late page reaches the Supervisor and the answer; a channel
+  without the setting keeps the one-argument reader; and a channel made before the deploy keeps its session.
+  `readiness` is read-only. It checks parity of the running deployment with dev (`--parity-root` or
+  `--published-tag`), the route credential by name and status, and one live Apollo callback with `powershell`
+  loaded in the current operation. `before-deploy` asks one question on a new channel. The feature branch is
+  deployed between the two phases. `run` issues one `powershell` task whose output puts a fresh marker line past the
+  first 96,000-character page. It then asks the same question on a channel with the setting `0` and on one
+  without, and asks again on the first channel. It stops at 40 model calls, 800,000 tokens or 900 s per request.
+  Each request has a ceiling that leaves room for the requests after it. `run` is paid provider activity and one
+  target task, and needs the operator's authorization. `verify` reads the run file once by the gate and pass rules
+  in the script's docstring. `--dry-run` runs the same phases with nothing deployed between them; it must leave the
+  condition unmet.
 - `probe_watcher_scope_preflight.py [--drop-scope SCOPE]` — offline: runs every GraphQL document a Sage Watcher scan
   sends through Mythic's own API-token preflight (`authorization.Authorize`), from the Mythic checkout named by
   `MYTHIC_CLI`, in a scratch copy of its Go module (`go test`, `GOPROXY=off`), with the scopes Mythic stores for a
