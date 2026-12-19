@@ -191,6 +191,11 @@ deletes the local copy only when every file of that item matches:
   drive's empty mount point is refused instead of filling this disk.
 - A destination file that already exists is reused only when its hash matches, so an interrupted run can be
   repeated. A database moves together with its `-wal`/`-shm`.
+- To offload another checkout (a worktree, or the main checkout from a worktree), pass `--repo-root <checkout>`. Its
+  reset archive, `<checkout>/.sage_history/runtime-db-archive`, is then the default for `--evidence-root`.
+  - Before this default, the archive stayed the script's own checkout's, so a dry run against another checkout
+    reported nothing to offload.
+  - Pass `--evidence-root` only for an archive kept somewhere else.
 - A folder that a folder staying behind still references (`already_preserved`) is kept and named; widen
   `--older-than-days` to move both.
 

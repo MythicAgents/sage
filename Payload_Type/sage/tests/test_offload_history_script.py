@@ -69,6 +69,21 @@ def test_without_yes_it_only_prints_the_plan(tmp_path, capsys):
     assert f"would move local/sage_{OLD}.db" in out and RECENT not in out
 
 
+def test_the_archive_defaults_to_the_named_checkouts(tmp_path, capsys):
+    checkout = tmp_path / "other-checkout"
+    _write(checkout / ".sage_history" / "runtime-db-archive" / f"reset-{OLD}" / "local" / "sage.db", "old run")
+    _write(checkout / "Payload_Type" / "sage" / f"sage_{OLD}.db", "old db")
+    dest = tmp_path / "drive"
+    dest.mkdir()
+
+    assert offload.main(["--to", str(dest), "--repo-root", str(checkout), "--mythic-env-path", ""],
+                        require_other_filesystem=False) == 0
+
+    out = capsys.readouterr().out
+    assert f"would move runtime-db-archive/reset-{OLD}" in out
+    assert f"would move local/sage_{OLD}.db" in out
+
+
 def test_old_items_are_copied_verified_and_removed_and_everything_else_stays(tmp_path, capsys):
     paths = _host(tmp_path)
     dest = paths["dest"]

@@ -245,8 +245,10 @@ def main(argv: list[str] | None = None, *, require_other_filesystem: bool = True
     parser.add_argument("--to", type=Path, default=os.environ.get(OFFLOAD_ENV) or None,
                         help=f"existing destination directory on another filesystem (default: ${OFFLOAD_ENV})")
     parser.add_argument("--older-than-days", type=float, default=7.0)
-    parser.add_argument("--evidence-root", type=Path, default=DEFAULT_EVIDENCE_ROOT)
-    parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
+    parser.add_argument("--evidence-root", type=Path, default=None,
+                        help="reset archive folder (default: <repo-root>/.sage_history/runtime-db-archive)")
+    parser.add_argument("--repo-root", type=Path, default=REPO_ROOT,
+                        help="checkout whose archive and Payload_Type/sage leftovers move (default: this checkout)")
     parser.add_argument("--mythic-env-path", default=os.environ.get("MYTHIC_ENV_PATH", ""),
                         help="finds the installed service directory; without it only the repo's files qualify")
     parser.add_argument("--yes", action="store_true", help="copy, verify and delete; without it, only print the plan")
@@ -257,8 +259,11 @@ def main(argv: list[str] | None = None, *, require_other_filesystem: bool = True
     dest = args.to.expanduser()
     if not dest.is_absolute() or not dest.is_dir():
         raise SystemExit(f"ERR: destination must be an existing absolute directory (is the drive mounted?): {dest}")
-    evidence_root = args.evidence_root.expanduser().resolve()
-    runtime_dir = args.repo_root.expanduser().resolve() / "Payload_Type" / "sage"
+    repo_root = args.repo_root.expanduser().resolve()
+    # The archive belongs to the checkout named by --repo-root: another checkout's archive is never this one's.
+    evidence_root = (args.evidence_root.expanduser() if args.evidence_root
+                     else repo_root / DEFAULT_EVIDENCE_ROOT.relative_to(REPO_ROOT)).resolve()
+    runtime_dir = repo_root / "Payload_Type" / "sage"
     installed = installed_service_dir(args.mythic_env_path)
     if require_other_filesystem:
         shared = _same_filesystem(dest, [evidence_root, runtime_dir, *([installed] if installed else [])])
