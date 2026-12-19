@@ -41,6 +41,18 @@ between minor releases.
   (unknown, waiting for review, refused, a different case or a path) ends the request with a message listing the
   available skills, without any model call; `/skill` without a request shows its usage. The command adds no tool,
   approval or scope.
+- **Task Output Limit.** A Sage channel setting (not Sage Watcher) for how much of a Mythic task's output the
+  Mythic Operator reads and hands back to the Supervisor. `-1`, the default (also what a blank field or a channel
+  from before the setting means), keeps today's limits: the handback carries 4,096 characters per task in
+  Conversation and auto and 24,000 in Supervised. `1`–`96000` sets a fixed limit per task, for the Operator's own
+  read, the handback and Sage's excerpts of supervised and reconciled tasks; the handback's total stays the mode's
+  default (12,000, or 32,000 in Supervised) or twice the limit, whichever is larger. `0` reads full output in pages
+  of 96,000 characters: only then does the task-output tool take an `offset`, and each page gives the `next_offset`
+  that reads the next one. In that mode the handback can carry up to 192,000 characters and a task excerpt up to
+  96,000, so more of each output reaches the model provider, at a higher token cost; `/report` keeps only a task's
+  first page. Any other value fails the request with a message naming the accepted values, and changes nothing.
+  Changing the setting on a channel that has a conversation replaces that channel's session, as changing Mode or Max
+  Steps does.
 
 ## [0.5.0] - 2026-12-12
 
