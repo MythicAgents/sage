@@ -37,7 +37,11 @@ def _reader(limit, outputs):
     tools.client = object()
 
     async def rows(task_id):
-        return [{"id": task_id, "response_text": outputs[task_id]}], False
+        # The decoded shape of the reader's Mythic query: one response row with its task's identity.
+        return [{"id": task_id * 10, "timestamp": "2026-01-01T00:00:01Z", "response_text": outputs[task_id],
+                 "task": {"id": task_id + 1000, "operation_id": 1, "display_id": task_id, "status": "success",
+                          "completed": True, "agent_task_id": f"agent-task-{task_id}", "command_name": "shell",
+                          "timestamp": "2026-01-01T00:00:00Z", "callback": {"display_id": 7}}}], False
 
     tools._task_output_rows = rows
     tools._is_task_completed = AsyncMock(return_value=False)
@@ -249,3 +253,171 @@ def test_changing_the_limit_replaces_the_session_as_changing_max_steps_does(monk
     assert "Sage replaced this channel's session" in str(replaced.get("content") or "")
     assert "Start a new Sage chat" in str(replaced.get("content") or "")
     assert record["status"] == "retired"
+
+
+# ── Both handback paths to the Supervisor, through the real graph (the model is scripted: wiring only) ──────
+
+from langchain_core.messages import HumanMessage  # noqa: E402
+from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
+from unittest.mock import MagicMock  # noqa: E402
+
+from ai.langgraph.model import Model  # noqa: E402
+from ai.langgraph.request_contract import build_request_contract  # noqa: E402
+from ai.langgraph.task_output import TASK_OUTPUT_PAGE_CHARS  # noqa: E402
+from tests.test_scripted_handoff import _handoff_call, _ScriptedModel, drive_request  # noqa: E402
+
+TASK = 29
+RECURSION_LIMIT = 40  # two reads and a handback through the real middleware stack
+MARKER = "MARKER: 7f3c-late-page"
+# 120,000 characters with the marker past the first 96,000-character page and 5,000 characters after it.
+LONG_OUTPUT = "a" * 100_000 + MARKER + "\n" + "b" * (120_000 - 100_001 - len(MARKER))
+
+
+def _read(offset=None):
+    args = {"task_id": TASK, **({} if offset is None else {"offset": offset})}
+    return AIMessage(content="", tool_calls=[{
+        "name": TOOL, "args": args, "id": f"read-{TASK}-{offset or 0}", "type": "tool_call"}])
+
+
+def _handback_tool_call():
+    return AIMessage(content="", tool_calls=[{
+        "name": "handback_to_supervisor", "args": {
+            "reason": "Task output reviewed", "summary": "Task 29's output was read.",
+            "outcome": "complete", "next_owner": "",
+        }, "id": "handback-1", "type": "tool_call"}])
+
+
+def _graph_run(mode, limit, output, reads, *, via_tool):
+    """One request: the Supervisor hands to the Mythic Operator, which reads task 29 and returns.
+
+    `via_tool` returns through the Operator's `handback_to_supervisor` tool; otherwise through its plain final
+    answer (the worker-return copy). Returns the Model, the request's final state and the reader tools offered.
+    """
+    worker_return = _handback_tool_call() if via_tool else AIMessage(content="Task 29's output was read.")
+    script = [_handoff_call(), *[_read(offset) for offset in reads], worker_return, AIMessage(content="Done.")]
+    offered = []
+
+    async def emit(_text):
+        return True
+
+    async def run():
+        kwargs = build_model_kwargs(_request({"mode": mode, **({} if limit is None else
+                                                               {"task_output_limit": limit})}))
+        model = Model(
+            provider="openai", model="gpt-4o-mini", system_prompt="task output limit graph test",
+            config={"configurable": {"api_key": "sk-not-a-real-key", "API_ENDPOINT": "http://127.0.0.1:9/v1"}},
+            task_id=0, agent_task_id="task-output-limit", mode=mode, channel_id=1, response_emitter=emit,
+            **({"task_output_limit": kwargs["task_output_limit"]} if "task_output_limit" in kwargs else {}),
+        )
+        reader = _reader(model.task_output_limit, {TASK: output})
+        mythic = MagicMock()
+        mythic.get_payload_names = AsyncMock(return_value=[])
+        mythic._engagement_hops, mythic._engagement_graph_facts = [], []
+        mythic._ledger_view = lambda: SimpleNamespace(hops=[], graph_facts=[], corrected_hops=[], snapshot=None)
+
+        def get_tools(names):
+            tools = reader.get_tools([name for name in names if name == TOOL])
+            offered.extend(tools)
+            return tools
+
+        mythic.get_tools.side_effect = get_tools
+        model.mythic_client = mythic
+        model._payload_names = []
+        model.memory = InMemorySaver()
+        model._get_base_chat_model = lambda *a, **k: _ScriptedModel(messages=iter(script))
+        model.install_request_contract(build_request_contract(
+            request_id=REQUEST, channel_id="1", operation_id="operation-1", mode=mode, goal=None))
+        model._rebuild_graph()
+        operator = HumanMessage(content="Read the complete output of task 29.",
+                                additional_kwargs={"_request_id": REQUEST, "_operator_input": True})
+        model.state["messages"] = [operator]
+        model.state["supervisor_messages"].append(operator)
+        config = model._graph_run_config("task-output-limit-thread")
+        config["recursion_limit"] = RECURSION_LIMIT
+        return model, await drive_request(model, model.state, config)
+
+    model, values = asyncio.run(run())
+    return model, values, offered
+
+
+def _supervisor_evidence(values):
+    [message] = [m for m in values["supervisor_messages"]
+                 if isinstance(m, AIMessage) and m.additional_kwargs.get("_worker_task_evidence")]
+    assert message.name == "Mythic_Operator"
+    return json.loads(message.content.splitlines()[-2])
+
+
+def _operator_reads(values):
+    return [json.loads(m.content) for m in values["mythic_operator_messages"]
+            if isinstance(m, ToolMessage) and m.name == TOOL]
+
+
+PATHS = pytest.mark.parametrize("via_tool", [False, True], ids=["worker-return", "handback-tool"])
+LANES = pytest.mark.parametrize("mode", ["conversation", "supervised"])
+
+
+@PATHS
+@LANES
+def test_default_keeps_todays_reader_and_handback(mode, via_tool):
+    output = "row\n" + "x" * 9996  # under the reader's 24,000-character compaction
+    _, values, offered = _graph_run(mode, None, output, [None], via_tool=via_tool)
+    assert {tool.name: set(tool.args) for tool in offered} == {TOOL: {"task_id"}}
+    [read] = _operator_reads(values)
+    assert set(read) == {"provenance", "task_output"}
+    [record] = _supervisor_evidence(values)
+    expected = output[:4096] if mode == "conversation" else output
+    assert record["response_text_excerpts"] == [expected]
+    assert record["truncated"] is (mode == "conversation")
+    assert "output_page" not in record
+
+
+@PATHS
+@LANES
+def test_a_custom_limit_bounds_the_operators_read_and_the_handback(mode, via_tool):
+    output = "row\n" + "x" * 9996
+    _, values, offered = _graph_run(mode, 6000, output, [None], via_tool=via_tool)
+    assert {tool.name: set(tool.args) for tool in offered} == {TOOL: {"task_id"}}
+    [read] = _operator_reads(values)
+    assert read["output_page"]["characters_returned"] == 6000 and read["output_page"]["next_offset"] is None
+    [record] = _supervisor_evidence(values)
+    assert record["response_text_excerpts"] == [output[:6000]]
+    assert record["truncated"] is True
+
+
+@PATHS
+@LANES
+def test_full_mode_pages_reach_the_supervisor_with_the_late_marker(mode, via_tool):
+    _, values, offered = _graph_run(mode, 0, LONG_OUTPUT, [None, TASK_OUTPUT_PAGE_CHARS], via_tool=via_tool)
+    assert {tool.name: set(tool.args) for tool in offered} == {TOOL: {"task_id", "offset"}}
+    first, second = _operator_reads(values)
+    assert first["output_page"]["next_offset"] == TASK_OUTPUT_PAGE_CHARS
+    assert MARKER not in json.dumps(first) and MARKER in second["task_output"][0]["response_text"]
+    records = _supervisor_evidence(values)
+    assert [record["output_page"]["offset"] for record in records] == [0, TASK_OUTPUT_PAGE_CHARS]
+    assert "".join(excerpt for record in records for excerpt in record["response_text_excerpts"]) == LONG_OUTPUT
+    assert any(MARKER in excerpt for excerpt in records[1]["response_text_excerpts"])
+
+
+def test_full_mode_read_past_the_end_hands_back_nothing_for_it():
+    _, values, _ = _graph_run("conversation", 0, LONG_OUTPUT, [None, 200_000], via_tool=False)
+    _, past_end = _operator_reads(values)
+    assert past_end["task_output"] == [] and past_end["output_page"]["characters_returned"] == 0
+    assert [record["output_page"]["offset"] for record in _supervisor_evidence(values)] == [0]
+
+
+# ── Report collection keeps a task's first page only ─────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("mode", ["conversation", "supervised"])
+def test_report_collection_retains_only_the_first_page(mode):
+    model, values, _ = _graph_run(mode, 0, LONG_OUTPUT, [None, TASK_OUTPUT_PAGE_CHARS], via_tool=False)
+    # The capture callback tags each read with the request's collection identity during a native turn; this
+    # graph run has no native turn, so the tags are applied here exactly as that callback applies them.
+    for message in values["mythic_operator_messages"]:
+        if isinstance(message, ToolMessage) and message.name == TOOL:
+            message.additional_kwargs["_task_output_collection_request_id"] = REQUEST
+    model.operation_id = 1
+    [record] = model.native_report_collection(values, REQUEST)
+    assert record["task_id"] == TASK and record["output_page"]["offset"] == 0
+    # A continuation page is the same source read further, not a contradicting re-read.
+    assert "source_metadata_conflict" not in record
+    assert all(MARKER not in excerpt for excerpt in record["response_text_excerpts"])
