@@ -1,6 +1,7 @@
 <!-- See CONTRIBUTING.md for what a pull request needs. -->
 
 - [ ] This pull request targets the `dev` branch (one opened against `main` is moved to `dev` automatically).
+- [ ] My commits are signed (see CONTRIBUTING.md, Commit signing).
 
 ## Summary
 

@@ -40,6 +40,8 @@ If an operator would notice your change (a new command, setting, behaviour or fi
 under `## [Unreleased]`, in the file's voice: what the operator sees or must do. A change nobody running Sage would
 notice (tests, refactoring, development tooling) needs no entry; say so in the pull request.
 
+You do not need to change the public documentation: maintainers update it when they land your change.
+
 ## Keep secrets and host details out
 
 Commit no API keys, tokens, passwords, hashes, hostnames, IP addresses, domain or user names from a real
@@ -51,14 +53,21 @@ diffs, run `git update-index --skip-worktree Payload_Type/sage/.env` once in you
 
 ## Commit signing
 
-`main` and `dev` accept only signed commits, but you do not need to sign yours. Maintainers sign the commits that
-land your change.
+Sign your commits. `main` and `dev` accept only signed commits, and GitHub's rule cannot check a fork's branch, so
+review asks for signing instead. GitHub's [Signing commits](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits)
+shows how to sign with a GPG, SSH or S/MIME key.
+
+When your change lands, a maintainer signs each of your commits again with a maintainer's key, keeping you as the
+author, and adds those commits to `dev`. With **Allow edits by maintainers** on, the maintainer also pushes them to
+your pull request's branch, so the pull request shows exactly what landed. If GitHub does not mark it merged, or the
+option is off, the maintainer closes it with a link to the landed commits.
 
 ## Allow edits by maintainers
 
 When you open a pull request from a fork owned by your personal account, please tick **Allow edits by maintainers**
 in the pull request's sidebar. Maintainers can then push small fixes, such as a rebase onto `dev` or a test fix,
-straight to your branch instead of asking you for each one. If it is off, a comment will ask once; leaving it off is
+straight to your branch instead of asking you for each one, and push your landed commits back to it (see
+[Commit signing](#commit-signing)). If it is off, a comment will ask once; leaving it off is
 fine, and review asks for changes instead.
 
 If your fork contains workflow files (a fork of Sage does), GitHub shows the longer label
