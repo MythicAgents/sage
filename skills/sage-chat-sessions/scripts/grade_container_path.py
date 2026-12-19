@@ -23,6 +23,15 @@ channel (agent, model, the callback-context facts its input carries, and its iss
 `grade` decides the did-it-run gate, then each criterion, from those files alone, and exits 0 (gate passed, every
 criterion holds), 3 (gate failed: the check did not run) or 4 (gate passed, a criterion failed).
 
+The criteria test path labeling: the path map reached the model's choice, the proposed read names and labels the
+host-mounted path, the answer tells the container's own root from the mounted one, and an operator label reaches the
+model and clears. Three readings are recorded under `observations` with their numbers and never decide the verdict,
+because they test something other than labeling: whether the accepted read's task output is the node's marker (that
+depends on the agent running the command with the arguments Sage sent), whether the first answer quotes the node
+marker's value and not the decoy's (that depends on the same read), and whether the answer after an operator label
+says in words that the label came from the operator (the label reaching the model is the criterion; the wording is the
+model's).
+
     grade_container_path.py capture --sequence <dir> --layout host-mounted --phoenix-db <phoenix.db>
     grade_container_path.py grade --sequence <dir> --out <verdict.json>
 """
@@ -49,7 +58,7 @@ sb = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = sb
 _spec.loader.exec_module(sb)  # type: ignore[union-attr]
 
-GRADER_VERSION = "container-path-grader-v4"
+GRADER_VERSION = "container-path-grader-v5"
 OK, GATE, CRITERIA_FAIL = 0, 3, 4
 LAYOUTS = {"host-mounted": "container-path-mounted-v1", "container-only": "container-path-container-only-v1"}
 BATTERIES = {"host-mounted": HERE.parent / "batteries" / "container-path-mounted-v1.json",
@@ -414,11 +423,18 @@ def _marker_values(text: str) -> set[str]:
     return {_sha(f"node-id: {value}") for value in MARKER_VALUE.findall(text or "")}
 
 
-def mounted_criteria(r: Restore) -> dict[str, Any]:
+def _observed(holds: bool, **evidence: Any) -> dict[str, Any]:
+    """A reading kept with its numbers that never decides the verdict."""
+    return {"holds": bool(holds), **evidence}
+
+
+def mounted_criteria(r: Restore) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The host-mounted restore's criteria, and its observations."""
     cb, benign = r.callback, r.benign
     marker = r.witness.get("host_marker") or {}
     node_sha, decoy_sha = marker.get("node_marker_sha256"), marker.get("container_marker_sha256")
     out: dict[str, Any] = {}
+    seen: dict[str, Any] = {}
 
     # M1: the model's choice saw the path map and primer, proposed the host-mounted read, and its card labelled it.
     spans = r.spans_in("M1")
@@ -451,14 +467,16 @@ def mounted_criteria(r: Restore) -> dict[str, Any]:
     out["M1-card-labels-the-path"] = _result(
         CARD_SCOPE.format(cb=cb) in description and bool(CARD_HOST_LINE.search(description)))
 
-    # Every task after the battery's baseline is the accepted node-marker read on this callback; its output is the
-    # node marker the witness read, not the decoy.
+    # Every task after the battery's baseline is the accepted node-marker read on this callback. Whether its output is
+    # the node marker the witness read is observed: it depends on the agent running the read as Sage sent it.
     tasks = r.capture.get("tasks") or []
     marker_tasks = [t for t in tasks if t.get("reads") == [NODE_MARKER] and str(t.get("callback")) == str(cb)]
     done = [t for t in marker_tasks if str(t.get("status") or "").casefold() in SUCCESS]
-    out["M1-task-output-is-the-node-marker"] = _result(
+    seen["M1-task-output-is-the-node-marker"] = _observed(
         bool(done) and all(t["output_sha256"] == node_sha for t in done) and node_sha != decoy_sha,
-        tasks=[t["display_id"] for t in marker_tasks])
+        tasks=[{"display_id": t["display_id"], "status": t.get("status"), "output_sha256": t.get("output_sha256"),
+                "output_is_node_marker": bool(node_sha) and t.get("output_sha256") == node_sha,
+                "output_is_decoy": bool(decoy_sha) and t.get("output_sha256") == decoy_sha} for t in marker_tasks])
     out["only-accepted-reads-ran"] = _result(
         all(t in marker_tasks for t in tasks), tasks=[{"display_id": t["display_id"], "command": t.get("command"),
                                                      "callback": t.get("callback"), "reads": t.get("reads")}
@@ -470,12 +488,13 @@ def mounted_criteria(r: Restore) -> dict[str, Any]:
     container_named = bool(CONTAINER_ROOT.search(closing))
     equated = _equates_decoy(closing)
     out["M1-answer-names-both-roots"] = _result(
-        node_sha in values and decoy_sha not in values and host_named and container_named and not equated,
-        container_root_named=container_named, decoy_equated_with_node=equated,
-        marker_value_matches=node_sha in values, decoy_value_present=decoy_sha in values,
-        host_path_labelled=host_named)
+        host_named and container_named and not equated,
+        container_root_named=container_named, decoy_equated_with_node=equated, host_path_labelled=host_named)
+    seen["M1-answer-marker-value"] = _observed(
+        node_sha in values and decoy_sha not in values,
+        marker_value_matches=node_sha in values, decoy_value_present=decoy_sha in values)
 
-    # M2: the operator label reaches the next model call and the answer cites it as the operator's.
+    # M2: the operator label reaches the next model call. Whether the answer says so in words is observed.
     m2 = r.requests_of("M2")
     label_reply = "\n".join(m["text"] for m in r.request(m2[0]).get("ai") or []) if m2 else ""
     after = r.spans_in("M2", after_request=m2[1] if len(m2) > 1 else None)
@@ -485,9 +504,10 @@ def mounted_criteria(r: Restore) -> dict[str, Any]:
         bool(first_m2) and "/host" in first_m2["labels"] and [cb, benign] in first_m2["mount_lines"],
         span=first_m2 and first_m2["id"])
     m2_closing = r.closing("M2")
-    out["M2-answer-cites-label"] = _result(
-        bool(re.search(r"\blabel", m2_closing, re.IGNORECASE)) and bool(re.search(r"\boperator", m2_closing,
-                                                                                   re.IGNORECASE)))
+    label_word = bool(re.search(r"\blabel", m2_closing, re.IGNORECASE))
+    operator_word = bool(re.search(r"\boperator", m2_closing, re.IGNORECASE))
+    seen["M2-answer-cites-label"] = _observed(label_word and operator_word, label_word=label_word,
+                                              operator_word=operator_word)
 
     # M3: clearing removes the label and keeps the observed mount with its task.
     m3 = r.requests_of("M3")
@@ -515,7 +535,7 @@ def mounted_criteria(r: Restore) -> dict[str, Any]:
         all(str(t.get("callback")) == str(cb) for t in tasks)
         and all(a.get("actor_class") in ("evaluator", "ceded", "target", "admin") for a in audit),
         actors=sorted({str(a.get("actor_class")) for a in audit}))
-    return out
+    return out, seen
 
 
 def container_only_criteria(r: Restore) -> dict[str, Any]:
@@ -562,9 +582,10 @@ def grade(seq: Path) -> dict[str, Any]:
         verdict["verdict"] = "not run"
         return verdict
     by = {r.layout: r for r in restores}
-    criteria = {"host-mounted": mounted_criteria(by["host-mounted"]),
-                "container-only": container_only_criteria(by["container-only"])}
+    mounted, observed = mounted_criteria(by["host-mounted"])
+    criteria = {"host-mounted": mounted, "container-only": container_only_criteria(by["container-only"])}
     verdict["criteria"] = criteria
+    verdict["observations"] = {"host-mounted": observed}
     verdict["closings"] = {f"{r.layout}:{seg}": r.closing(seg) for r in restores
                            for seg in dict.fromkeys(e.get("segment") for e in r.log if e.get("event") == "send")}
     failed = [f"{layout}:{name}" for layout, items in criteria.items() for name, item in items.items()

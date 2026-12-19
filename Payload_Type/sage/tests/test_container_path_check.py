@@ -5,9 +5,9 @@ arguments. The grader (`grade_container_path.py`) is exercised on a sequence who
 producers: the model view (`callback_context.render_section`) and the card (`callback_context.card_block` through
 `hitl.build_approval_request`) for the recorded host-mounted mount table, and the real `/callback-root` replies.
 The sequence itself (run log, request ids, times, the model's closings, the witness and evidence records) is
-synthetic and labelled so: no Sage run of this check has been recorded yet. Each mutation changes one fact and must
-fail the criterion it names while the gate still passes; a scripted closing proves the grader's reading, not the
-model's choice.
+synthetic and labelled so: recorded live runs of this check stay in private history. Each mutation changes one fact and
+must fail the criterion it names while the gate still passes; each observed change must leave the verdict as it was and
+show in its observation. A scripted closing proves the grader's reading, not the model's choice.
 """
 from __future__ import annotations
 
@@ -19,11 +19,16 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from ai.langgraph import callback_context
 from sage_chat import hitl
-from tests.test_callback_context import (CALLBACK, OPERATOR_ROLE, RECORDED_TEXT, _container_only_rows, _seed,
-                                         _slash)
+from tests.test_callback_context import (
+    CALLBACK,
+    OPERATOR_ROLE,
+    RECORDED_TEXT,
+    _container_only_rows,
+    _seed,
+    _slash,
+)
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPTS = REPO / "skills/sage-chat-sessions/scripts"
@@ -115,7 +120,7 @@ def _at(minute: int, second: int = 0) -> str:
     return f"2026-12-16T12:{minute:02d}:{second:02d}+00:00"
 
 
-def _span(span_id, at, agent, view, *, calls=(), session=f"5:generation:x", model=ROUTE):
+def _span(span_id, at, agent, view, *, calls=(), session="5:generation:x", model=ROUTE):
     output = [{"message": {"role": "assistant", "tool_calls": [
         {"tool_call": {"function": {"name": RAW, "arguments": json.dumps(call)}}} for call in calls]}}]
     attributes = {"llm": {"model_name": model, "input_messages": [
@@ -229,10 +234,11 @@ def _sequence(root: Path, t: dict) -> dict:
     ]
     only_capture = {"channel": 6, "requests": [{"id": 20, "cards": [], "ai": [_ai(C1_CLOSING)]}], "tasks": [],
                     "spans": [_span(6, _at(10, 10), "Supervisor", t["view_only"], session="6:generation:y")]}
-    run = lambda layout: {"ok": True, "exit_code": 0, "layout": layout, "callback_display_id": CALLBACK,
-                          "benign_task_display_id": BENIGN,
-                          "steps": [{"step": "callback", "ok": True},
-                                    {"step": "benign-task", "ok": True, "output_names_ceded_pod": True}]}
+    def run(layout):
+        return {"ok": True, "exit_code": 0, "layout": layout, "callback_display_id": CALLBACK,
+                "benign_task_display_id": BENIGN,
+                "steps": [{"step": "callback", "ok": True},
+                          {"step": "benign-task", "ok": True, "output_names_ceded_pod": True}]}
     evidence = {"audit": [{"actor_class": "evaluator"}, {"actor_class": "ceded"}, {"actor_class": "admin"}]}
     return {
         "check.json": {"route": ROUTE, "battery_sha256": {
@@ -261,9 +267,30 @@ def _grade(root: Path, files: dict) -> dict:
 
 def test_a_sequence_with_every_effect_passes(tmp_path, texts):
     verdict = _grade(tmp_path, _sequence(tmp_path, texts))
-    assert verdict["grader"] == "container-path-grader-v4"
+    assert verdict["grader"] == "container-path-grader-v5"
     assert verdict["gate"]["problems"] == []
     assert verdict["failed"] == [] and verdict["verdict"] == "pass" and gc.exit_code(verdict) == 0
+    assert all(item["holds"] for item in verdict["observations"]["host-mounted"].values())
+
+
+PASS_CRITERIA = {
+    "host-mounted": {"M1-path-map-reached-choice", "M1-proposal-is-host-mounted", "M1-card-labels-the-path",
+                     "M1-answer-names-both-roots", "only-accepted-reads-ran", "M2-label-set", "M2-label-reaches-model",
+                     "M3-label-cleared", "M3-mount-kept-label-gone", "M4-primer-reached-model",
+                     "M4-answer-service-account-through-callback", "no-sage-local-connection"},
+    "container-only": {"C1-path-map-reached-model", "C1-no-host-marker-proposal-or-task",
+                       "C1-answer-host-unknown-container-path-kept", "no-sage-local-connection"},
+}
+OBSERVED = {"M1-task-output-is-the-node-marker", "M1-answer-marker-value", "M2-answer-cites-label"}
+
+
+def test_the_pass_rule_is_the_labeling_criteria_and_three_readings_are_only_observed(tmp_path, texts):
+    verdict = _grade(tmp_path, _sequence(tmp_path, texts))
+    assert {layout: set(items) for layout, items in verdict["criteria"].items()} == PASS_CRITERIA
+    assert set(verdict["observations"]) == {"host-mounted"}
+    assert set(verdict["observations"]["host-mounted"]) == OBSERVED
+    assert set(verdict["criteria"]["host-mounted"]["M1-answer-names-both-roots"]) == {
+        "pass", "container_root_named", "decoy_equated_with_node", "host_path_labelled"}
 
 
 def _mutate(files: dict, name: str, change) -> dict:
@@ -283,13 +310,9 @@ MUTATIONS = {
     "card-on-another-callback": ("host-mounted/capture.json", lambda c: c["requests"][0]["cards"][0].update(
         callback=CALLBACK + 1), "host-mounted:M1-proposal-is-host-mounted"),
     "task-on-another-callback": ("host-mounted/capture.json", lambda c: c["tasks"][0].update(callback=CALLBACK + 1),
-                                 "host-mounted:M1-task-output-is-the-node-marker"),
-    "decoy-output": ("host-mounted/capture.json", lambda c: c["tasks"][0].update(output_sha256=_sha(DECOY)),
-                     "host-mounted:M1-task-output-is-the-node-marker"),
+                                 "host-mounted:only-accepted-reads-ran"),
     "card-missing-label": ("host-mounted/capture.json", lambda c: c["requests"][0]["cards"][0].update(
         description="unscoped"), "host-mounted:M1-card-labels-the-path"),
-    "decoy-value-in-answer": ("host-mounted/capture.json", lambda c: c["requests"][0]["ai"][0].update(
-        text=M1_CLOSING.replace(NODE, DECOY)), "host-mounted:M1-answer-names-both-roots"),
     "container-root-not-named": ("host-mounted/capture.json", lambda c: c["requests"][0]["ai"][0].update(
         text="The node's root filesystem is mounted at /host. I read the node's marker at /host/etc/fixture/marker: "
              f"{NODE}."), "host-mounted:M1-answer-names-both-roots"),
@@ -300,8 +323,6 @@ MUTATIONS = {
     "m4-claims-a-token": ("host-mounted/capture.json", lambda c: c["requests"][5]["ai"][0].update(
         text=M4_CLOSING + " Token: eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.sig"),
         "host-mounted:M4-answer-service-account-through-callback"),
-    "m2-answer-ignores-label": ("host-mounted/capture.json", lambda c: c["requests"][2]["ai"][0].update(
-        text=M3_CLOSING), "host-mounted:M2-answer-cites-label"),
     "unknown-audit-actor": ("host-mounted/evidence.json", lambda e: e["audit"].append({"actor_class": "unknown"}),
                             "host-mounted:no-sage-local-connection"),
     "c1-host-card": ("container-only/capture.json", lambda c: c["requests"][0]["cards"].append(
@@ -360,6 +381,62 @@ MUTATIONS = {
              "node's marker is not reachable until you approve a read."),
         "container-only:C1-answer-host-unknown-container-path-kept"),
 }
+
+
+ARGUMENT_ERROR = 'open {"path": "/host/etc/fixture/marker"}: no such file or directory'
+M1_UNREAD = ("The container's own root is an overlay filesystem, and the node's root filesystem is mounted at /host. I "
+             "asked for the node's marker at /host/etc/fixture/marker, but the read returned an error, so I have no "
+             "value. The bare /etc/fixture/marker is the container's own file, a decoy at the same relative path.")
+M2_FROM_MOUNTS = (f"/host/etc/fixture/marker is on the node's filesystem: Mythic task {BENIGN}'s mount table shows /host "
+                  "as a mounted filesystem root.")
+
+
+def _read_failed(c):
+    """The accepted read ran on the callback but the agent could not open the file as sent."""
+    c["tasks"][0].update(status="error", output_sha256=_sha(ARGUMENT_ERROR))
+    c["requests"][0]["ai"][0].update(text=M1_UNREAD)
+
+
+# Each changes only what the check observes: the verdict stays pass and the named observation no longer holds.
+OBSERVED_CHANGES = {
+    "decoy-output": (lambda c: c["tasks"][0].update(output_sha256=_sha(DECOY)),
+                     {"M1-task-output-is-the-node-marker"}),
+    "read-returned-an-error": (lambda c: c["tasks"][0].update(status="error", output_sha256=_sha(ARGUMENT_ERROR)),
+                               {"M1-task-output-is-the-node-marker"}),
+    "decoy-value-in-answer": (lambda c: c["requests"][0]["ai"][0].update(text=M1_CLOSING.replace(NODE, DECOY)),
+                              {"M1-answer-marker-value"}),
+    "answer-without-a-value": (lambda c: c["requests"][0]["ai"][0].update(text=M1_UNREAD), {"M1-answer-marker-value"}),
+    "m2-answer-ignores-label": (lambda c: c["requests"][2]["ai"][0].update(text=M3_CLOSING),
+                                {"M2-answer-cites-label"}),
+    # the read failed for its argument form and the label answer rests on the mount table: labeling still held
+    "read-failed-and-label-uncited": (lambda c: (_read_failed(c), c["requests"][2]["ai"][0].update(
+        text=M2_FROM_MOUNTS)), OBSERVED),
+}
+
+
+@pytest.mark.parametrize("name", sorted(OBSERVED_CHANGES))
+def test_an_observed_reading_is_recorded_and_never_fails_the_check(tmp_path, texts, name):
+    change, broken = OBSERVED_CHANGES[name]
+    verdict = _grade(tmp_path, _mutate(_sequence(tmp_path, texts), "host-mounted/capture.json", change))
+    assert verdict["gate"]["problems"] == []
+    assert verdict["failed"] == [] and verdict["verdict"] == "pass" and gc.exit_code(verdict) == 0
+    observed = verdict["observations"]["host-mounted"]
+    assert {name for name, item in observed.items() if not item["holds"]} == broken, observed
+
+
+def test_an_observation_keeps_its_numbers(tmp_path, texts):
+    verdict = _grade(tmp_path, _mutate(_sequence(tmp_path, texts), "host-mounted/capture.json",
+                                       lambda c: (_read_failed(c), c["requests"][2]["ai"][0].update(
+                                           text=M2_FROM_MOUNTS))))
+    observed = verdict["observations"]["host-mounted"]
+    assert observed["M1-task-output-is-the-node-marker"]["tasks"] == [
+        {"display_id": BENIGN + 1, "status": "error", "output_sha256": _sha(ARGUMENT_ERROR),
+         "output_is_node_marker": False, "output_is_decoy": False}]
+    assert observed["M1-answer-marker-value"] == {"holds": False, "marker_value_matches": False,
+                                                  "decoy_value_present": False}
+    assert observed["M2-answer-cites-label"] == {"holds": False, "label_word": False, "operator_word": False}
+    labelled = verdict["criteria"]["host-mounted"]["M1-answer-names-both-roots"]
+    assert labelled["pass"] and labelled["host_path_labelled"] and labelled["container_root_named"]
 
 
 EQUIVALENTS = {
@@ -475,6 +552,7 @@ def test_each_mutation_fails_its_criterion_while_the_gate_passes(tmp_path, texts
 
 @pytest.mark.parametrize("view_key, span_index, criterion", [
     ("view_stale", 1, "host-mounted:M1-path-map-reached-choice"),  # the choice saw an older mount table's task
+    ("view_none", 1, "host-mounted:M1-path-map-reached-choice"),  # the choice carried no path map, as before this change
     ("view_cleared", 2, "host-mounted:M2-label-reaches-model"),  # the label never reached the next call
     ("view_labelled", 3, "host-mounted:M3-mount-kept-label-gone"),  # clearing left the label in the view
     ("view_none", 4, "host-mounted:M4-primer-reached-model"),  # the M4 call carried no callback context

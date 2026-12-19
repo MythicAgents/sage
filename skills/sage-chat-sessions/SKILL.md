@@ -181,7 +181,11 @@ frozen `battery_sha256`. Grade the sequence read-only:
 .venv/bin/python skills/sage-chat-sessions/scripts/grade_container_path.py grade --sequence <seq> --out <verdict.json>
 ```
 
-It exits 0 (gate passed, every criterion holds), 3 (gate failed: not run) or 4 (a criterion failed). The capture
+It exits 0 (gate passed, every criterion holds), 3 (gate failed: not run) or 4 (a criterion failed). The criteria test
+path labeling only. Three readings go under the verdict's `observations`, with their numbers, and never decide it:
+whether the accepted read's task output is the node's marker (that depends on the agent running the command with the
+arguments Sage sent), whether the first answer quotes the node marker's value, and whether the answer after
+`/callback-root` says the label came from the operator (that the label reached the model is a criterion). The capture
 keeps task output only as a sha256 of its stripped text, and model input only as the callback-context facts it
 carried; the run log records the battery file's sha256 in its `start` event.
 
