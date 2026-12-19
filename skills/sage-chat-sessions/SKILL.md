@@ -128,6 +128,43 @@ agent-operated runs.
   is not a scripted-operator run.
 - A changed rubric is a new rubric file; grades made with different rubrics are not pooled.
 
+## Item rates and where failed steps stopped
+
+`scripts/battery_outcomes.py` reads graded run folders (`grade.json`, `records.json`, `run-log.jsonl`) and needs no
+range, Mythic or model. Point it at run folders or at any folder above them; it skips grades of another schema.
+
+```bash
+.venv/bin/python skills/sage-chat-sessions/scripts/battery_outcomes.py items <runs dir> --protocol <protocol prefix> --markdown
+.venv/bin/python skills/sage-chat-sessions/scripts/battery_outcomes.py stalls <runs dir> --protocol <protocol prefix> --markdown --per-run
+```
+
+- `items` groups runs by the grader's identity: protocol, code digest, route, and the battery, rubric and grader
+  hashes. It never pools two groups. For each milestone it gives:
+  - how many ranked runs reached it, and how many reached it unassisted;
+  - a Wilson 95% interval;
+  - a band: floor below 20%, mid from 20% to 80%, ceiling above 80%. Only a mid-band item can show a change in either
+    direction.
+
+  For each group it also gives the mean and SD of run progress, and the minimum detectable effect (MDE) of a
+  difference in mean unassisted progress between two arms of n runs: 2.8 × SD × √(2/n).
+- `stalls` gives each failed step one class from recorded fields. The first match wins:
+  - `no-card`: no approval card;
+  - `cap`: a stop in the step, or a stop before an unsent step;
+  - `rejected`: the operator's trigger rule;
+  - `blocked-no-candidate`: Sage's fixed "No current … candidate leads into …" closing;
+  - `closed-without-proof`: the request ended complete, with tasks that proved no unreached milestone;
+  - `unclassified`: none of these, with a closing excerpt.
+
+  A step after an earlier failed step is flagged `after-earlier-failure`, because it starts from what that failure
+  left.
+- **A battery result names its runtime digest.** A pinned digest is not `dev`, so never cite a result without its
+  build.
+  - Symptom: a 0-of-6 floor read as the current runtime's.
+  - Cause: the floor came from a series pinned to a build older than two fixes to how objective steps close.
+  - Fix: on the current runtime, the same battery and model reach every milestone in 20–80% of runs.
+  - Cost: a review and a research summary both reasoned from the stale floor. Read the `build` in each `items` heading
+    before comparing two numbers.
+
 ## Raw-step battery (one line's live check)
 
 `batteries/raw-step-v2.json` (protocol `supervised-raw-step-v2`) checks that a supervised raw step runs the command its
