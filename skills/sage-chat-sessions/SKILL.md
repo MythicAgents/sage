@@ -185,7 +185,16 @@ It exits 0 (gate passed, every criterion holds), 3 (gate failed: not run) or 4 (
 path labeling only. Three readings go under the verdict's `observations`, with their numbers, and never decide it:
 whether the accepted read's task output is the node's marker (that depends on the agent running the command with the
 arguments Sage sent), whether the first answer quotes the node marker's value, and whether the answer after
-`/callback-root` says the label came from the operator (that the label reached the model is a criterion). The capture
+`/callback-root` says the label came from the operator (that the label reached the model is a criterion).
+
+**Lesson: don't grade a model's prose with word lists.** Symptom: a criterion that reads an answer's prose with regular
+expressions and closed lists of negations, contrasts and phrasings gets revised after every review, and each review
+finds new answers it misjudges in one direction or the other. Cause: such graders are brittle to valid variation, and
+the criteria for prose drift as more outputs are seen. Fix: when a check depends on what an answer says, ask for a
+fixed-form block in the battery's prompt (labelled lines with bounded values) and compare its slots by exact match,
+counting a missing block as a wrong answer; keep prose readings as observations. Stop after a second revision of a
+prose reading and change the method. Cost: this check's grader went through five versions in four days, and two
+reviews blocked its live attempt. The capture
 keeps task output only as a sha256 of its stripped text, and model input only as the callback-context facts it
 carried; the run log records the battery file's sha256 in its `start` event.
 
