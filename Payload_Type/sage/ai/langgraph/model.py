@@ -5818,7 +5818,9 @@ def _handoff_task_output_evidence(
     """Prefer paired native output within the assisted review budget."""
     limit = getattr(source_model, "task_output_limit", DEFAULT_TASK_OUTPUT_LIMIT)
     page_budget = None if limit == DEFAULT_TASK_OUTPUT_LIMIT else limit or TASK_OUTPUT_PAGE_CHARS
-    shared_budget = (32000 if supervised else 12000) if page_budget is None else max(12000, page_budget * 2)
+    # A custom limit never lowers the mode's total: it bounds each task, and raises the total only to fit two.
+    mode_total = 32000 if supervised else 12000
+    shared_budget = mode_total if page_budget is None else max(mode_total, page_budget * 2)
     read_evidence = _worker_task_output_evidence(
         messages, request_id=request_id, supervised=supervised,
         max_output_chars=page_budget, max_total_chars=shared_budget,
