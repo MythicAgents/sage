@@ -2455,7 +2455,7 @@ class MythicTools:
         # thousands of tokens per call can exhaust the step budget. First failed fetch returns the
         # full output so the agent sees the error once. This is independent of the issue_task
         # circuit breaker (do not touch that).
-        self._failed_read_counts: dict[int, int] = {}
+        self._failed_read_counts: dict[int | tuple[int, int], int] = {}
         # Plain-text capability cache used by deterministic verifiers. Keep it separate from the
         # structured read-tool cache below: sharing one string cache let a verifier's flattened text
         # replace `get_all_task_output_by_task_id`'s JSON response shape.
@@ -22305,9 +22305,11 @@ class MythicTools:
         output_payload: object = resp
         # No-progress guard (see __init__): clamp repeated re-reads of a statically-FAILED task.
         # Uses the BROADER read-scope check (not the breaker's) — see _READ_FAILURE_SIGNATURES.
+        # A full-output page at a new offset is not a re-read: each offset counts on its own.
+        read_key: int | tuple[int, int] = exact_task_id if not offset else (exact_task_id, offset)
         if _is_failed_read_output(result):
-            count = self._failed_read_counts.get(exact_task_id, 0) + 1
-            self._failed_read_counts[exact_task_id] = count
+            count = self._failed_read_counts.get(read_key, 0) + 1
+            self._failed_read_counts[read_key] = count
             if count >= 2:
                 output_payload = (
                     f"STOP RE-READING — task {exact_task_id} FAILED and its output is unchanged from your "
@@ -22316,9 +22318,11 @@ class MythicTools:
                     f"report this failure to the operator. Do not re-fetch this task again."
                 )
         else:
-            # A later SUCCESSful fetch of the same task_id clears the failed-read counter so a genuinely
-            # changed/succeeded task is never clamped.
-            self._failed_read_counts.pop(exact_task_id, None)
+            # A later SUCCESSful fetch of the same task_id clears the failed-read counter (every page's)
+            # so a genuinely changed/succeeded task is never clamped.
+            for key in [key for key in self._failed_read_counts
+                        if key == exact_task_id or (isinstance(key, tuple) and key[0] == exact_task_id)]:
+                self._failed_read_counts.pop(key)
             # Cache the output if the task is COMPLETED (its output is then immutable) so subsequent
             # re-reads return instantly without re-fetching. Running tasks are never cached.
             try:

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from ai.langgraph.model import _handoff_task_output_evidence, _ToolResultCompactionMiddleware
 from ai.langgraph.mythic_tools import MythicTools
+from ai.langgraph.task_output import TASK_OUTPUT_PAGE_CHARS
 from langchain_core.messages import AIMessage, ToolMessage
 from mythic_container.ChatBase import ChatRequest
 from sage_chat.config import build_model_kwargs
@@ -123,6 +124,37 @@ def test_an_invalid_value_names_the_setting_and_its_range(value):
     with pytest.raises(ValueError) as raised:
         build_model_kwargs(_request({"task_output_limit": value}))
     assert str(raised.value) == INVALID
+
+
+# ── A failure phrase in a successful task's output, through the real reader ──────────────────────────────────
+# The reader clamps a repeated read of a task whose output looks like a failure, to stop a model refilling its
+# context with a failed task. A successful listing can carry such a phrase as data; full-output mode must still
+# serve the next page, and a repeat of the same read must still be clamped.
+PHRASE_TASK = 31
+PHRASE_MARKER = "MARKER: past-the-error"
+PHRASE_OUTPUT = ("a" * 50_000 + "\nUnexpected error while reading one entry\n" + "a" * 50_000 + "\n" + PHRASE_MARKER
+                 + "\n" + "b" * 10_000)
+
+
+def _phrase_read(tools, offset=0):
+    return json.loads(asyncio.run(tools._read_task_output(PHRASE_TASK, offset=offset)))
+
+
+def test_full_mode_serves_the_next_page_of_a_task_whose_output_has_a_failure_phrase():
+    tools = _reader(0, {PHRASE_TASK: PHRASE_OUTPUT})
+    first = _phrase_read(tools)
+    assert first["output_page"]["next_offset"] == TASK_OUTPUT_PAGE_CHARS
+    second = _phrase_read(tools, first["output_page"]["next_offset"])
+    assert second["output_page"]["offset"] == TASK_OUTPUT_PAGE_CHARS
+    assert PHRASE_MARKER in second["task_output"][0]["response_text"]
+
+
+@pytest.mark.parametrize("limit,offset", [(0, 0), (0, TASK_OUTPUT_PAGE_CHARS), (6000, 0), (-1, 0)])
+def test_a_repeated_read_of_the_same_page_is_still_clamped(limit, offset):
+    tools = _reader(limit, {PHRASE_TASK: PHRASE_OUTPUT})
+    _phrase_read(tools, offset)
+    repeated = _phrase_read(tools, offset)
+    assert str(repeated["task_output"]).startswith(f"STOP RE-READING — task {PHRASE_TASK} FAILED")
 
 
 # ── What the operator sees, through the real chat handler (provider replies are synthetic) ─────────────────
@@ -268,7 +300,6 @@ from unittest.mock import MagicMock  # noqa: E402
 
 from ai.langgraph.model import Model  # noqa: E402
 from ai.langgraph.request_contract import build_request_contract  # noqa: E402
-from ai.langgraph.task_output import TASK_OUTPUT_PAGE_CHARS  # noqa: E402
 from langchain_core.messages import HumanMessage  # noqa: E402
 from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 from tests.test_scripted_handoff import _handoff_call, _ScriptedModel, drive_request  # noqa: E402
