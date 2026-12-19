@@ -650,7 +650,7 @@ Model settings resolve through the chain above. The main settings are:
 | `mode` | `conversation` (default), `supervised`, or `auto` — see [Modes](#modes) |
 | `policy_mode` | `hybrid` (default), `symbolic`, or `llm` capability selection |
 | `max_steps` | Model-step ceiling per chat request; unset defaults to `200`, `0` means unlimited |
-| `task_output_limit` | **Task Output Limit** in Mythic’s Sage channel settings. With `-1`, the handoff defaults to 4,096 characters per task in Conversation and Autonomous or 24,000 in Supervised. Use `1–96000` for a custom cutoff or `0` for full output with continuation pages. Sage still bounds the evidence in a single model call. |
+| `task_output_limit` | **Task Output Limit** in Mythic’s Sage channel settings; only the channel sets it (no user secret or environment variable does). With `-1`, the handoff defaults to 4,096 characters per task in Conversation and Autonomous or 24,000 in Supervised. Use `1–96000` for a custom cutoff or `0` for full output with continuation pages. Sage still bounds the evidence in a single model call. |
 | `SAGE_OPENAI_API` | **OpenAI API**: `chat_completions` or `responses` selects one; blank means Responses on OpenAI's own API and Chat Completions everywhere else (OpenAI, LiteLLM Gateway and Custom) |
 | `SAGE_OPENAI_ACCESS_PROGRAM` | **OpenAI Daybreak**: `standard` (Off), `daybreak_blue` or `daybreak_red`. Any value, Off included, requires the Responses API; blank sends Off on Responses |
 | `SAGE_OPENAI_SAFETY_IDENTIFIER` | **OpenAI Safety Identifier**: a stable pseudonym for the person using the chat, sent as `safety_identifier` |
