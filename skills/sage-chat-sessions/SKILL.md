@@ -100,10 +100,10 @@ agent-operated runs.
   holds normalized card fields, never card arguments, so no credential value reaches it.
 - Range resets stay a separate, operator-authorized step.
 - **A check that a run happened reads only what code wrote.** The `/bloodhound` setup proves BloodHound is connected
-  and ready to ingest; it collects nothing. So the domains BloodHound holds after a run come from cards the model
-  chose, and they are an outcome. A run-validity check on them drops exactly the runs that went badly.
-  - Symptom: a reviewer found the check would drop 31 of 72 recorded runs and move three items from mid-range to the
-    ceiling.
+  and ready to ingest; it collects nothing. So the domains BloodHound holds after a run come from collection cards
+  the run reached, and they are an outcome. A run-validity check on them drops mostly the runs that went badly.
+  - Symptom: a reviewer found the check would drop 31 of 72 recorded runs, every one of them below 6 of 6
+    milestones, and move three milestones' pass rates from the 20-80% band to above 80%.
   - Fix: count a run as having happened when its log shows the battery's first step sent (the setup check passed),
     and record collection as an observation.
   - Cost: one review round before any run (learned 2026-12-19).
