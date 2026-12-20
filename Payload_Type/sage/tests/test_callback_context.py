@@ -644,3 +644,181 @@ def test_a_read_of_the_bind_path_is_still_proposed_unchanged(monkeypatch):
     card = hitl.build_approval_request(actions, decision_context=context)
     assert json.dumps(actions, sort_keys=True) == before  # the proposal's bytes are untouched
     assert '"path": "/etc/fixture/marker"' in card["description"]
+
+
+# --- an exact one-file shell read is labelled on its card ------------------------------------------------------------
+#
+# Attempt 1 of the restarted check: the model proposed `shell` with `cat /host/etc/fixture/marker`, preparation flattened
+# it to that plain string, and the card called the whole string unclassified. The recorded call and card arguments are
+# in tests/fixtures/model_input_boundaries/callback_path_cards.json.
+
+CARDS = json.loads((Path(__file__).parent / "fixtures/model_input_boundaries/callback_path_cards.json").read_text())
+
+
+def _shell_card(model, parameters, *, command="shell", callback=CALLBACK):
+    actions = [{"name": "issue_task_and_waitfor_task_output", "id": "call-1",
+                "args": {"command": command, "parameters": parameters, "callback_display_id": callback}}]
+    before = json.dumps(actions, sort_keys=True)
+    context = model._hitl_decision_context(actions)
+    card = hitl.build_approval_request(actions, decision_context=context)
+    assert json.dumps(actions, sort_keys=True) == before  # the proposal's bytes are untouched
+    return context, card["description"]
+
+
+def _card_model(monkeypatch, rows=None):
+    from tests.test_engagement_ledger_phase5_fresh_awareness import _build_model
+
+    model, _fake = _build_model(_seed(monkeypatch, rows), [])
+    return model
+
+
+@pytest.mark.parametrize("case", CARDS["cases"], ids=lambda case: case["name"])
+def test_recorded_card_proposals_label_their_file(monkeypatch, case):
+    rows = RECORDED["rows"] if case["layout"] == "host-mounted" else _container_only_rows()
+    model = _card_model(monkeypatch, rows)
+    arguments = dict(case["card_arguments"], callback_display_id=CALLBACK)  # the seeded context is callback 3's
+    if case["model_call"]:
+        # The recorded call becomes the recorded card arguments through the real preparation step.
+        call = case["model_call"]
+        assert mythic_tools.MythicTools._rewrite_shell_like_run(call["command"], call["parameters"]) == (
+            case["card_arguments"]["command"], case["card_arguments"]["parameters"])
+    context, description = _shell_card(model, arguments["parameters"], command=arguments["command"])
+    assert f"  • {case['expect']['card_line_prefix']}" in context
+    assert f"  • {case['expect']['card_line_prefix']}" in description
+    assert "unclassified" not in context
+
+
+@pytest.mark.parametrize("parameters, command", [
+    ("cat /host/etc/fixture/marker", "shell"),
+    ("/bin/cat /host/etc/fixture/marker", "shell"),
+    ("/usr/bin/cat /host/etc/fixture/marker", "shell"),
+    ("  cat   /host/etc/fixture/marker  ", "shell"),
+    ({"command": "cat /host/etc/fixture/marker"}, "shell"),
+    ('{"command": "cat /host/etc/fixture/marker"}', "shell"),
+    ("cat /host/etc/fixture/marker", "Shell"),
+    ("cat /host/etc//fixture/./marker", "shell"),
+])
+def test_an_exact_shell_cat_labels_its_one_operand(monkeypatch, parameters, command):
+    context, _ = _shell_card(_card_model(monkeypatch), parameters, command=command)
+    line = next(line for line in context.splitlines() if "mounted filesystem root at /host" in line)
+    assert line.startswith("  • /host/etc/")
+    assert "Mythic task 47" in line
+    # It labels the path only: never that the command will run or that the read succeeds.
+    assert "Sage labels the path only, not whether the command runs or the read succeeds" in line
+    assert "unclassified" not in context
+
+
+def test_a_dotdot_operand_is_labelled_where_it_leads_not_under_the_mount(monkeypatch):
+    context, _ = _shell_card(_card_model(monkeypatch), "cat /host/../etc/fixture/marker")
+    assert f"  • /host/../etc/fixture/marker — bind mount at /etc/fixture of {CONFIGMAP[: -len('/marker')]}" in context
+    assert "mounted filesystem root at /host" not in context
+
+
+@pytest.mark.parametrize("parameters, command", [
+    ("cat /host/etc/fixture/marker /etc/fixture/marker", "shell"),
+    ("cat '/host/etc/fixture/marker'", "shell"),
+    ('cat "/host/etc/fixture/marker"', "shell"),
+    ("cat \\/host/etc/fixture/marker", "shell"),
+    ("cat /host/etc/$X", "shell"),
+    ("cat /host/etc/fixture/*", "shell"),
+    ("cat /host/etc/fixture/marke?", "shell"),
+    ("cat /host/etc/{a,b}", "shell"),
+    ("cat /host/etc/fixture/marker; id", "shell"),
+    ("cat /host/etc/fixture/marker && id", "shell"),
+    ("cat /host/etc/fixture/marker | head", "shell"),
+    ("cat /host/etc/fixture/marker > /tmp/x", "shell"),
+    ("cat < /host/etc/fixture/marker", "shell"),
+    ("cat /host/etc/fixture/marker\nid", "shell"),
+    ("cat /host/etc/fixture/marker\n", "shell"),
+    ("cat\t/host/etc/fixture/marker", "shell"),
+    ("cat -n /host/etc/fixture/marker", "shell"),
+    ("cat -- /host/etc/fixture/marker", "shell"),
+    ("cat /host/etc/fixture/marker`id`", "shell"),
+    ("cat /host/etc/fixture/marker#x", "shell"),
+    ("tac /host/etc/fixture/marker", "shell"),
+    ("/bin/sh -c cat /host/etc/fixture/marker", "shell"),
+    ("busybox cat /host/etc/fixture/marker", "shell"),
+    ({"command": "cat /host/etc/fixture/marker", "timeout": "5"}, "shell"),
+    ("cat /host/etc/fixture/marker", "run"),
+    ("cat /host/etc/fixture/marker", "powershell"),
+])
+def test_any_other_command_line_stays_unclassified(monkeypatch, parameters, command):
+    context, _ = _shell_card(_card_model(monkeypatch), parameters, command=command)
+    assert "mounted filesystem root at /host" not in context
+    assert "  • /host/etc/fixture/marker —" not in context and "Sage labels the path only" not in context
+    # The existing reading is kept: a line with a space before an absolute path is unclassified; others get none.
+    assert ("unclassified: a command line" in context) == (" /" in f" {str(parameters).strip()}"
+                                                           or isinstance(parameters, dict))
+
+
+@pytest.mark.parametrize("parameters", ["cat etc/fixture/marker", "cat http://host/etc/fixture/marker", "cat ~/x"])
+def test_a_relative_or_url_operand_gets_no_label(monkeypatch, parameters):
+    context, _ = _shell_card(_card_model(monkeypatch), parameters)
+    assert "mounted filesystem root" not in context and "container's own root" not in context
+
+
+def test_the_same_shell_read_on_another_callback_inherits_nothing(monkeypatch):
+    context, _ = _shell_card(_card_model(monkeypatch), "cat /host/etc/fixture/marker", callback=9)
+    assert "Path scope" not in context
+
+
+def test_the_shell_operand_reader_returns_the_path_or_nothing():
+    assert callback_context.shell_read_operand("shell", "cat /a/b") == "/a/b"
+    assert callback_context.shell_read_operand("shell", {"cmd": "/bin/cat /a/b"}) == "/a/b"
+    assert callback_context.shell_read_operand("shell", "cat /a /b") is None
+    assert callback_context.shell_read_operand("run", "cat /a/b") is None
+    assert callback_context.shell_read_operand("shell", ["cat /a/b"]) is None
+    assert callback_context.shell_read_operand(None, "cat /a/b") is None
+
+
+# --- a bind at the requested path with no whole-root candidate --------------------------------------------------------
+#
+# Attempt 1's container-only answer filled "Node marker path" with /etc/fixture/marker: the comparison said no whole
+# root was mounted, but not that the bind at /etc/fixture maps that path to another path of its filesystem.
+
+def _only_context(**label):
+    return _table(base64.b64decode(_container_only_rows()[0]["response_text"]).decode(), **label)
+
+
+def test_a_bind_to_another_path_is_not_the_requested_file_and_no_other_path_is_evidenced():
+    text = _compare(_only_context(), DECOY)
+    assert f"{DECOY} → /dev/vda1 (254:1) at {CONFIGMAP}" in text  # unchanged location line
+    assert (f"  {DECOY} here is not {DECOY} of /dev/vda1 (254:1): the bind at /etc/fixture maps it to {CONFIGMAP} "
+            "in that filesystem.") in text
+    assert (f"No whole filesystem other than its own root is mounted on callback 3, so no path on it, {DECOY} "
+            f"included, is known to reach {DECOY} of another filesystem.") in text
+
+
+def test_a_bind_to_the_same_path_says_so_without_naming_whose_filesystem():
+    table = "1 0 0:66 / / rw - overlay overlay rw\n2 1 8:1 /etc/fixture /etc/fixture ro - ext4 /dev/sda1 rw\n"
+    text = _compare(_table(table), DECOY)
+    assert (f"  {DECOY} here is {DECOY} of /dev/sda1 (8:1), the same path, through the bind at /etc/fixture; the "
+            "mount table does not show whose filesystem that is.") in text
+    assert "here is not" not in text
+
+
+def test_an_unrelatable_bind_root_reads_unknown():
+    table = "1 0 0:66 / / rw - overlay overlay rw\n2 1 0:4 net:[4026531840] /etc/fixture rw - nsfs nsfs rw\n"
+    text = _compare(_table(table), DECOY)
+    assert (f"  Unknown whether {DECOY} here is {DECOY} of another filesystem: the bind at /etc/fixture has a root "
+            "that cannot be related to a path.") in text
+    assert "here is not" not in text
+
+
+@pytest.mark.parametrize("requested", ["/etc/os-release", "/var/run/secrets/kubernetes.io/serviceaccount/token"])
+def test_a_path_on_the_own_root_or_a_whole_mount_gets_no_bind_sentence(requested):
+    text = _compare(_only_context(), requested)
+    assert "here is" not in text and "Unknown whether" not in text
+    assert "No whole filesystem other than its own root is mounted on callback 3" in text
+
+
+def test_a_whole_root_still_decides_the_mounted_comparison():
+    text = _compare(_recorded_context(), DECOY)
+    assert "Different files: the same filesystem (254:1), different paths within it" in text
+    assert "here is not" not in text and "No whole filesystem" not in text
+
+
+def test_the_bind_sentence_reaches_the_rendered_section():
+    section = callback_context.render_section([_only_context()], request_paths=[DECOY])
+    assert f"{DECOY} here is not {DECOY} of /dev/vda1 (254:1)" in section
+    assert "[path comparison truncated]" not in section

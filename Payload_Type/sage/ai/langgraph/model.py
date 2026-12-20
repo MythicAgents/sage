@@ -19105,7 +19105,8 @@ Be specific and accurate (3-5 bullet points). Only summarize YOUR OWN actions ba
         if not callable(lookup):
             return ""
         callback = args.get("callback_display_id")
-        return callback_context.card_block(callback, args.get("parameters"), lookup(callback))
+        return callback_context.card_block(callback, args.get("parameters"), lookup(callback),
+                                           command=args.get("command"))
 
     def _capability_card_plan_text(self, args: dict[str, Any]) -> str:
         """Render the planned inner-task sequence for an execute_capability card."""

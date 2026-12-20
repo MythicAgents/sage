@@ -47,12 +47,16 @@ between minor releases.
   `/proc/self/mountinfo` (on Poseidon, `run /bin/cat /proc/self/mountinfo`) and, on every Supervisor and Mythic Operator
   turn, shows which filesystem each callback's paths belong to; a proposed task's approval card labels each path it
   carries as the container's own root, a mounted filesystem root or a bind-mounted file or directory (named with the
-  Mythic task that revealed it), or unclassified for a command line. When a request names an absolute path, the same
+  Mythic task that revealed it), or unclassified for a command line. A `shell` command line that is exactly `cat`
+  and one plain absolute path gets that path labelled; the label says nothing about whether the command runs or the
+  read succeeds, and any other command line stays unclassified. When a request names an absolute path, the same
   view says which file that path reaches on each callback with a mount table, and which file the same path reaches under
   each mounted filesystem root (or, for a path under one, on the container's own root): the covering mount, its device
   and the path within that filesystem. It compares at most three paths from one request, on at most three callbacks. A
   bind from the same disk, such as a pod's ConfigMap mounted at `/etc/fixture`, is shown as a different file from the
-  same path under the mounted root. The comparison is lexical (it does not follow symlinks) and reads "unknown" when a
+  same path under the mounted root. Where no filesystem other than the container's own root is mounted whole, a path
+  inside such a bind is said to be a different path of that filesystem (or the same one), and no path on the callback
+  is presented as reaching that path of another filesystem. The comparison is lexical (it does not follow symlinks) and reads "unknown" when a
   mount's root cannot be related to a path. A callback with neither a mount table from a task nor an operator label gets
   no path labels, and Sage does not assume it is a bare host. A mounted filesystem root reads as "host identity
   unconfirmed" unless an operator labels it; Sage does not confirm a host from later reads. The new

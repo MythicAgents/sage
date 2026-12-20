@@ -61,6 +61,8 @@ _MAX_WHOLE_ROOTS = 3
 _REQUEST_PATH = re.compile(r"(?<![\w:/.~$}\])>-])/[A-Za-z0-9._@%+=~-]*(?:/[A-Za-z0-9._@%+=~-]*)*")
 _MAX_OTHER_MOUNTS = 4
 _MAX_CARD_PATHS = 8
+# An exact plain read in a shell command line: spaces, a cat binary, spaces, one absolute path of plain characters.
+_SHELL_CAT = re.compile(r" *(?:cat|/bin/cat|/usr/bin/cat) +(/[A-Za-z0-9._@%+=:,/-]*) *")
 
 
 def _unescape(value: str) -> str:
@@ -326,11 +328,42 @@ def path_values(parameters: Any) -> tuple[list[str], list[str]]:
     return paths, unclassified
 
 
-def card_block(callback_display_id: Any, parameters: Any, context: CallbackContext | None) -> str:
+def shell_read_operand(command: Any, parameters: Any) -> str | None:
+    """The one file of an exact plain read in a ``shell`` task's command line, or ``None``.
+
+    Display only, for the approval card: ``cat`` (or ``/bin/cat``, ``/usr/bin/cat``) and one absolute path of plain
+    characters, nothing else. The parameters are the command line itself, or a mapping (or JSON object string) whose
+    one value is. Any quote, escape, expansion, glob, option, redirection, pipeline, separator, control character or
+    second operand is not this form; it is not a shell parser and says nothing about whether the command runs."""
+    if str(command or "").strip().casefold() != "shell":
+        return None
+    line = parameters
+    if isinstance(line, str) and line.strip().startswith("{"):
+        try:
+            line = json.loads(line)
+        except ValueError:
+            return None
+    if isinstance(line, Mapping):
+        values = list(line.values())
+        line = values[0] if len(values) == 1 else None
+    if not isinstance(line, str):
+        return None
+    match = _SHELL_CAT.fullmatch(line)
+    return match.group(1) if match else None
+
+
+def card_block(callback_display_id: Any, parameters: Any, context: CallbackContext | None,
+               command: Any = None) -> str:
     """Plain-text path scopes for an approval card, or "" when the callback has no context (cards for callbacks
-    with no observed layout or label are unchanged)."""
+    with no observed layout or label are unchanged). An exact one-file ``shell`` read labels its operand."""
     if context is None or not context.known:
         return ""
+    operand = shell_read_operand(command, parameters)
+    if operand is not None:
+        scope = classify_path(operand, context)
+        return (f"Path scope on callback {callback_display_id} (Sage context, not a check):\n"
+                f"  • {operand} — {scope.text}. It is the one file `cat` names in this shell command line; Sage "
+                "labels the path only, not whether the command runs or the read succeeds")
     paths, unclassified = path_values(parameters)
     if not paths and not unclassified:
         return ""
@@ -501,6 +534,29 @@ def _verdict(first: SourceLocation | None, other: SourceLocation | None) -> str:
             "device does not make two paths one file.")
 
 
+def _bind_lines(path: str, location: SourceLocation | None, callback: int) -> list[str]:
+    """With no whole filesystem mounted besides the callback's own root: whether a bind at ``path`` shows that same
+    path of its filesystem, and that no path on the callback is known to reach ``path`` of another filesystem."""
+    shown = _shown(path)
+    none_whole = f"No whole filesystem other than its own root is mounted on callback {callback}"
+    if location is None or location.mount_point == "/" or location.whole:
+        return [f"  {none_whole}, so no other path on it is known to reach {shown} of another filesystem."]
+    point = _shown(location.mount_point)
+    if not location.source_path or not location.device:
+        return [f"  Unknown whether {shown} here is {shown} of another filesystem: the bind at {point} has a root "
+                "that cannot be related to a path.",
+                f"  {none_whole}, so no other path on it is known to reach {shown} of another filesystem."]
+    filesystem = f"{_shown(location.source if location.source.startswith('/dev/') else location.fstype)} " \
+                 f"({_shown(location.device)})"
+    if location.source_path == location.path:
+        return [f"  {shown} here is {shown} of {filesystem}, the same path, through the bind at {point}; the mount "
+                "table does not show whose filesystem that is.",
+                f"  {none_whole}, so no other path on it is known to reach {shown} of another filesystem."]
+    return [f"  {shown} here is not {shown} of {filesystem}: the bind at {point} maps it to "
+            f"{_shown(location.source_path)} in that filesystem.",
+            f"  {none_whole}, so no path on it, {shown} included, is known to reach {shown} of another filesystem."]
+
+
 def comparison_lines(context: CallbackContext, paths: Iterable[str]) -> list[str]:
     """For each requested path, the candidate paths on this callback and the file each reaches.
 
@@ -533,8 +589,7 @@ def comparison_lines(context: CallbackContext, paths: Iterable[str]) -> list[str
                     else _shown(candidate))
             lines.append(f"  • {name} → {_location_text(location, context)}")
         if len(candidates) == 1:
-            lines.append(f"  No whole filesystem other than its own root is mounted on callback {callback}, so no "
-                         f"other path on it is known to reach {_shown(normalized)} of another filesystem.")
+            lines.extend(_bind_lines(normalized, locations[0], callback))
         for candidate, location in zip(candidates[1:], locations[1:]):
             prefix = "" if len(candidates) == 2 else f"{_shown(candidates[0])} and {_shown(candidate)}: "
             lines.append(f"  {prefix}{_verdict(locations[0], location)}")

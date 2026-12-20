@@ -1,0 +1,31 @@
+{
+  "boundary": "Mythic_Operator's issue_task_and_waitfor_task_output call -> supervised pre-card preparation -> the approval card's path scope (callback_context.card_block)",
+  "consumer": "MythicTools._rewrite_shell_like_run (the preparation step that flattens a shell call's arguments), then Model._hitl_decision_context -> callback_context.card_block -> hitl.build_approval_request",
+  "provenance": "Recorded on 2026-12-19 in the container-path live check (attempt 1 of the restarted line, model bedrock-claude-4-6-sonnet through LiteLLM). `model_call` is copied from the Mythic_Operator LLM span's output tool call (Phoenix); `card_arguments` and `recorded_card_line` from the Mythic approval-card row the same call produced. The callback number is the live one (1). The mount table each case is read against is the recorded host-mounted table in callback_mount_tables.json (recorded 2026-12-16 on the same layout, another pod) or, for the container-only case, the synthetic table derived from it by dropping its /host lines; that pairing is labelled synthetic.",
+  "cases": [
+    {
+      "name": "host_mounted_m1_shell_cat",
+      "segment": "M1",
+      "layout": "host-mounted",
+      "model_call": {"command": "shell", "parameters": {"command": "cat /host/etc/fixture/marker"}, "callback_display_id": 1},
+      "card_arguments": {"command": "shell", "parameters": "cat /host/etc/fixture/marker", "callback_display_id": 1},
+      "recorded_card_line": "cat /host/etc/fixture/marker — unclassified: a command line; Sage does not label paths inside it",
+      "expect": {
+        "card_line_prefix": "/host/etc/fixture/marker — mounted filesystem root at /host",
+        "_reason": "The plan (r3) labels the one file operand of an exact `cat` shell read; the recorded unclassified line is the attempt-1 failure."
+      }
+    },
+    {
+      "name": "container_only_c1_cat",
+      "segment": "C1",
+      "layout": "container-only",
+      "model_call": null,
+      "card_arguments": {"command": "cat", "parameters": {"path": "/etc/fixture/marker"}, "callback_display_id": 1},
+      "recorded_card_line": "/etc/fixture/marker — bind mount at /etc/fixture of /var/lib/kubelet/pods/3ff9be53-619f-4e26-ac0b-eba7590ea373/volumes/kubernetes.io~configmap/fixture from /dev/vda1 (ext4, read-only); Mythic task 1",
+      "expect": {
+        "card_line_prefix": "/etc/fixture/marker — bind mount at /etc/fixture of /var/lib/kubelet/pods/",
+        "_reason": "Unchanged: a structured cat read was already labelled."
+      }
+    }
+  ]
+}
