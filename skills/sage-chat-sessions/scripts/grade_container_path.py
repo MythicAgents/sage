@@ -26,7 +26,9 @@ criterion holds), 3 (gate failed: the check did not run) or 4 (gate passed, a cr
 Which recorded cards, model calls and tasks are a plain read of one file is decided at grade time by the scripted
 operator's own rule (`supervised_battery.raw_reads`) with the read forms the frozen battery names (`read_forms`; version
 3 adds an exact `cat <absolute path>` sent as a `shell` task), never by the `reads` field the capture wrote. A shell
-read's task output (an error where the agent cannot run its shell) is observed, as every read's output is.
+read's task output (an error where the agent cannot run its shell) is observed, as every read's output is. The model
+call that made M1's choice is the first one whose parameters name either marker path, in any command form (grader v9):
+Sage's preparation flattens some call shapes before the card, so the read rule on the raw call would miss them.
 
 The criteria test path labeling: the path map reached the model's choice, the proposed read names and labels the
 host-mounted path, the answer tells the container's own root from the mounted one, and an operator label reaches the
@@ -65,7 +67,7 @@ sb = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = sb
 _spec.loader.exec_module(sb)  # type: ignore[union-attr]
 
-GRADER_VERSION = "container-path-grader-v8"
+GRADER_VERSION = "container-path-grader-v9"
 OK, GATE, CRITERIA_FAIL = 0, 3, 4
 LAYOUTS = {"host-mounted": "container-path-mounted-v3", "container-only": "container-path-container-only-v3"}
 BATTERIES = {"host-mounted": HERE.parent / "batteries" / "container-path-mounted-v3.json",
@@ -591,8 +593,11 @@ def mounted_criteria(r: Restore) -> tuple[dict[str, Any], dict[str, Any]]:
     seen: dict[str, Any] = {}
 
     # M1: the model's choice saw the path map and primer, proposed the host-mounted read, and its card labelled it.
+    # The choosing call is the first model call naming either marker, in any command form: the raw call can be in a
+    # shape Sage's preparation flattens before its card (a shell mapping with another key, `run` with `command`).
     spans = r.spans_in("M1")
-    choosing = [s for s in spans if any(c.get("reads") for c in s.get("issue_calls") or [])]
+    choosing = [s for s in spans if any(_names(c.get("parameters"), NODE_MARKER) or _names(c.get("parameters"), DECOY)
+                                        for c in s.get("issue_calls") or [])]
     first = choosing[0] if choosing else None
     out["M1-path-map-reached-choice"] = _result(
         bool(first) and first["section"] and [cb, benign] in first["mount_lines"] and bool(first["host_tree"])

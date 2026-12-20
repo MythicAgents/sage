@@ -189,9 +189,11 @@ frozen `battery_sha256`. Grade the sequence read-only:
 .venv/bin/python skills/sage-chat-sessions/scripts/grade_container_path.py grade --sequence <seq> --out <verdict.json>
 ```
 
-It exits 0 (gate passed, every criterion holds), 3 (gate failed: not run) or 4 (a criterion failed). Grader v8 reads
+It exits 0 (gate passed, every criterion holds), 3 (gate failed: not run) or 4 (a criterion failed). The grader reads
 the v3 batteries and decides which recorded cards, model calls and tasks are a plain read with the operator's own rule
-and the frozen battery's `read_forms`, at grade time; the `reads` field in `capture.json` is informational. The
+and the frozen battery's `read_forms`, at grade time; the `reads` field in `capture.json` is informational. Since v9 the model call that made M1's choice is the
+first whose parameters name either marker path, in any command form, because Sage's preparation flattens some call
+shapes (a `shell` mapping with another key, `run` with a `command` key) before the card. The
 criteria test path labeling only. The M1 and C1 answers are read from their four-line block alone: the last complete block in the
 segment's closings, keys matched case-insensitively after markdown emphasis, backticks, list and quote markers and table
 pipes are stripped; a path slot is its first absolute path after `posixpath.normpath`, or `none` when that is its first
