@@ -582,6 +582,12 @@ Each deployment keeps its own runtime state, and switching carries some of it bu
   `certs/` and binaries in `tools/` reach the installed copy without copying by hand. It does not sync
   `.env`: give the container its model and BloodHound settings through the chat channel's configuration or
   the installed copy's own `.env`.
+- **A new worktree has none of the git-ignored operator files.** Before its first deploy, copy `certs/` and `tools/`
+  into it from the main checkout: the sync mirrors the working tree with `--delete`, so a worktree without them
+  removes them from the installed copy. Before any Ludus step, give it the checkout's `.mcp.json` (a link is enough):
+  `ludus.py` reads `<repo root>/.mcp.json`, and without it every Ludus read fails with `FileNotFoundError`, so a reset
+  refuses before it starts. (Learned 2026-12-19: a gate-only cycle from a fresh worktree stopped at its first range
+  read; a minute lost, no range change.)
 - **What needs a restart.** Sage picks the TLS bundle once at startup, so a changed bundle needs a restart.
   `tools/` is read on each tool call and needs neither restart nor rebuild.
 - **Which build it is.** A local `mythic-cli build sage` (with `sage_use_build_context` set) reports

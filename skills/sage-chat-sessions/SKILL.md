@@ -161,7 +161,8 @@ range, Mythic or model. Point it at run folders or at any folder above them; it 
   build.
   - Symptom: a 0-of-6 floor read as the current runtime's.
   - Cause: the floor came from a series pinned to a build older than two fixes to how objective steps close.
-  - Fix: on the current runtime, the same battery and model reach every milestone in 20–80% of runs.
+  - Fix: read or rerun the battery at the current runtime's build. There, one model reached each milestone in 20–80%
+    of its runs, and another reached all six in every run.
   - Cost: a review and a research summary both reasoned from the stale floor. Read the `build` in each `items` heading
     before comparing two numbers.
 

@@ -198,7 +198,10 @@ def stall_classes(
             {
                 e["rule"]
                 for e in events
-                if e["event"] in ("decision", "send") and e.get("rule") in TRIGGER_RULES
+                if (e["event"] == "decision" and e.get("rule") in TRIGGER_RULES)
+                # A failed step's driver sends the next step's first prompt under `g7-failed`
+                # (`Operator._fail_segment`), so only a redirect send is its own step's trigger.
+                or (e["event"] == "send" and e.get("rule") == "g7-redirect")
             }
             | {
                 "g7-failed"

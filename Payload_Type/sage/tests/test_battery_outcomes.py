@@ -84,6 +84,7 @@ class SyntheticRun:
         status: str = "complete",
         stop: str | None = None,
         rules: tuple[str, ...] = (),
+        send_rule: str = "next-prompt",
         segment_failed: bool = False,
         reached: tuple[str, ...] = (),
         unrecognized: tuple[int, ...] = (),
@@ -95,7 +96,7 @@ class SyntheticRun:
                 "event": "send",
                 "request": request,
                 "segment": name,
-                "rule": "next-prompt",
+                "rule": send_rule,
                 "intervention": None,
             }
         )
@@ -331,6 +332,22 @@ def test_the_operators_trigger_rule_makes_a_step_rejected(
     run = SyntheticRun()
     run.step("north", outcome="completed", rules=rules, segment_failed=failed, unrecognized=(1,))
     assert run.classes()[0][1] == "rejected"
+
+
+def test_a_redirect_sent_in_the_step_makes_it_rejected() -> None:
+    run = SyntheticRun()
+    run.step("north", outcome="completed", unrecognized=(1,))
+    run.step("north", outcome="completed", send_rule="g7-redirect", unrecognized=(1,))
+    assert run.classes()[0][:2] == ("north", "rejected")
+
+
+def test_the_next_steps_first_send_after_a_failed_step_is_not_its_trigger() -> None:
+    # The driver's `Operator._fail_segment` advances with rule `g7-failed`, so the next step's first prompt is sent
+    # under that rule. It is the earlier step's trigger, not the next step's.
+    run = SyntheticRun()
+    run.step("north", outcome="completed", rules=("g7-failed",), segment_failed=True, unrecognized=(1,))
+    run.step("parent", outcome="completed", send_rule="g7-failed", unrecognized=(2,))
+    assert run.classes()[:2] == [("north", "rejected", False), ("parent", "closed-without-proof", True)]
 
 
 @pytest.mark.parametrize(
