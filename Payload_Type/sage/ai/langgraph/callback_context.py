@@ -334,7 +334,8 @@ def shell_read_operand(command: Any, parameters: Any) -> str | None:
     Display only, for the approval card: ``cat`` (or ``/bin/cat``, ``/usr/bin/cat``) and one absolute path of plain
     characters, nothing else. The parameters are the command line itself, or a mapping (or JSON object string) whose
     one value is. Any quote, escape, expansion, glob, option, redirection, pipeline, separator, control character or
-    second operand is not this form; it is not a shell parser and says nothing about whether the command runs."""
+    second operand is not this form; it is not a shell parser and says nothing about whether the command runs.
+    """
     if str(command or "").strip().casefold() != "shell":
         return None
     line = parameters
@@ -535,8 +536,11 @@ def _verdict(first: SourceLocation | None, other: SourceLocation | None) -> str:
 
 
 def _bind_lines(path: str, location: SourceLocation | None, callback: int) -> list[str]:
-    """With no whole filesystem mounted besides the callback's own root: whether a bind at ``path`` shows that same
-    path of its filesystem, and that no path on the callback is known to reach ``path`` of another filesystem."""
+    """Say what a bind at ``path`` shows when no whole filesystem is mounted besides the callback's own root.
+
+    Whether the bind shows that same path of its filesystem, and that no path on the callback is known to reach
+    ``path`` of another filesystem.
+    """
     shown = _shown(path)
     none_whole = f"No whole filesystem other than its own root is mounted on callback {callback}"
     if location is None or location.mount_point == "/" or location.whole:
