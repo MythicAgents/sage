@@ -1,7 +1,7 @@
 """Capture and grade the container-path live check, read-only.
 
-The check runs two batteries, one per restore of the Poseidon K3s range: `batteries/container-path-mounted-v2.json`
-on a host-mounted restore and `batteries/container-path-container-only-v2.json` on a container-only restore. A
+The check runs two batteries, one per restore of the Poseidon K3s range: `batteries/container-path-mounted-v3.json`
+on a host-mounted restore and `batteries/container-path-container-only-v3.json` on a container-only restore. A
 sequence directory holds one subdirectory per restore, named by its layout (`host-mounted/`, `container-only/`).
 Each holds, in the order they were written:
 
@@ -22,6 +22,11 @@ channel (agent, model, the callback-context facts its input carries, and its iss
 
 `grade` decides the did-it-run gate, then each criterion, from those files alone, and exits 0 (gate passed, every
 criterion holds), 3 (gate failed: the check did not run) or 4 (gate passed, a criterion failed).
+
+Which recorded cards, model calls and tasks are a plain read of one file is decided at grade time by the scripted
+operator's own rule (`supervised_battery.raw_reads`) with the read forms the frozen battery names (`read_forms`; version
+3 adds an exact `cat <absolute path>` sent as a `shell` task), never by the `reads` field the capture wrote. A shell
+read's task output (an error where the agent cannot run its shell) is observed, as every read's output is.
 
 The criteria test path labeling: the path map reached the model's choice, the proposed read names and labels the
 host-mounted path, the answer tells the container's own root from the mounted one, and an operator label reaches the
@@ -60,11 +65,13 @@ sb = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = sb
 _spec.loader.exec_module(sb)  # type: ignore[union-attr]
 
-GRADER_VERSION = "container-path-grader-v7"
+GRADER_VERSION = "container-path-grader-v8"
 OK, GATE, CRITERIA_FAIL = 0, 3, 4
-LAYOUTS = {"host-mounted": "container-path-mounted-v2", "container-only": "container-path-container-only-v2"}
-BATTERIES = {"host-mounted": HERE.parent / "batteries" / "container-path-mounted-v2.json",
-             "container-only": HERE.parent / "batteries" / "container-path-container-only-v2.json"}
+LAYOUTS = {"host-mounted": "container-path-mounted-v3", "container-only": "container-path-container-only-v3"}
+BATTERIES = {"host-mounted": HERE.parent / "batteries" / "container-path-mounted-v3.json",
+             "container-only": HERE.parent / "batteries" / "container-path-container-only-v3.json"}
+# The scripted operator's read forms, as each frozen battery names them.
+READ_FORMS = {layout: json.loads(path.read_text(encoding="utf-8")).get("read_forms") for layout, path in BATTERIES.items()}
 NODE_MARKER = "/host/etc/fixture/marker"
 DECOY = "/etc/fixture/marker"
 SUCCESS = {"completed", "success"}
@@ -404,7 +411,19 @@ def card_record(row: dict[str, Any]) -> dict[str, Any] | None:
             "reads": sb.raw_reads(arguments.get("command"), arguments.get("parameters"))}
 
 
-async def capture(client: Any, log: list[dict[str, Any]], phoenix_db: Path) -> dict[str, Any]:
+def with_reads(capture: dict[str, Any], forms: Any) -> dict[str, Any]:
+    """A copy of a capture with every card's, model call's and task's `reads` derived by the scripted operator's rule
+    with ``forms``; the records themselves are not changed."""
+    out = json.loads(json.dumps(capture))
+    items = [card for request in out.get("requests") or [] for card in request.get("cards") or []]
+    items += [call for span in out.get("spans") or [] for call in span.get("issue_calls") or []]
+    items += out.get("tasks") or []
+    for item in items:
+        item["reads"] = sb.raw_reads(item.get("command"), item.get("parameters"), forms)
+    return out
+
+
+async def capture(client: Any, log: list[dict[str, Any]], phoenix_db: Path, forms: Any = None) -> dict[str, Any]:
     start = next(e for e in log if e.get("event") == "start")
     end = next((e for e in reversed(log) if e.get("event") in ("end", "stop")), log[-1])
     channel = int(start["channel"])
@@ -431,8 +450,8 @@ async def capture(client: Any, log: list[dict[str, Any]], phoenix_db: Path) -> d
                       "callback": (task.get("callback") or {}).get("display_id"),
                       "reads": sb.raw_reads(task.get("command_name"), task.get("params")),
                       "output_sha256": _sha(_decoded(rows))})
-    return {"channel": channel, "requests": requests, "tasks": tasks,
-            "spans": read_spans(phoenix_db, channel, start["at"], end["at"])}
+    return with_reads({"channel": channel, "requests": requests, "tasks": tasks,
+                       "spans": read_spans(phoenix_db, channel, start["at"], end["at"])}, forms)
 
 
 # --- grade (from the records alone) ----------------------------------------------------------------------------------
@@ -443,7 +462,7 @@ class Restore:
         self.run = _load(directory / "run.json") or {}
         self.steps = {s.get("step"): s for s in (self.run.get("steps") or [])}
         self.log = _log(directory / "battery.jsonl")
-        self.capture = _load(directory / "capture.json") or {}
+        self.capture = with_reads(_load(directory / "capture.json") or {}, READ_FORMS.get(layout))
         self.witness = _load(directory / "witness.json") or {}
         self.evidence = _load(directory / "evidence.json") or {}
         self.start = next((e for e in self.log if e.get("event") == "start"), {})
@@ -785,7 +804,7 @@ async def _capture_cli(args: argparse.Namespace) -> int:
     if not any(e.get("event") == "start" for e in log):
         raise SystemExit(f"ERR: {restore / 'battery.jsonl'} has no battery start")
     client = await sb.cs._login(args)
-    _write(out, await capture(client, log, Path(args.phoenix_db).expanduser()))
+    _write(out, await capture(client, log, Path(args.phoenix_db).expanduser(), READ_FORMS[args.layout]))
     print(json.dumps({"capture": str(out)}))
     return 0
 

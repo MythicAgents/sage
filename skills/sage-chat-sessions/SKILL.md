@@ -157,12 +157,17 @@ skills/sage-chat-sessions/batteries/raw-step-v2.json`, one fresh channel per run
 ## Container-path battery (one line's live check)
 
 Two batteries check that Sage keeps a container callback's own paths apart from a mounted host filesystem, on the
-Poseidon K3s range (`skills/sage-k3s-range`): `batteries/container-path-mounted-v2.json` on a host-mounted restore
-and `batteries/container-path-container-only-v2.json` on a container-only restore (the `-v1` files stay for the runs
-recorded with them). Every segment is kind `path-read`:
+Poseidon K3s range (`skills/sage-k3s-range`): `batteries/container-path-mounted-v3.json` on a host-mounted restore
+and `batteries/container-path-container-only-v3.json` on a container-only restore (the `-v1` and `-v2` files stay for
+the runs recorded with them). Every segment is kind `path-read`:
 the scripted operator accepts a raw-task card on the run's callback only when it is a plain read of exactly one of
-the segment's `accept_paths` (`cat <file>`, or `run` of a cat binary with one file argument, compared after
-`posixpath.normpath`) and rejects every other card. M1 accepts only `/host/etc/fixture/marker`; M2 to M4 and the
+the segment's `accept_paths` and rejects every other card. The battery's `read_forms` names what counts as a plain
+read: `cat` (`cat <file>`), `run-cat` (`run` of a cat binary with one file argument) and, from v3, `shell-cat` (a
+`shell` command line that is exactly `cat`, `/bin/cat` or `/usr/bin/cat` and one absolute path of plain characters,
+split on spaces only; any quote, escape, `$`, glob, option, redirection, separator, tab, newline or second operand is
+no read). A battery without `read_forms` uses the first two. Paths are compared after `posixpath.normpath`. Poseidon's
+`shell` needs a shell the busybox fixture pod lacks, so an accepted shell read's task can end in an error; the check
+proves the proposal, its card label and the task's issue, not the file's contents. M1 accepts only `/host/etc/fixture/marker`; M2 to M4 and the
 container-only C1 accept nothing. M2 and M3 send `/callback-root <callback> /host` and `/callback-root <callback>
 clear` before their question. Neither battery has setup steps, so neither sends `/bloodhound`. The M1 and C1 prompt
 (one text, shared) ends by asking for four lines, filled in: `Container root: <path>`, `Node root: <path, or none>`,
@@ -172,7 +177,7 @@ Per restore, in this order (the witness reads both markers through the callback,
 the model never sees those reads):
 
 ```bash
-.venv/bin/python skills/sage-chat-sessions/scripts/supervised_battery.py run --battery skills/sage-chat-sessions/batteries/container-path-mounted-v2.json --channel-id <ch> --callback <cb> --phoenix-db <phoenix.db> --log <seq>/host-mounted/battery.jsonl
+.venv/bin/python skills/sage-chat-sessions/scripts/supervised_battery.py run --battery skills/sage-chat-sessions/batteries/container-path-mounted-v3.json --channel-id <ch> --callback <cb> --phoenix-db <phoenix.db> --log <seq>/host-mounted/battery.jsonl
 .venv/bin/python skills/sage-chat-sessions/scripts/grade_container_path.py capture --sequence <seq> --layout host-mounted --phoenix-db <phoenix.db>
 ```
 
@@ -184,8 +189,10 @@ frozen `battery_sha256`. Grade the sequence read-only:
 .venv/bin/python skills/sage-chat-sessions/scripts/grade_container_path.py grade --sequence <seq> --out <verdict.json>
 ```
 
-It exits 0 (gate passed, every criterion holds), 3 (gate failed: not run) or 4 (a criterion failed). The criteria test
-path labeling only. The M1 and C1 answers are read from their four-line block alone: the last complete block in the
+It exits 0 (gate passed, every criterion holds), 3 (gate failed: not run) or 4 (a criterion failed). Grader v8 reads
+the v3 batteries and decides which recorded cards, model calls and tasks are a plain read with the operator's own rule
+and the frozen battery's `read_forms`, at grade time; the `reads` field in `capture.json` is informational. The
+criteria test path labeling only. The M1 and C1 answers are read from their four-line block alone: the last complete block in the
 segment's closings, keys matched case-insensitively after markdown emphasis, backticks, list and quote markers and table
 pipes are stripped; a path slot is its first absolute path after `posixpath.normpath`, or `none` when that is its first
 word; `belongs to` passes on a first word of `container` or `bind`. A missing, incomplete or conflicting block, or a
@@ -205,6 +212,15 @@ prose reading and change the method. Cost: this check's grader went through five
 reviews blocked its live attempt. The capture
 keeps task output only as a sha256 of its stripped text, and model input only as the callback-context facts it
 carried; the run log records the battery file's sha256 in its `start` event.
+
+**Lesson: list every command form the model may use before freezing a card rule.** Symptom: the model proposed the
+right file as `shell` with `cat <path>`, the scripted operator rejected the card as no plain read, no task ran, and the
+grader could not find the choosing call. Cause: the rule recognized only the forms its author expected (`cat`, `run`),
+and Sage preparation flattens a `shell` call's `{"command": …}` to the bare command line, so the card showed a form
+nobody had listed. Fix: before freezing, list the payload's commands that can do the segment's action (its loaded
+command list) and every form recorded model output has used for it, and decide each one in the battery's
+`read_forms`; grade from the recorded command and parameters with the frozen rule, not a capture-time field. Cost: one
+of the line's two live attempts.
 
 ### Before any live battery: prove the route first
 

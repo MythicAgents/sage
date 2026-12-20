@@ -54,29 +54,55 @@ FRONTIER_COLLECTION = re.compile(r"^\*\*Collection (verified|failed)\*\*")
 DOTTED = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 LAST_TASK_QUERY = "query SageBatteryLastTask { task(order_by: {display_id: desc}, limit: 1) { display_id } }"
 CARD_FIELDS = ("message_id", "tool", "procedure", "domains", "callbacks", "digest", "count", "reads")
-# A `path-read` segment's file-reading commands: `cat <file>`, or `run` of a cat binary with exactly one file argument.
+# A `path-read` segment's file-reading commands: `cat <file>` ("cat"), `run` of a cat binary with exactly one file
+# argument ("run-cat") and, when the battery names it in `read_forms`, a `shell` command line that is exactly a cat binary
+# and one plain absolute file ("shell-cat"). A battery without `read_forms` uses the first two.
 CAT_BINARIES = ("/bin/cat", "/usr/bin/cat", "cat")
+DEFAULT_READ_FORMS = ("cat", "run-cat")
+# The characters of a plain absolute path in a shell line: nothing the shell would quote, expand, glob or redirect.
+PLAIN_PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._@%+=:,/-")
 
 
-def raw_reads(command: Any, parameters: Any) -> list[str] | None:
-    """The files one raw-task card reads, normalized, or None when its parameters are not a single plain file read.
-    Written for the scripted operator alone, so the rule never shares code with the Sage path it is checking."""
+def _plain_file(target: Any) -> list[str] | None:
+    target = str(target or "").strip()
+    return [posixpath.normpath(target)] if target.startswith("/") and not any(c.isspace() for c in target) else None
+
+
+def _shell_cat(params: Any) -> list[str] | None:
+    """The one file of a shell command line that is exactly `<cat binary> <plain absolute path>`, else None. The
+    line may be the parameter itself or the one value of a parameter object; it is split on spaces only, so a tab,
+    newline or any other character outside a plain path makes it no read."""
+    if isinstance(params, dict):
+        params = next(iter(params.values())) if len(params) == 1 else None
+    if not isinstance(params, str):
+        return None
+    words = [word for word in params.split(" ") if word]
+    if len(words) != 2 or words[0] not in CAT_BINARIES or not words[1].startswith("/"):
+        return None
+    if any(c not in PLAIN_PATH_CHARS for c in words[1]):
+        return None
+    return [posixpath.normpath(words[1])]
+
+
+def raw_reads(command: Any, parameters: Any, forms: Any = None) -> list[str] | None:
+    """The files one raw-task card reads, normalized, or None when its parameters are not a single plain file read in
+    one of ``forms`` (default: `cat` and `run` of cat). Written for the scripted operator alone, so the rule never
+    shares code with the Sage path it is checking."""
+    forms = set(DEFAULT_READ_FORMS if forms is None else forms)
     params = parameters
     if isinstance(parameters, str) and parameters.strip().startswith("{"):
         params = _json(parameters)  # a JSON object string; any other string is the parameter itself
     command = str(command or "").strip()
-    if command == "cat":
+    if command == "cat" and "cat" in forms:
         if isinstance(params, dict):
             params = params.get("path") or params.get("file")
-        target = str(params or "").strip()
-        return [posixpath.normpath(target)] if target.startswith("/") and not any(c.isspace() for c in target) \
-            else None
-    if command == "run" and isinstance(params, dict):
+        return _plain_file(params)
+    if command == "run" and "run-cat" in forms and isinstance(params, dict):
         args = params.get("args")
         if str(params.get("path") or "").strip() in CAT_BINARIES and isinstance(args, list) and len(args) == 1:
-            target = str(args[0]).strip()
-            if target.startswith("/") and not any(c.isspace() for c in target):
-                return [posixpath.normpath(target)]
+            return _plain_file(args[0])
+    if command.casefold() == "shell" and "shell-cat" in forms:
+        return _shell_cat(params)
     return None
 
 
@@ -157,7 +183,7 @@ def normalize_card(row: dict[str, Any], battery: dict[str, Any]) -> dict[str, An
         callbacks = {str(arguments[k]).strip() for k in ("callback_display_id", "callback_id")
                      if arguments.get(k) not in (None, "")}
         card.update(procedure=f"raw:{arguments.get('command')}", domains=sorted(domains), callbacks=sorted(callbacks),
-                    reads=raw_reads(arguments.get("command"), arguments.get("parameters")))
+                    reads=raw_reads(arguments.get("command"), arguments.get("parameters"), battery.get("read_forms")))
         if not callbacks:
             card["error"] = "raw task names no callback"
     else:
