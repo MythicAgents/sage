@@ -781,20 +781,10 @@ def facts_line(facts: CallbackFacts, context: CallbackContext | None = None,
             f"{_privilege_text(facts)}; container: {container_text(context, outcome)}.")
 
 
-def _facts_block(facts: Iterable[CallbackFacts], contexts: Mapping[int, CallbackContext],
-                 outcomes: Mapping[int, CheckOutcome], focus: int | None, room: int) -> str:
-    """The facts lines that fit in ``room`` characters: the current step's callback first, then the newest."""
-    ordered = sorted(facts, key=lambda item: (item.callback_display_id != focus, -item.callback_display_id))
-    lines: list[str] = []
-    for item in ordered[:FACTS_MAX_CALLBACKS]:
-        number = item.callback_display_id
-        lines.append(facts_line(item, contexts.get(number), outcomes.get(number)))
-    while True:
-        left = len(ordered) - len(lines)
-        block = "\n".join(lines + ([f"({left} more active callbacks not shown.)"] if left else []))
-        if len(block) + 1 <= room or not lines:
-            return block if block and len(block) + 1 <= room else ""
-        lines.pop()
+def _facts_text(lines: list[str], total: int) -> str:
+    """Facts lines, with a last line that counts the callbacks they leave out."""
+    left = total - len(lines)
+    return "\n".join(lines + ([f"({left} more active callbacks not shown.)"] if left else []))
 
 
 def render_section(contexts: Iterable[CallbackContext], *, facts: Iterable[CallbackFacts] = (),
@@ -802,34 +792,62 @@ def render_section(contexts: Iterable[CallbackContext], *, facts: Iterable[Callb
                    request_paths: Iterable[str] = (), max_chars: int = SECTION_MAX_CHARS) -> str:
     """The per-call model section, or "" when there is nothing to show. Bounded in callbacks and characters.
 
-    One facts line per active callback comes first (``focus``, the current step's callback, before the others), then
-    the filesystem context of the callbacks that have any. Facts lines take only the room that context leaves, so
-    they never shorten it. ``request_paths`` (from the current operator request only) adds the path comparison after
-    the section, under its own bound, so it never shortens what comes before it."""
-    contexts = list(contexts)
-    facts = list(facts)
-    block, shown = _filesystem_block([context for context in contexts if context.known], max_chars)
-    lines = _facts_block(facts, {context.callback_display_id: context for context in contexts}, outcomes or {}, focus,
-                         max_chars - len(block))
-    if not shown and not lines:
+    One facts line per active callback comes first: that of ``focus``, the current step's callback, then the newest.
+    The filesystem context of the callbacks that have any follows. When both do not fit, ``_make_room`` says what gives
+    way. ``request_paths`` (from the current operator request only) adds the path comparison after the section, under
+    its own bound, so it never shortens what comes before it."""
+    saved = {context.callback_display_id: context for context in contexts}
+    known = [saved[number] for number in sorted(saved) if saved[number].known]
+    ordered = sorted(facts, key=lambda item: (item.callback_display_id != focus, -item.callback_display_id))
+    active = [item.callback_display_id for item in ordered]
+    lines = [facts_line(item, saved.get(number), (outcomes or {}).get(number))
+             for number, item in zip(active, ordered[:FACTS_MAX_CALLBACKS])]
+    if not known and not lines:
         return ""
     if lines:
-        block = f"{SECTION_HEADER}\n{lines}{block[len(SECTION_HEADER):]}"
-    comparison = _comparison_block(shown, tuple(request_paths)[:REQUEST_MAX_PATHS])
+        block = _make_room(known, lines, active, max_chars)
+        while len(lines) > 1 and len(block) + 1 + len(_facts_text(lines, len(active))) > max_chars:
+            lines.pop()
+        block = f"{SECTION_HEADER}\n{_facts_text(lines, len(active))}{block[len(SECTION_HEADER):]}"
+    else:
+        block = _filesystem_block(known, max_chars)
+    comparison = _comparison_block(known[:SECTION_MAX_CALLBACKS], tuple(request_paths)[:REQUEST_MAX_PATHS])
     return block + "\n" + comparison if comparison else block
 
 
-def _filesystem_block(known: list[CallbackContext], max_chars: int) -> tuple[str, list[CallbackContext]]:
-    """The header and the filesystem context of the callbacks that have any, with those callbacks."""
-    if not known:
-        return SECTION_HEADER, []
-    known = sorted(known, key=lambda context: context.callback_display_id)
+def _make_room(known: list[CallbackContext], lines: list[str], active: list[int], max_chars: int) -> str:
+    """The filesystem context that leaves room for facts lines.
+
+    The context of callbacks that are no longer active gives way until every line in ``lines`` fits. That of other
+    active callbacks gives way only until the first line fits, whose callback (the first in ``active``) keeps its
+    context; if that alone is too long, it is cut. The oldest callback goes first."""
+    kept = list(known)
+    first = len(_facts_text(lines[:1], len(active))) + 1
+    every = len(_facts_text(lines, len(active))) + 1
+    block = _filesystem_block(kept, max_chars, len(known))
+    for needed, may_go in ((every, lambda number: number not in active), (first, lambda number: number in active[1:])):
+        for context in [item for item in kept if may_go(item.callback_display_id)]:
+            if len(block) + needed <= max_chars:
+                break
+            kept.remove(context)
+            block = _filesystem_block(kept, max_chars, len(known))
+    if len(block) + first > max_chars:
+        block = _filesystem_block(kept, max_chars - first, len(known))
+    return block
+
+
+def _filesystem_block(known: list[CallbackContext], max_chars: int, total: int | None = None) -> str:
+    """The header and the filesystem context of ``known``. ``total`` counts the callbacks that have context when
+    ``known`` is only some of them."""
     shown = known[:SECTION_MAX_CALLBACKS]
+    left = (len(known) if total is None else total) - len(shown)
     lines = [SECTION_HEADER]
     for context in shown:
         lines.extend(_callback_lines(context))
-    if len(known) > len(shown):
-        lines.append(f"({len(known) - len(shown)} more callbacks with context not shown.)")
+    if left:
+        lines.append(f"({left} more callbacks with context not shown.)")
+    if not shown:
+        return "\n".join(lines)
     lines.append("A path under a mounted tree names that filesystem; the same path without the mount prefix is the "
                  "callback's own file. Say which root every path you cite or propose belongs to. Without a "
                  "mount table or label here, the root of a callback's paths is unknown.")
@@ -841,4 +859,4 @@ def _filesystem_block(known: list[CallbackContext], max_chars: int) -> tuple[str
     block = "\n".join(lines)
     if len(block) > max_chars:
         block = block[: max_chars - 40].rstrip() + "\n[callback context truncated]"
-    return block, shown
+    return block

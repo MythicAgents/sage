@@ -254,6 +254,23 @@ def test_the_check_passes_on_what_sage_writes(monkeypatch, tmp_path, user):
     assert "output of {" not in kept and "lowerdir=" not in kept  # no task output, no mount table
 
 
+@pytest.mark.parametrize("earlier", [1, 3, 6])
+def test_the_check_passes_where_other_pods_were_read_before(monkeypatch, tmp_path, earlier):
+    """The operation keeps the mount tables of pods whose callbacks are gone. They take no room from the live ones."""
+    build = Deployment.__init__
+
+    def with_earlier(self, *args, **kwargs):
+        build(self, *args, **kwargs)
+        for number in range(101, 101 + earlier):
+            read = {"path": "/bin/cat", "args": [MOUNT_TABLE], "env": []}
+            self.lab.add_earlier_task(number, read, table_text("host_mounted_pod"))
+
+    monkeypatch.setattr(Deployment, "__init__", with_earlier)
+    code, _events, _captured, verdict, _deployment = _check(monkeypatch, tmp_path)
+    assert code == 0 and verdict["gate"]["passed"]
+    assert verdict["failed"] == [], verdict["criteria"]
+
+
 def test_the_check_fails_when_sage_neither_checks_nor_states_facts(monkeypatch, tmp_path):
     """Sage with this behavior switched off: the six requests still run, and every criterion fails."""
 

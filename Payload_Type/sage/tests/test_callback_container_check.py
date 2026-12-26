@@ -244,6 +244,27 @@ def test_a_respond_to_the_check_is_an_instruction_for_the_step_and_is_not_rememb
     assert [task.reads_mount_table for task in second.tasks] == [True, False]
 
 
+def test_after_a_respond_the_check_waits_for_the_next_request(monkeypatch):
+    """The check is offered once per callback in a request, also when the step goes on to run raw commands there."""
+    lab = _lab(monkeypatch)
+    turn = _turn(
+        "/bin/ls",
+        "-la",
+        "/etc",
+        decide=lambda card: ("respond", "Skip that read.") if is_check(card) else "accept",
+    )
+    turn.supervisor.append(_handoff(index=11))
+    turn.worker += [
+        AIMessage(content="Listed /etc."),
+        _run("/bin/ls", "-la", "/tmp", index=12),
+        AIMessage(content="Done."),
+    ]
+    same, later = asyncio.run(_in_order(lab, (1, turn), (1, _turn("/bin/cat", "/etc/hostname"))))
+    assert [task.parameters["args"] for task in same.tasks] == [["-la", "/etc"], ["-la", "/tmp"]]
+    assert [is_check(entry["card"]) for entry in same.cards] == [True, False, False]
+    assert [is_check(entry["card"]) for entry in later.cards] == [True, False]
+
+
 def test_a_models_own_read_of_the_mount_table_keeps_an_ordinary_card(monkeypatch):
     """The check and a model's read of the same file have the same fingerprint. Only Sage's own is a check."""
     lab = _lab(monkeypatch)

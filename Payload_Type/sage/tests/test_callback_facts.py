@@ -16,7 +16,7 @@ import sqlite3
 import pytest
 from ai.langgraph import callback_context, environment_check, ttp_library
 from tests.callback_lab import CALLBACK_ROWS, Chat, Lab, Turn, callback_row, table_text
-from tests.test_callback_container_check import CALLBACK, _handoff, _in_order, _run
+from tests.test_callback_container_check import CALLBACK, _handoff, _in_order, _run, _turn
 
 READ = {"path": "/bin/cat", "args": ["/proc/self/mountinfo"], "env": []}
 TRADECRAFT = "container-foothold-awareness"
@@ -254,7 +254,7 @@ def test_many_callbacks_show_the_steps_own_first_then_the_newest():
         assert len(section) <= callback_context.SECTION_MAX_CHARS
 
 
-def test_facts_take_only_the_room_the_filesystem_context_leaves(monkeypatch):
+def test_other_callbacks_facts_take_only_the_room_the_filesystem_context_leaves(monkeypatch):
     lab, _task = _read_lab(monkeypatch, "host_mounted_pod")
 
     async def contexts():
@@ -275,8 +275,83 @@ def test_facts_take_only_the_room_the_filesystem_context_leaves(monkeypatch):
         and "more active callbacks not shown" in both
     )
     assert both.endswith(alone[len(callback_context.SECTION_HEADER) :])
-    # With no room at all the filesystem context stays whole and the facts go.
-    assert callback_context.render_section(saved, facts=_many(12), max_chars=len(alone)) == alone
+
+
+@pytest.mark.parametrize("earlier", [0, 3, 4, 5, 8])
+@pytest.mark.parametrize("still_active", [True, False], ids=["earlier-active", "earlier-gone"])
+@pytest.mark.parametrize("table", ["host_mounted_pod", "container_only_pod"])
+def test_every_call_of_a_step_states_the_facts_of_its_callback(
+    monkeypatch, table, still_active, earlier
+):
+    """Saved mount tables of other pods fill the section's space. The step's own callback keeps its line, and what is
+    left out is counted. The tables are copies of one recorded pod."""
+    others = range(1, earlier + 1)
+    rows = {20: callback_row("poseidon")}
+    if still_active:
+        rows |= {number: callback_row("poseidon") for number in others}
+    lab = Lab(monkeypatch, rows, tables={20: table})
+    for number in others:
+        lab.add_earlier_task(number, READ, table_text(table))
+    [result] = asyncio.run(_in_order(lab, (1, _turn("/bin/ls", "-la", "/etc", callback=20))))
+    assert len(result.calls) == 4  # Supervisor, worker twice, Supervisor
+    for call in result.calls:
+        assert "system: Linux" in _facts(call, 20)
+        stated = len(re.findall(r"^Callback \d+ facts", call.text, re.M))
+        left = re.search(r"^\((\d+) more active callbacks not shown\.\)", call.text, re.M)
+        assert stated + (int(left[1]) if left else 0) == len(rows)
+    assert "Kubernetes" in _container(result.calls[-1], 20)
+
+
+def _pods(count: int, table: str = "host_mounted_pod") -> list:
+    layout = callback_context.layout_from_mounts(
+        callback_context.parse_mountinfo(table_text(table))
+    )
+    return [
+        callback_context.CallbackContext(number, layout, number) for number in range(1, count + 1)
+    ]
+
+
+def _with_context(section: str) -> list[int]:
+    """The callbacks whose filesystem context a section shows."""
+    return [int(number) for number in re.findall(r"^Callback (\d+) — ", section, re.M)]
+
+
+def test_mount_context_gives_way_to_the_facts_in_a_fixed_order():
+    limit = callback_context.SECTION_MAX_CHARS
+    pods, facts = _pods(5), _many(5)
+    before = callback_context.render_section(pods)
+    assert _with_context(before) == [1, 2, 3, 4, 5] and len(before) > limit - 100
+
+    # All five are active: only as much context goes as the step's own line needs, the oldest first.
+    active = callback_context.render_section(pods, facts=facts, focus=2)
+    assert re.findall(r"^Callback (\d+) facts", active, re.M) == ["2", "5"]
+    assert _with_context(active) == [2, 4, 5]
+    assert "(3 more active callbacks not shown.)" in active
+    assert "(2 more callbacks with context not shown.)" in active
+
+    # Callbacks 1 to 3 are gone: their context goes before a line of an active callback is left out.
+    gone = callback_context.render_section(pods, facts=facts[3:], focus=5)
+    assert re.findall(r"^Callback (\d+) facts", gone, re.M) == ["5", "4"]
+    assert _with_context(gone) == [3, 4, 5]
+    assert "more active callbacks not shown" not in gone
+
+    # Nothing gives way when there is room, or when there are no facts to state.
+    two = callback_context.render_section(_pods(2), facts=_many(2), focus=2)
+    assert two.endswith(
+        callback_context.render_section(_pods(2))[len(callback_context.SECTION_HEADER) :]
+    )
+    for section in (before, active, gone, two):
+        assert len(section) <= limit
+
+
+def test_the_context_of_the_steps_own_callback_is_cut_last():
+    """One table can fill the space by itself. The facts line still fits, and the cut is marked."""
+    [pod] = _pods(1)
+    alone = callback_context.render_section([pod])
+    limit = len(alone) + 100  # room for the context or for the line, not for both
+    section = callback_context.render_section([pod], facts=_many(1), focus=1, max_chars=limit)
+    assert "Callback 1 facts" in section and section.endswith("[callback context truncated]")
+    assert len(section) <= limit
 
 
 # --- the tradecraft file's block ----------------------------------------------------------------------------------------
