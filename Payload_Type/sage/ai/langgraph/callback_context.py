@@ -29,7 +29,7 @@ import json
 import posixpath
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 try:
     from . import environment_check
@@ -714,8 +714,12 @@ def facts_from_row(row: Mapping[str, Any]) -> CallbackFacts | None:
     )
 
 
-def _system_text(facts: CallbackFacts) -> str:
+def _system_text(facts: CallbackFacts, short: bool = False) -> str:
     reported, built = _system_named(facts.os), _system_named(facts.built_for)
+    if short:
+        note = (f" (its payload was built for {built})" if reported and built and reported != built
+                else " (from the payload's build)" if built and not reported else "")
+        return f"{reported or built or 'unknown'}{note}"
     if reported and built and reported != built:
         return f'{reported} reported by the agent ("{facts.os}"), but its payload was built for {built}'
     if reported:
@@ -767,8 +771,9 @@ def container_text(context: CallbackContext | None, outcome: CheckOutcome | None
 
 
 def facts_line(facts: CallbackFacts, context: CallbackContext | None = None,
-               outcome: CheckOutcome | None = None) -> str:
-    """One callback's facts. Values the agent reported are quoted, so none of them can pass for Sage's own words."""
+               outcome: CheckOutcome | None = None, *, short: bool = False) -> str:
+    """One callback's facts. Values the agent reported are quoted, so none of them can pass for Sage's own words. The
+    ``short`` line states the same facts without the agent's own system text and where each fact comes from."""
     user = facts.user
     if user and facts.domain and facts.system == WINDOWS and "\\" not in user:
         user = f"{facts.domain}\\{user}"
@@ -776,15 +781,13 @@ def facts_line(facts: CallbackFacts, context: CallbackContext | None = None,
     def quoted(value: str) -> str:
         return f'"{value}"' if value else "unknown"
 
-    return (f"Callback {facts.callback_display_id} facts — system: {_system_text(facts)}; architecture: "
+    privilege, container = _privilege_text(facts), container_text(context, outcome)
+    if short:
+        privilege = privilege.partition(" (level ")[0]
+        container = container.replace(", by its mount table (", " (")
+    return (f"Callback {facts.callback_display_id} facts — system: {_system_text(facts, short)}; architecture: "
             f"{quoted(facts.architecture)}; host: {quoted(facts.host)}; user: {quoted(user)}; privilege: "
-            f"{_privilege_text(facts)}; container: {container_text(context, outcome)}.")
-
-
-def _facts_text(lines: list[str], total: int) -> str:
-    """Facts lines, with a last line that counts the callbacks they leave out."""
-    left = total - len(lines)
-    return "\n".join(lines + ([f"({left} more active callbacks not shown.)"] if left else []))
+            f"{privilege}; container: {container}.")
 
 
 def render_section(contexts: Iterable[CallbackContext], *, facts: Iterable[CallbackFacts] = (),
@@ -793,47 +796,57 @@ def render_section(contexts: Iterable[CallbackContext], *, facts: Iterable[Callb
     """The per-call model section, or "" when there is nothing to show. Bounded in callbacks and characters.
 
     One facts line per active callback comes first: that of ``focus``, the current step's callback, then the newest.
-    The filesystem context of the callbacks that have any follows. When both do not fit, ``_make_room`` says what gives
-    way. ``request_paths`` (from the current operator request only) adds the path comparison after the section, under
-    its own bound, so it never shortens what comes before it."""
+    The filesystem context of the callbacks that have any follows. The first layout in ``_layouts`` that fits is used.
+    ``request_paths`` (from the current operator request only) adds the path comparison after the section, under its
+    own bound, so it never shortens what comes before it."""
     saved = {context.callback_display_id: context for context in contexts}
     known = [saved[number] for number in sorted(saved) if saved[number].known]
     ordered = sorted(facts, key=lambda item: (item.callback_display_id != focus, -item.callback_display_id))
-    active = [item.callback_display_id for item in ordered]
-    lines = [facts_line(item, saved.get(number), (outcomes or {}).get(number))
-             for number, item in zip(active, ordered[:FACTS_MAX_CALLBACKS])]
-    if not known and not lines:
+    if not known and not ordered:
         return ""
-    if lines:
-        block = _make_room(known, lines, active, max_chars)
-        while len(lines) > 1 and len(block) + 1 + len(_facts_text(lines, len(active))) > max_chars:
-            lines.pop()
-        block = f"{SECTION_HEADER}\n{_facts_text(lines, len(active))}{block[len(SECTION_HEADER):]}"
-    else:
-        block = _filesystem_block(known, max_chars)
-    comparison = _comparison_block(known[:SECTION_MAX_CALLBACKS], tuple(request_paths)[:REQUEST_MAX_PATHS])
-    return block + "\n" + comparison if comparison else block
-
-
-def _make_room(known: list[CallbackContext], lines: list[str], active: list[int], max_chars: int) -> str:
-    """The filesystem context that leaves room for facts lines.
-
-    The context of callbacks that are no longer active gives way until every line in ``lines`` fits. That of other
-    active callbacks gives way only until the first line fits, whose callback (the first in ``active``) keeps its
-    context; if that alone is too long, it is cut. The oldest callback goes first."""
-    kept = list(known)
-    first = len(_facts_text(lines[:1], len(active))) + 1
-    every = len(_facts_text(lines, len(active))) + 1
-    block = _filesystem_block(kept, max_chars, len(known))
-    for needed, may_go in ((every, lambda number: number not in active), (first, lambda number: number in active[1:])):
-        for context in [item for item in kept if may_go(item.callback_display_id)]:
-            if len(block) + needed <= max_chars:
-                break
-            kept.remove(context)
+    block, lines = _filesystem_block(known, max_chars), ""
+    if ordered:
+        for kept, stated in _layouts(known, ordered, saved, outcomes or {}, focus):
+            left = len(ordered) - len(stated)
+            lines = "\n" + "\n".join(stated + ([f"({left} more active callbacks not shown.)"] if left else []))
             block = _filesystem_block(kept, max_chars, len(known))
-    if len(block) + first > max_chars:
-        block = _filesystem_block(kept, max_chars - first, len(known))
-    return block
+            if len(block) + len(lines) <= max_chars:
+                break
+        else:
+            block = _filesystem_block(kept, max_chars - len(lines), len(known))
+    comparison = _comparison_block(known[:SECTION_MAX_CALLBACKS], tuple(request_paths)[:REQUEST_MAX_PATHS])
+    return SECTION_HEADER + lines + block[len(SECTION_HEADER):] + ("\n" + comparison if comparison else "")
+
+
+def _layouts(known: list[CallbackContext], ordered: list[CallbackFacts], saved: Mapping[int, CallbackContext],
+             outcomes: Mapping[int, CheckOutcome],
+             focus: int | None) -> Iterator[tuple[list[CallbackContext], list[str]]]:
+    """The filesystem contexts and facts lines to show, from everything down to the least, as parts give way.
+
+    First goes the context of callbacks that are no longer active. Then the facts lines after the first are shortened,
+    the last one first. Then goes the context of the other active callbacks, never that of ``focus``. Contexts go oldest
+    first. Last, whole facts lines go, the last one first, down to one."""
+    def line(item: CallbackFacts, short: bool = False) -> str:
+        number = item.callback_display_id
+        return facts_line(item, saved.get(number), outcomes.get(number), short=short)
+
+    active = {item.callback_display_id for item in ordered}
+    kept, lines = list(known), [line(item) for item in ordered[:FACTS_MAX_CALLBACKS]]
+    yield kept, lines
+    for context in known:
+        if context.callback_display_id not in active:
+            kept.remove(context)
+            yield kept, lines
+    for index in range(len(lines) - 1, 0, -1):
+        lines[index] = line(ordered[index], short=True)
+        yield kept, lines
+    for context in known:
+        if context.callback_display_id in active and context.callback_display_id != focus:
+            kept.remove(context)
+            yield kept, lines
+    while len(lines) > 1:
+        lines.pop()
+        yield kept, lines
 
 
 def _filesystem_block(known: list[CallbackContext], max_chars: int, total: int | None = None) -> str:

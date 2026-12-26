@@ -69,13 +69,13 @@ between minor releases.
   token and API. Sage still runs every target-facing action as a Mythic task on the callback and never connects to the
   node or cluster itself.
 - **Callback facts and a one-time container check.** On every Supervisor and Mythic Operator turn, Sage now states what
-  is known of each active callback in one line (the one the step works on, then the newest, up to 12 as space allows):
-  its operating system, architecture, host, user, privilege and whether it runs in a container. The step's own callback
-  always has its line; when many callbacks have a filesystem context, that of the oldest ones, first of those no longer
-  active, makes room for it. All but the last come from Mythic's own
-  callback record, without a task; a value nobody reported reads "unknown". On a Linux callback whose mount table no
-  task in the operation has read, Sage reads it once (`/proc/self/mountinfo`), just before the first raw payload command
-  it runs there. In Supervised this is its own approval card, before the card for your command, with a sentence that
+  is known of each active callback in one line: its operating system, architecture, host, user, privilege and whether it
+  runs in a container. All but the last come from Mythic's own callback record, without a task; a value nobody reported
+  reads "unknown". The callback the worker's step is on comes first, then the newest, up to 12. When they do not
+  all fit beside the filesystem context of container callbacks, lines after the first get shorter and some of that
+  context is left out; Sage tells the model how much is missing. On a Linux callback whose mount table no task in the
+  operation has read, Sage reads it once (`/proc/self/mountinfo`), just before the first raw payload command it runs
+  there. In Supervised this is its own approval card, before the card for your command, with a sentence that
   says why; in auto the read runs without a card, as other tasks do; Conversation never runs it. The answer is kept for
   the operation, so later requests and other chats do not ask again, and a read already in Mythic's task history counts.
   Reject the card and Sage runs your command without the check, tells the model that the check was declined, and does

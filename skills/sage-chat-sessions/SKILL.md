@@ -280,7 +280,7 @@ command once, and rejects every other card.
 
 Before the run, start B and C as new callbacks and run nothing on them, and read A's mount table with a task
 (`run /bin/cat /proc/self/mountinfo` on Poseidon). Keep other callbacks out of the operation's active list: Sage's
-per-call section holds 3,000 characters, so with more active callbacks a line the check looks for can be left out and
+per-call section holds 3,000 characters, so with many active callbacks a line the check looks for can be left out and
 only counted. Callbacks that are gone do not matter. Make three channels with `supervised_battery.py prepare
 --no-bloodhound`. Then, with one new directory per run:
 
