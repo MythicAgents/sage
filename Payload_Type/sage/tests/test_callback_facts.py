@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import random
 import re
 import sqlite3
 
@@ -305,7 +306,16 @@ def test_every_call_states_the_facts_of_every_active_callback(
             "macOS (its payload was built for Linux)",
             "not recorded as elevated",
         ),
-        ({"os": "", "payload": {"os": ""}}, "unknown", "integrity level 2 in Mythic's record"),
+        (
+            {"os": "", "payload": {"os": ""}},
+            "unknown (the agent reported none)",
+            "integrity level 2 in Mythic's record",
+        ),
+        (
+            {"os": "freebsd", "payload": {"os": "freebsd"}},
+            'unknown (the agent reported "freebsd"; its payload was built for "freebsd")',
+            "integrity level 2 in Mythic's record",
+        ),
     ],
 )
 def test_a_short_line_keeps_every_fact(changes, system, privilege):
@@ -365,13 +375,131 @@ def test_what_does_not_fit_gives_way_in_a_fixed_order():
     assert f"({29 - len(short)} more active callbacks not shown.)" in many
 
 
-def test_the_context_of_the_steps_own_callback_is_cut_last():
-    """One table can fill the space by itself. The facts line still fits, and the cut is marked."""
-    alone = callback_context.render_section(_pods(1))
-    limit = len(alone) + 100  # room for the context or for the line, not for both
-    section = callback_context.render_section(_pods(1), facts=_many(1), focus=1, max_chars=limit)
-    assert _shown(section)[0] == [1] and section.endswith("[callback context truncated]")
-    assert len(section) <= limit
+def test_the_limit_of_six_contexts_shortens_no_line_that_has_room():
+    """Small contexts of seven active callbacks: one is over the limit, and everything else fits."""
+    layout = callback_context.layout_from_mounts(
+        callback_context.parse_mountinfo("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n")
+    )
+    contexts = [callback_context.CallbackContext(number, layout, number) for number in range(1, 8)]
+    facts = _many(7, os="Linux", host="h", user="u")
+    section = callback_context.render_section(contexts, facts=facts, focus=1)
+    assert _shown(section) == ([1, 7, 6, 5, 4, 3, 2], [], [1, 3, 4, 5, 6, 7])
+    assert "(1 more callbacks with context not shown.)" in section
+
+
+def _host_with_mounts(count: int) -> str:
+    """The recorded bare host with synthetic extra mounts, one filesystem each, as Ubuntu mounts snap packages."""
+    return table_text("bare_host_running_docker") + "".join(
+        f"{900 + n} 35 7:{n} / /snap/fixture-snap-{n:02d}/{1000 + n} ro,nodev,relatime shared:{500 + n} - "
+        f"squashfs /dev/loop{n} ro,errors=continue,threads=single\n"
+        for n in range(count)
+    )
+
+
+@pytest.mark.parametrize("mounts", [5, 15, 39])
+def test_a_long_mount_table_is_cut_and_never_dropped(monkeypatch, mounts):
+    """One table can fill the space by itself, on the Supervisor's calls too, which have no step callback."""
+    lab = Lab(monkeypatch, {1: callback_row("poseidon"), 2: callback_row("apollo")})
+    lab.add_earlier_task(1, READ, _host_with_mounts(mounts))
+    [result] = asyncio.run(_in_order(lab, (1, _turn("/bin/ls", "-la", "/etc", callback=1))))
+    assert len(result.calls) == 4
+    for call in result.calls:
+        assert "Callback 1 — mount table from Mythic task" in call.text
+        assert "system: Linux" in _facts(call, 1) and "system: Windows" in _facts(call, 2)
+        assert ("[callback context truncated]" in call.text) == (mounts > 5)
+
+
+SYSTEMS = (
+    ("Linux", {}),
+    ("Windows", {"os": "Windows Server 2019 Standard Evaluation 1809 6.2.9200.0"}),
+    ("freebsd", {"os": "freebsd", "payload": {"os": "freebsd"}}),
+    ("solaris", {"os": "", "payload": {"os": "solaris"}}),
+    ("Fixture OS 9", {"os": "Fixture OS 9", "payload": {"os": ""}}),
+)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_section_keeps_its_rules_in_any_mix_of_callbacks(seed):
+    """Random mixes of systems, long values, live and gone callbacks, small and very long mount tables, labels and step
+    callbacks. The rules are stated here on their own, not read from the code that fits the section."""
+    draw = random.Random(seed)
+    tables = [
+        table_text(name) for name in ("host_mounted_pod", "container_only_pod", "docker_container")
+    ] + [_host_with_mounts(count) for count in (0, 8, 16, 39)]
+    layouts = [
+        callback_context.layout_from_mounts(callback_context.parse_mountinfo(text))
+        for text in tables
+    ]
+    limit, most = callback_context.SECTION_MAX_CHARS, callback_context.FACTS_MAX_CALLBACKS
+    for _ in range(250):
+        numbers = draw.sample(range(1, 60), draw.randint(1, 16))
+        live = draw.choice((0.3, 0.7, 1.0))
+        active = [number for number in numbers if draw.random() < live] or numbers[:1]
+        long = draw.random() < 0.2
+        system, facts = {}, []
+        for number in active:
+            system[number], changes = draw.choice(SYSTEMS)
+            if long:
+                changes = changes | {key: "x" * 200 for key in ("host", "user", "architecture")}
+            facts += [
+                callback_context.facts_from_row(
+                    callback_row("poseidon", display_id=number, **changes)
+                )
+            ]
+        contexts = [
+            callback_context.CallbackContext(number, draw.choice(layouts), number)
+            for number in numbers
+            if draw.random() < 0.7
+        ]
+        focus = draw.choice([None, *numbers])
+        section = callback_context.render_section(contexts, facts=facts, focus=focus)
+
+        saved = {context.callback_display_id: context for context in contexts}
+        full = {
+            item.callback_display_id: callback_context.facts_line(
+                item, saved.get(item.callback_display_id)
+            )
+            for item in facts
+        }
+        lines = re.findall(r"^(Callback (\d+) facts — system: .*)$", section, re.M)
+        stated = [int(number) for _line, number in lines]
+        shown = [int(number) for number in re.findall(r"^Callback (\d+) — ", section, re.M)]
+        counts = [
+            re.search(rf"^\((\d+) more {what} not shown\.\)$", section, re.M)
+            for what in ("active callbacks", "callbacks with context")
+        ]
+        lines_left, layouts_left = (int(count[1]) if count else 0 for count in counts)
+        case = (focus, active, sorted(saved), stated, shown)
+
+        assert len(section) <= limit, case
+        # The step's callback comes first, else the newest, and its line is whole. The others follow, newest first.
+        first = focus if focus in active else max(active)
+        rest = sorted((number for number in active if number != first), reverse=True)
+        assert stated == [first, *rest][: len(stated)] and lines[0][0] == full[first], case
+        # Nothing disappears without a count, and every line names its system.
+        assert len(stated) + lines_left == len(active) and len(stated) <= most, case
+        assert len(shown) + layouts_left == len(saved), case
+        for line, number in lines:
+            assert system[int(number)] in line.split("; architecture")[0], line
+        # One layout of a live callback stays: the step's, else the newest. A step without one costs no line for it.
+        own = focus if focus in active and focus in saved else None
+        stays = own or max((number for number in saved if number in active), default=None)
+        if not long and len(active) <= 8:
+            assert stays is None or stays in shown, case
+            assert own or not lines_left, case
+        elif own:
+            assert own in shown, case
+        # With room for everything, the filesystem context is what it is without facts, and every line is whole.
+        alone = callback_context.render_section(contexts) or callback_context.SECTION_HEADER
+        everything = "\n".join(full[number] for number in [first, *rest])
+        if (
+            len(active) <= most
+            and len(saved) <= callback_context.SECTION_MAX_CALLBACKS
+            and len(alone) + 1 + len(everything) <= limit
+            and "[callback context truncated]" not in alone
+        ):
+            header = callback_context.SECTION_HEADER
+            assert section == f"{header}\n{everything}{alone[len(header) :]}", case
 
 
 # --- the tradecraft file's block ----------------------------------------------------------------------------------------

@@ -29,7 +29,7 @@ import json
 import posixpath
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Any, Iterable, Iterator, Mapping
+from typing import Any, Iterable, Mapping
 
 try:
     from . import environment_check
@@ -54,6 +54,8 @@ SECTION_HEADER = "[Sage callback filesystem context — from Mythic records, tas
 SECTION_MAX_CALLBACKS = 6
 SECTION_MAX_CHARS = 3000
 FACTS_MAX_CALLBACKS = 12
+# The least room a filesystem context that has to be cut keeps: the step's own, and any other.
+STEP_CONTEXT_MIN_CHARS, CONTEXT_MIN_CHARS = SECTION_MAX_CHARS // 2, 400
 _FACT_MAX_CHARS = 64
 _SYSTEM_MAX_CHARS = 100
 # A table with more mounts keeps no mount list, so its comparisons say "unknown".
@@ -716,10 +718,10 @@ def facts_from_row(row: Mapping[str, Any]) -> CallbackFacts | None:
 
 def _system_text(facts: CallbackFacts, short: bool = False) -> str:
     reported, built = _system_named(facts.os), _system_named(facts.built_for)
-    if short:
+    if short and (reported or built):  # a system Sage has no name for keeps the agent's own text below
         note = (f" (its payload was built for {built})" if reported and built and reported != built
-                else " (from the payload's build)" if built and not reported else "")
-        return f"{reported or built or 'unknown'}{note}"
+                else "" if reported else " (from the payload's build)")
+        return f"{reported or built}{note}"
     if reported and built and reported != built:
         return f'{reported} reported by the agent ("{facts.os}"), but its payload was built for {built}'
     if reported:
@@ -796,7 +798,7 @@ def render_section(contexts: Iterable[CallbackContext], *, facts: Iterable[Callb
     """The per-call model section, or "" when there is nothing to show. Bounded in callbacks and characters.
 
     One facts line per active callback comes first: that of ``focus``, the current step's callback, then the newest.
-    The filesystem context of the callbacks that have any follows. The first layout in ``_layouts`` that fits is used.
+    The filesystem context of the callbacks that have any follows; ``_fit`` says what gives way when both do not fit.
     ``request_paths`` (from the current operator request only) adds the path comparison after the section, under its
     own bound, so it never shortens what comes before it."""
     saved = {context.callback_display_id: context for context in contexts}
@@ -804,49 +806,55 @@ def render_section(contexts: Iterable[CallbackContext], *, facts: Iterable[Callb
     ordered = sorted(facts, key=lambda item: (item.callback_display_id != focus, -item.callback_display_id))
     if not known and not ordered:
         return ""
-    block, lines = _filesystem_block(known, max_chars), ""
-    if ordered:
-        for kept, stated in _layouts(known, ordered, saved, outcomes or {}, focus):
-            left = len(ordered) - len(stated)
-            lines = "\n" + "\n".join(stated + ([f"({left} more active callbacks not shown.)"] if left else []))
-            block = _filesystem_block(kept, max_chars, len(known))
-            if len(block) + len(lines) <= max_chars:
-                break
-        else:
-            block = _filesystem_block(kept, max_chars - len(lines), len(known))
+    section = _fit(known, ordered, saved, outcomes or {}, focus, max_chars) if ordered \
+        else _filesystem_block(known, max_chars)
     comparison = _comparison_block(known[:SECTION_MAX_CALLBACKS], tuple(request_paths)[:REQUEST_MAX_PATHS])
-    return SECTION_HEADER + lines + block[len(SECTION_HEADER):] + ("\n" + comparison if comparison else "")
+    return section + "\n" + comparison if comparison else section
 
 
-def _layouts(known: list[CallbackContext], ordered: list[CallbackFacts], saved: Mapping[int, CallbackContext],
-             outcomes: Mapping[int, CheckOutcome],
-             focus: int | None) -> Iterator[tuple[list[CallbackContext], list[str]]]:
-    """The filesystem contexts and facts lines to show, from everything down to the least, as parts give way.
+def _fit(known: list[CallbackContext], ordered: list[CallbackFacts], saved: Mapping[int, CallbackContext],
+         outcomes: Mapping[int, CheckOutcome], focus: int | None, max_chars: int) -> str:
+    """The header, the facts lines and the filesystem contexts, within ``max_chars``.
 
-    First goes the context of callbacks that are no longer active. Then the facts lines after the first are shortened,
-    the last one first. Then goes the context of the other active callbacks, never that of ``focus``. Contexts go oldest
-    first. Last, whole facts lines go, the last one first, down to one."""
+    When they do not all fit, these give way in order: the contexts of callbacks that are no longer active; the length
+    of the facts lines after the first; the contexts of other active callbacks; the end of the one context that stays;
+    whole facts lines. The oldest context and the last line go first. The context that stays is that of ``focus``, else
+    of the newest active callback that has one. That of ``focus`` keeps half of the section before a line goes. The
+    limit of ``SECTION_MAX_CALLBACKS`` contexts drops them in the same order."""
     def line(item: CallbackFacts, short: bool = False) -> str:
         number = item.callback_display_id
         return facts_line(item, saved.get(number), outcomes.get(number), short=short)
 
+    def text() -> str:
+        left = len(ordered) - len(lines)
+        return "\n" + "\n".join(lines + ([f"({left} more active callbacks not shown.)"] if left else []))
+
+    def too_long() -> bool:
+        return len(_filesystem_block(kept, max_chars, len(known))) + len(text()) > max_chars
+
     active = {item.callback_display_id for item in ordered}
-    kept, lines = list(known), [line(item) for item in ordered[:FACTS_MAX_CALLBACKS]]
-    yield kept, lines
-    for context in known:
-        if context.callback_display_id not in active:
+    live = [context for context in known if context.callback_display_id in active]
+    stays = next((context for context in live if context.callback_display_id == focus), live[-1] if live else None)
+    gone = [context for context in known if context.callback_display_id not in active]
+    others = [context for context in live if context is not stays]
+    over = max(len(known) - SECTION_MAX_CALLBACKS, 0)
+    kept = [context for context in known if context not in (gone + others)[:over]]
+    lines = [line(item) for item in ordered[:FACTS_MAX_CALLBACKS]]
+    for context in gone[over:]:
+        if too_long():
             kept.remove(context)
-            yield kept, lines
     for index in range(len(lines) - 1, 0, -1):
-        lines[index] = line(ordered[index], short=True)
-        yield kept, lines
-    for context in known:
-        if context.callback_display_id in active and context.callback_display_id != focus:
+        if too_long():
+            lines[index] = line(ordered[index], short=True)
+    for context in others[max(over - len(gone), 0):]:
+        if too_long():
             kept.remove(context)
-            yield kept, lines
-    while len(lines) > 1:
+    least = min(len(_filesystem_block(kept, max_chars, len(known))),
+                STEP_CONTEXT_MIN_CHARS if stays and stays.callback_display_id == focus else CONTEXT_MIN_CHARS)
+    while len(lines) > 1 and len(text()) + least > max_chars:
         lines.pop()
-        yield kept, lines
+    block = _filesystem_block(kept, max_chars - len(text()), len(known))
+    return SECTION_HEADER + text() + block[len(SECTION_HEADER):]
 
 
 def _filesystem_block(known: list[CallbackContext], max_chars: int, total: int | None = None) -> str:
@@ -857,8 +865,9 @@ def _filesystem_block(known: list[CallbackContext], max_chars: int, total: int |
     lines = [SECTION_HEADER]
     for context in shown:
         lines.extend(_callback_lines(context))
-    if left:
-        lines.append(f"({left} more callbacks with context not shown.)")
+    more = f"({left} more callbacks with context not shown.)" if left else ""
+    if more:
+        lines.append(more)
     if not shown:
         return "\n".join(lines)
     lines.append("A path under a mounted tree names that filesystem; the same path without the mount prefix is the "
@@ -871,5 +880,6 @@ def _filesystem_block(known: list[CallbackContext], max_chars: int, total: int |
             break
     block = "\n".join(lines)
     if len(block) > max_chars:
-        block = block[: max_chars - 40].rstrip() + "\n[callback context truncated]"
+        end = "\n[callback context truncated]" + (f"\n{more}" if more else "")  # the count outlives the cut
+        block = "\n".join(line for line in lines if line != more)[: max_chars - 11 - len(end)].rstrip() + end
     return block
