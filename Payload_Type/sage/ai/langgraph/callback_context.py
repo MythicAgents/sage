@@ -718,7 +718,7 @@ def facts_from_row(row: Mapping[str, Any]) -> CallbackFacts | None:
 
 def _system_text(facts: CallbackFacts, short: bool = False) -> str:
     reported, built = _system_named(facts.os), _system_named(facts.built_for)
-    if short and (reported or built):  # a system Sage has no name for keeps the agent's own text below
+    if short and (reported or built and not facts.os):  # a report Sage has no name for keeps its own words, below
         note = (f" (its payload was built for {built})" if reported and built and reported != built
                 else "" if reported else " (from the payload's build)")
         return f"{reported or built}{note}"
@@ -799,6 +799,7 @@ def render_section(contexts: Iterable[CallbackContext], *, facts: Iterable[Callb
 
     One facts line per active callback comes first: that of ``focus``, the current step's callback, then the newest.
     The filesystem context of the callbacks that have any follows; ``_fit`` says what gives way when both do not fit.
+    With no active callback there are no facts, and the first contexts show, cut where the space ends.
     ``request_paths`` (from the current operator request only) adds the path comparison after the section, under its
     own bound, so it never shortens what comes before it."""
     saved = {context.callback_display_id: context for context in contexts}

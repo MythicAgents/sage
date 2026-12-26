@@ -316,6 +316,11 @@ def test_every_call_states_the_facts_of_every_active_callback(
             'unknown (the agent reported "freebsd"; its payload was built for "freebsd")',
             "integrity level 2 in Mythic's record",
         ),
+        (
+            {"os": "FreeBSD 14.1-RELEASE", "payload": {"os": "Linux"}},
+            'Linux, from the payload\'s build (the agent reported "FreeBSD 14.1-RELEASE")',
+            "not recorded as elevated",
+        ),
     ],
 )
 def test_a_short_line_keeps_every_fact(changes, system, privilege):
@@ -375,6 +380,18 @@ def test_what_does_not_fit_gives_way_in_a_fixed_order():
     assert f"({29 - len(short)} more active callbacks not shown.)" in many
 
 
+def test_with_no_active_callback_the_first_contexts_show_as_before(monkeypatch):
+    """The callbacks of the tables are gone, so there is no facts line and nothing gives way to one."""
+    lab = Lab(monkeypatch, {})
+    for number in range(1, 8):
+        lab.add_earlier_task(number, READ, table_text("container_only_pod"))
+    [result] = _ask(lab)
+    [call] = result.calls
+    shown = [int(number) for number in re.findall(r"^Callback (\d+) — ", call.text, re.M)]
+    assert shown == [1, 2, 3, 4, 5, 6] and " facts — " not in call.text
+    assert "(1 more callbacks with context not shown.)" in call.text
+
+
 def test_the_limit_of_six_contexts_shortens_no_line_that_has_room():
     """Small contexts of seven active callbacks: one is over the limit, and everything else fits."""
     layout = callback_context.layout_from_mounts(
@@ -415,6 +432,7 @@ SYSTEMS = (
     ("freebsd", {"os": "freebsd", "payload": {"os": "freebsd"}}),
     ("solaris", {"os": "", "payload": {"os": "solaris"}}),
     ("Fixture OS 9", {"os": "Fixture OS 9", "payload": {"os": ""}}),
+    ("FreeBSD 14.1-RELEASE", {"os": "FreeBSD 14.1-RELEASE", "payload": {"os": "Linux"}}),
 )
 
 
@@ -473,17 +491,24 @@ def test_the_section_keeps_its_rules_in_any_mix_of_callbacks(seed):
 
         assert len(section) <= limit, case
         # The step's callback comes first, else the newest, and its line is whole. The others follow, newest first.
-        first = focus if focus in active else max(active)
-        rest = sorted((number for number in active if number != first), reverse=True)
-        assert stated == [first, *rest][: len(stated)] and lines[0][0] == full[first], case
+        order = sorted(active, key=lambda number: (number != focus, -number))
+        assert stated == order[: len(stated)] and lines[0][0] == full[order[0]], case
         # Nothing disappears without a count, and every line names its system.
         assert len(stated) + lines_left == len(active) and len(stated) <= most, case
         assert len(shown) + layouts_left == len(saved), case
         for line, number in lines:
             assert system[int(number)] in line.split("; architecture")[0], line
-        # One layout of a live callback stays: the step's, else the newest. A step without one costs no line for it.
-        own = focus if focus in active and focus in saved else None
-        stays = own or max((number for number in saved if number in active), default=None)
+        # One layout of a live callback stays: the step's, else the newest. Only the step's own can cost a line.
+        # Those of callbacks that are gone go first, and the oldest go first.
+        may_stay = [number for number in saved if number in active]
+        own = focus if focus in may_stay else None
+        stays = own or max(may_stay, default=None)
+        for group in (
+            [number for number in saved if number not in may_stay],
+            [number for number in may_stay if number != stays],
+        ):
+            kept = [number for number in sorted(group) if number in shown]
+            assert kept == sorted(group)[len(group) - len(kept) :], case
         if not long and len(active) <= 8:
             assert stays is None or stays in shown, case
             assert own or not lines_left, case
@@ -491,7 +516,7 @@ def test_the_section_keeps_its_rules_in_any_mix_of_callbacks(seed):
             assert own in shown, case
         # With room for everything, the filesystem context is what it is without facts, and every line is whole.
         alone = callback_context.render_section(contexts) or callback_context.SECTION_HEADER
-        everything = "\n".join(full[number] for number in [first, *rest])
+        everything = "\n".join(full[number] for number in order)
         if (
             len(active) <= most
             and len(saved) <= callback_context.SECTION_MAX_CALLBACKS
