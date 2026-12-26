@@ -2462,11 +2462,11 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
 
         Done here and not in a hook of `_ContainerCheckMiddleware`: each such hook is one more graph step per model
         call, taken from the worker's recursion limit."""
-        if self._agent_name != "Mythic_Operator" or not self._model._supervised_request():
-            return
         last_ai = next((message for message in reversed(_agent_state_messages(state))
                         if isinstance(message, AIMessage)), None)
         if last_ai is None or not last_ai.tool_calls:
+            return  # refused before its card, or no proposal at all
+        if self._agent_name != "Mythic_Operator" or not self._model._supervised_request():
             return
         self._model._note_displayed_environment_check(last_ai)
         if _environment_check.call_tag(last_ai) is not None:
