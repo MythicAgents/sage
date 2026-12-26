@@ -22,6 +22,7 @@ import os
 import re
 from typing import Any, Iterable, Mapping
 
+from . import environment_check as _environment_check
 from . import step_references
 from . import task_evidence
 
@@ -278,7 +279,12 @@ def step_activity(messages: Iterable[Any], guarded: frozenset[str],
 
     A guarded call's outcome comes from `decisions`, the operator's recorded decision by tool call id. A call with
     no recorded decision never reached a card decision (it ran unapproved in a lane without cards, or predates the
-    record); only then is a denial read from Sage's own rejection message."""
+    record); only then is a denial read from Sage's own rejection message.
+
+    Sage's own container check is not the step's work: it takes no call slot and is not the step's one guarded action,
+    accepted or rejected. An operator's Respond to its card is an instruction for the step and counts as one."""
+    messages = list(messages)
+    own_checks = _environment_check.call_ids(messages)
     tool_calls, streak, results, redirected = 0, 0, [], []
     for message in messages:
         if getattr(message, "type", "") != "tool":
@@ -287,9 +293,12 @@ def step_activity(messages: Iterable[Any], guarded: frozenset[str],
         text = _text(getattr(message, "content", "")).lstrip()
         if text.startswith(QUEUED_PREFIX) or not is_work_call(name):
             continue  # a deferred proposal or a routing result, not work this step did
+        call_id = str(getattr(message, "tool_call_id", "") or "")
+        if call_id in own_checks and (decisions or {}).get(call_id) != DECISION_REDIRECTED:
+            continue
         tool_calls += 1
         if name in guarded:
-            decision = (decisions or {}).get(str(getattr(message, "tool_call_id", "") or ""))
+            decision = (decisions or {}).get(call_id)
             if decision in {DECISION_REDIRECTED, DECISION_NOT_SELECTED}:
                 redirected.append(name)
             elif decision == DECISION_REJECTED:

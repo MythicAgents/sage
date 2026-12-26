@@ -669,6 +669,7 @@ class ApprovalDecision:
     action_ids: tuple[str, ...]
     approved_action_ids: tuple[str, ...] = ()
     guidance: str = ""
+    operator: str = ""  # who decided, as Mythic names them on the decision
 
     @property
     def approved(self) -> bool:
@@ -710,6 +711,7 @@ def resolve_approval_decision(
         "action_digest": str(context.get("action_digest") or ""),
         "selection_mode": str(context.get("selection_mode") or ""),
         "action_ids": action_ids,
+        "operator": str(getattr(getattr(request, "InputResponse", None), "ResolvedBy", "") or ""),
     }
     approved = approved_action_ids_for_request(request, expected_context)
     if approved:

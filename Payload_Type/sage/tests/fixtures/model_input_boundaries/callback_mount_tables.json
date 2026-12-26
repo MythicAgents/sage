@@ -45,6 +45,82 @@
      ]
     }
    }
+  },
+  {
+   "name": "docker_container",
+   "recorded": true,
+   "provenance": "Read on 2026-12-25 with `cat /proc/self/mountinfo` inside a running Docker 29.1.3 container (unprivileged, cgroup v2, overlay2 storage), not through a Mythic task. Container and layer identifiers, the bound service directory and its mount point are replaced; every other field and the line order are as read.",
+   "mountinfo": [
+    "7455 7356 0:197 / / rw,relatime - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/FIXTURELAYER00000000000001:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000002:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000003:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000004:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000005:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000006:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000007:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000008:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000009:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000010:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000011:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000012:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000013:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000014:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000015:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000016:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000017:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000018:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000019:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000020:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000021:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000022:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000023:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000024,upperdir=/var/lib/docker/overlay2/0000000000000000000000000000000000000000000000000000000000000001/diff,workdir=/var/lib/docker/overlay2/0000000000000000000000000000000000000000000000000000000000000001/work,nouserxattr",
+    "7457 7455 0:257 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw",
+    "7554 7455 0:258 / /dev rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755,inode64",
+    "7557 7554 0:260 / /dev/pts rw,nosuid,noexec,relatime - devpts devpts rw,gid=5,mode=620,ptmxmode=666",
+    "7558 7455 0:26 / /sys ro,nosuid,nodev,noexec,relatime - sysfs sysfs rw",
+    "7559 7558 0:32 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw,nsdelegate,memory_recursiveprot,memory_hugetlb_accounting",
+    "7560 7554 0:254 / /dev/mqueue rw,nosuid,nodev,noexec,relatime - mqueue mqueue rw",
+    "7561 7554 0:261 / /dev/shm rw,nosuid,nodev,noexec,relatime - tmpfs shm rw,size=65536k,inode64",
+    "7562 7455 253:2 /opt/fixture/service /srv/service rw,relatime - ext4 /dev/vda2 rw",
+    "7563 7455 253:2 /var/lib/docker/containers/0000000000000000000000000000000000000000000000000000000000000002/resolv.conf /etc/resolv.conf rw,relatime - ext4 /dev/vda2 rw",
+    "7564 7455 253:2 /var/lib/docker/containers/0000000000000000000000000000000000000000000000000000000000000002/hostname /etc/hostname rw,relatime - ext4 /dev/vda2 rw",
+    "7565 7455 253:2 /var/lib/docker/containers/0000000000000000000000000000000000000000000000000000000000000002/hosts /etc/hosts rw,relatime - ext4 /dev/vda2 rw",
+    "7359 7457 0:257 /bus /proc/bus ro,nosuid,nodev,noexec,relatime - proc proc rw",
+    "7362 7457 0:257 /fs /proc/fs ro,nosuid,nodev,noexec,relatime - proc proc rw",
+    "7363 7457 0:257 /irq /proc/irq ro,nosuid,nodev,noexec,relatime - proc proc rw",
+    "7364 7457 0:257 /sys /proc/sys ro,nosuid,nodev,noexec,relatime - proc proc rw",
+    "7365 7457 0:257 /sysrq-trigger /proc/sysrq-trigger ro,nosuid,nodev,noexec,relatime - proc proc rw",
+    "7366 7457 0:270 / /proc/acpi ro,relatime - tmpfs tmpfs ro,inode64",
+    "7367 7457 0:271 / /proc/asound ro,relatime - tmpfs tmpfs ro,inode64",
+    "7369 7457 0:258 /null /proc/interrupts rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755,inode64",
+    "7370 7457 0:258 /null /proc/kcore rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755,inode64",
+    "7371 7457 0:258 /null /proc/keys rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755,inode64",
+    "7372 7457 0:258 /null /proc/latency_stats rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755,inode64",
+    "7373 7457 0:272 / /proc/scsi ro,relatime - tmpfs tmpfs ro,inode64",
+    "7374 7457 0:258 /null /proc/timer_list rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755,inode64",
+    "7375 7558 0:273 / /sys/firmware ro,relatime - tmpfs tmpfs ro,inode64"
+   ],
+   "expect": {
+    "signs": [
+     "docker",
+     "container"
+    ]
+   }
+  },
+  {
+   "name": "bare_host_running_docker",
+   "recorded": true,
+   "provenance": "Read on 2026-12-25 with `cat /proc/self/mountinfo` on a Linux virtual machine that runs Docker 29.1.3, outside any container and not through a Mythic task. Layer and namespace identifiers are replaced. Rows removed: the per-user, credential and snap-namespace mounts, all but one snap package, and all but two of the container layers and network namespaces; every other field and the line order are as read.",
+   "mountinfo": [
+    "29 35 0:26 / /sys rw,nosuid,nodev,noexec,relatime shared:6 - sysfs sysfs rw",
+    "30 35 0:27 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw",
+    "31 35 0:7 / /dev rw,nosuid,relatime shared:2 - devtmpfs udev rw,size=6593856k,nr_inodes=1648464,mode=755,inode64",
+    "32 31 0:28 / /dev/pts rw,nosuid,noexec,relatime shared:3 - devpts devpts rw,gid=5,mode=600,ptmxmode=000",
+    "33 35 0:29 / /run rw,nosuid,nodev,noexec,relatime shared:5 - tmpfs tmpfs rw,size=1580476k,mode=755,inode64",
+    "35 2 253:2 / / rw,relatime shared:1 - ext4 /dev/vda2 rw",
+    "36 29 0:8 / /sys/kernel/security rw,nosuid,nodev,noexec,relatime shared:7 - securityfs securityfs rw",
+    "37 31 0:31 / /dev/shm rw,nosuid,nodev shared:4 - tmpfs tmpfs rw,inode64,usrquota",
+    "38 29 0:32 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:8 - cgroup2 cgroup2 rw,nsdelegate,memory_recursiveprot,memory_hugetlb_accounting",
+    "39 29 0:33 / /sys/fs/pstore rw,nosuid,nodev,noexec,relatime shared:9 - pstore none rw",
+    "40 29 0:34 / /sys/firmware/efi/efivars rw,nosuid,nodev,noexec,relatime shared:10 - efivarfs efivarfs rw",
+    "41 29 0:35 / /sys/fs/bpf rw,nosuid,nodev,noexec,relatime shared:11 - bpf bpf rw,mode=700",
+    "42 30 0:36 / /proc/sys/fs/binfmt_misc rw,relatime shared:13 - autofs systemd-1 rw,fd=40,pgrp=1,timeout=0,minproto=5,maxproto=5,direct,pipe_ino=2512",
+    "45 31 0:25 / /dev/mqueue rw,nosuid,nodev,noexec,relatime shared:16 - mqueue mqueue rw",
+    "46 29 0:14 / /sys/kernel/tracing rw,nosuid,nodev,noexec,relatime shared:17 - tracefs tracefs rw",
+    "47 31 0:39 / /dev/hugepages rw,nosuid,nodev,relatime shared:18 - hugetlbfs hugetlbfs rw,pagesize=2M",
+    "48 29 0:9 / /sys/kernel/debug rw,nosuid,nodev,noexec,relatime shared:19 - debugfs debugfs rw",
+    "49 29 0:40 / /sys/fs/fuse/connections rw,nosuid,nodev,noexec,relatime shared:20 - fusectl fusectl rw",
+    "50 29 0:23 / /sys/kernel/config rw,nosuid,nodev,noexec,relatime shared:21 - configfs configfs rw",
+    "53 35 253:1 / /boot/efi rw,relatime shared:158 - vfat /dev/vda1 rw,fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro",
+    "58 35 7:0 / /snap/bare/5 ro,nodev,relatime shared:163 - squashfs /dev/loop0 ro,errors=continue,threads=single",
+    "385 35 0:51 / /tmp rw,nosuid,nodev shared:348 - tmpfs tmpfs rw,nr_inodes=1048576,inode64,usrquota",
+    "405 42 0:53 / /proc/sys/fs/binfmt_misc rw,nosuid,nodev,noexec,relatime shared:368 - binfmt_misc binfmt_misc rw",
+    "2618 33 0:5 net:[4026531833] /run/docker/netns/default rw shared:1152 - nsfs nsfs rw",
+    "961 35 0:62 / /var/lib/docker/overlay2/0000000000000000000000000000000000000000000000000000000000000003/merged rw,relatime shared:840 - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/FIXTURELAYER00000000000025:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000026:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000027:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000028:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000029:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000030:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000031,upperdir=/var/lib/docker/overlay2/0000000000000000000000000000000000000000000000000000000000000003/diff,workdir=/var/lib/docker/overlay2/0000000000000000000000000000000000000000000000000000000000000003/work,nouserxattr",
+    "1000 35 0:67 / /var/lib/docker/overlay2/0000000000000000000000000000000000000000000000000000000000000004/merged rw,relatime shared:858 - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/FIXTURELAYER00000000000032:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000033:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000034:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000035:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000036:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000037:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000038:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000039:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000040:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000041:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000042:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000043:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000044:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000045:/var/lib/docker/overlay2/l/FIXTURELAYER00000000000046,upperdir=/var/lib/docker/overlay2/0000000000000000000000000000000000000000000000000000000000000004/diff,workdir=/var/lib/docker/overlay2/0000000000000000000000000000000000000000000000000000000000000004/work,nouserxattr",
+    "1024 33 0:5 net:[4026532502] /run/docker/netns/000000000001 rw shared:876 - nsfs nsfs rw"
+   ],
+   "expect": {
+    "signs": []
+   }
   }
  ]
 }

@@ -53,7 +53,7 @@ def _outputs(display_id, rows, *, callback=CALLBACK, operation=OPERATION):
 
 
 class _MythicReads:
-    """The two Mythic GraphQL reads on the boundary, answering from recorded rows."""
+    """The Mythic reads on the boundary, answering from recorded rows. No callback is active, so no facts line shows."""
 
     def __init__(self, tasks, outputs):
         self.tasks = tasks
@@ -62,6 +62,8 @@ class _MythicReads:
 
     async def execute_custom_query(self, mythic=None, query="", variables=None, **_):
         variables = variables or {}
+        if "SageCallbackFacts" in query:
+            return {"callback": []}
         self.queries.append(variables)
         if "SageCallbackContextTasks" in query:
             # Mythic filters by operation server-side; the stub does not, so admission's own check is exercised.

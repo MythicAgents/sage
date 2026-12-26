@@ -47,6 +47,7 @@ from .mythic_tools import (
     SAGE_TASK_HEARTBEAT_INTERVAL,
     TaskPreIssueRefusal,
     _env_positive_int,
+    _environment_check_context,
     issued_command_name,
 )
 from .command_builder import TaskPreparationSchemaError
@@ -77,6 +78,7 @@ from . import engagement_ledger
 from . import worker_outcome as _worker_outcome
 from . import catalog_binding as _catalog_binding
 from . import callback_context
+from . import environment_check as _environment_check
 from . import foreign_route as _foreign_route
 from . import handoff_brief as _handoff_brief
 from . import step_bounds as _step_bounds
@@ -2450,8 +2452,30 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
 
     @hook_config(can_jump_to=["model"])
     async def aafter_model(self, state, runtime):
+        result = await self._judge_proposal(state)
+        await self._note_environment_check(state)
+        return result
+
+    async def _note_environment_check(self, state: Any) -> None:
+        """What is left of the proposal goes to its approval card next. Note whether the displayed action is Sage's own
+        container check, so the operator's decision is read as one on the check, and open that call's tool card.
+
+        Done here and not in a hook of `_ContainerCheckMiddleware`: each such hook is one more graph step per model
+        call, taken from the worker's recursion limit."""
+        if self._agent_name != "Mythic_Operator" or not self._model._supervised_request():
+            return
+        last_ai = next((message for message in reversed(_agent_state_messages(state))
+                        if isinstance(message, AIMessage)), None)
+        if last_ai is None or not last_ai.tool_calls:
+            return
+        self._model._note_displayed_environment_check(last_ai)
+        if _environment_check.call_tag(last_ai) is not None:
+            await _announce_proposal(self._model, self._agent_name, last_ai)
+
+    async def _judge_proposal(self, state):
         prepared_message = None
         recoverable_verb_error = False
+        attempted = getattr(self._model, "_guarded_attempt_pending", False)
         if (getattr(self._model, "mode", "") == "supervised"
                 and getattr(self._model, "_native_chat_explicit_hitl", False)):
             messages = state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", [])
@@ -2508,7 +2532,7 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
                         )
                         note = f"[task preparation] Approval was not requested: {exc}"
                         last_ai.content = f"{_message_content_as_text(last_ai.content)}\n{note}".strip()
-                        if recoverable_verb_error:
+                        if recoverable_verb_error and _environment_check.call_tag(last_ai) is None:
                             # Tier 3: a task-preparation rejection never becomes an issued task, so it was
                             # invisible to the control-state loop-breaker — the Supervisor could re-delegate
                             # the identical unenrolled verb forever (seen live with Certify `cas`). Feed it in as a
@@ -2537,6 +2561,11 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
                 if len(kept) != len(last_ai.tool_calls):
                     _keep_tool_calls(last_ai, {str(call.get("id") or "") for call in kept})
         result = self._after_model_update(state)
+        refused_check = self._refused_environment_check(state)
+        if refused_check is not None:
+            # Sage's own check, refused before its card: not the worker's attempt, repair or loop. Its step goes on.
+            self._model._guarded_attempt_pending = attempted
+            return {**(result or {}), "messages": [refused_check], "jump_to": "model"}
         if prepared_message is not None:
             output = list((result or {}).get("messages") or [])
             if not any(isinstance(message, AIMessage)
@@ -2560,6 +2589,13 @@ class _TurnAuthorityToolMiddleware(AgentMiddleware):
             return update
         loop_back = self._capability_loop_back_update(state, result)
         return loop_back if loop_back is not None else result
+
+    @staticmethod
+    def _refused_environment_check(state: Any) -> AIMessage | None:
+        """Sage's own container check when nothing of its call is left to approve, else None."""
+        last_ai = next((message for message in reversed(_agent_state_messages(state))
+                        if isinstance(message, AIMessage)), None)
+        return last_ai if _environment_check.call_tag(last_ai) is not None and not last_ai.tool_calls else None
 
     def _capability_loop_back_update(self, state, result):
         """Grant one more model turn when grounding held an unplannable `execute_capability` call open for a re-pick
@@ -3321,6 +3357,29 @@ def _bound_call_id(request_id: str, delegation_seq: int) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", f"sage_bound_{request_id}_{delegation_seq}")
 
 
+def _worker_has_acted(delegation_messages: list[Any], agent_name: str) -> bool:
+    """Whether a worker already did something in its current step. The step's context also carries the Supervisor's and
+    Sage's own messages, and may start with Sage's own container check; only the worker's acts count."""
+    own_checks = _environment_check.call_ids(delegation_messages)
+    return any(
+        message.tool_call_id not in own_checks if isinstance(message, ToolMessage)
+        else (isinstance(message, AIMessage) and getattr(message, "name", None) == agent_name
+              and _environment_check.call_tag(message) is None)
+        for message in delegation_messages)
+
+
+async def _announce_proposal(model: "Model", agent_name: str, message: AIMessage) -> None:
+    """Give Sage's own proposal to the worker's capture callback, as a model's response would be, so its tool card
+    opens and its tool-end event pairs with it."""
+    capture = getattr(model, "_capture_callbacks", {}).get(agent_name)
+    if capture is None:
+        return
+    try:
+        await capture.on_llm_end(LLMResult(generations=[[ChatGeneration(message=message)]]), run_id=uuid4())
+    except Exception as exc:
+        logger.warning(f"Sage's own proposal has no tool card: {type(exc).__name__}: {exc}")
+
+
 def _offered_tool_name(tool: Any) -> str:
     """The name of a tool as a model request carries it: a tool object, or an OpenAI- or Anthropic-style dict."""
     if isinstance(tool, Mapping):
@@ -3624,11 +3683,8 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
         if record is None or record.procedure_dispatched or record.status is not None:
             return None
         state_messages = _agent_state_messages(getattr(request, "state", None))
-        # The step's context also carries the Supervisor's and Sage's own messages; only the worker's acts count.
-        if any(isinstance(message, ToolMessage)
-               or (isinstance(message, AIMessage) and getattr(message, "name", None) == self._agent_name)
-               for message in _current_delegation_messages(state_messages)):
-            return None  # the worker already acted in this step
+        if _worker_has_acted(_current_delegation_messages(state_messages), self._agent_name):
+            return None
         delegated = self._delegated_message(state_messages)
         brief = getattr(delegated, "additional_kwargs", {}).get("_handoff_brief")
         offered = "execute_capability" in {_offered_tool_name(tool) for tool in getattr(request, "tools", None) or []}
@@ -3689,17 +3745,6 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
         payload = {"ok": False, "verdict": "blocked", "source": "catalog_binding", "reason": reason, "issued": []}
         return ToolMessage(content=json.dumps(payload, sort_keys=True), name="execute_capability",
                            tool_call_id=_tool_call_id_from_request(request))
-
-    async def _announce(self, message: AIMessage) -> None:
-        """Give Sage's own proposal to the worker's capture callback, as a model's response would be, so its tool
-        card opens and its tool-end event pairs with it."""
-        capture = getattr(self._model, "_capture_callbacks", {}).get(self._agent_name)
-        if capture is None:
-            return
-        try:
-            await capture.on_llm_end(LLMResult(generations=[[ChatGeneration(message=message)]]), run_id=uuid4())
-        except Exception as exc:
-            logger.warning(f"bound-procedure card not opened: {type(exc).__name__}: {exc}")
 
     def _offer_scoped_tools(self, request: Any) -> Any:
         """Offer the step's model only the tools its brief admits, so it is never handed a choice the step bound
@@ -4066,7 +4111,7 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
                 # The proposal, or — when grounding removed it and held the step open for a re-pick — Sage's
                 # observation. The re-pick's jump-to-model would otherwise drop this message from the chat stream,
                 # so the operator (and the step-outcome read) would never see why the step looped back.
-                await self._announce(bound)
+                await _announce_proposal(self._model, self._agent_name, bound)
             return bound
         try:
             response = await handler(request)
@@ -4100,6 +4145,137 @@ class _SupervisedStepBoundMiddleware(AgentMiddleware):
             return await handler(request)
         finally:
             self._add_time(request, started, guarded=_tool_name_from_request(request) in self._guarded)
+
+
+class _ContainerCheckMiddleware(AgentMiddleware):
+    """Run Sage's own container check before the first raw command on a Linux callback nobody has looked at.
+
+    Code decides when: a model that must decide to look often does not. The check is one ordinary Mythic task that
+    reads the callback's mount table (`environment_check`). `MythicTools._due_environment_check` says whether it is
+    needed; it is offered at most once per callback in a request, and its answer is remembered for the operation.
+
+    Supervised: before the worker's first model call in a step whose brief allows a raw command on a named callback,
+    this returns Sage's own call. Preparation, turn authority, the approval card and the task sink then treat it as
+    they treat a model's call. It is not the step's guarded action (`step_bounds.step_activity`), and a Reject denies
+    that one call and nothing else (`Model.apply_guarded_decision`). A rejected or refused check is left out of the
+    worker's model input, so the step goes on as if none had been offered.
+
+    Auto: no card, and a brief need not name a callback, so the check runs just before the model's first raw command
+    on the callback, through the same handler. Raw calls of one model message run at the same time; the others on
+    that callback wait for it.
+
+    Listed before the turn-authority middleware, so it wraps it: a check issued here passes every inner check.
+    """
+
+    def __init__(self, model: "Model", agent_name: str):
+        super().__init__()
+        self._model = model
+        self._agent_name = agent_name
+        self._running: dict[tuple[str, int], asyncio.Future] = {}
+
+    async def _message(self, callback: int) -> AIMessage | None:
+        """Sage's own call when the check is due on this callback, else None. Offered once per request."""
+        due = await self._model._claim_environment_check(callback)
+        if due is None:
+            return None
+        logger.info(f"🧭 [environment-check] {self._agent_name}: reading the mount table of callback {callback}")
+        return AIMessage(
+            content=(f"Callback {callback} is new to Sage. Before its first command, Sage reads its mount table once "
+                     "to see whether it runs in a container. The read changes nothing on the target, and Sage keeps "
+                     "the answer for this operation."),
+            name=self._agent_name,
+            tool_calls=[{"name": _handoff_brief.RAW_TASK_TOOL, "args": due["arguments"], "type": "tool_call",
+                         "id": re.sub(r"[^A-Za-z0-9_-]", "_", f"sage_check_{due['request_id']}_{callback}")}],
+            additional_kwargs={_environment_check.CALL_TAG: due["check"]},
+        )
+
+    async def _step_proposal(self, request: Any) -> AIMessage | None:
+        if not self._model._supervised_request() or _handoff_brief.RAW_TASK_TOOL not in {
+                _offered_tool_name(tool) for tool in getattr(request, "tools", None) or []}:
+            return None
+        messages = _agent_state_messages(getattr(request, "state", None))
+        if _worker_has_acted(_current_delegation_messages(messages), self._agent_name):
+            return None
+        brief = self._model._step_brief(self._agent_name, messages)
+        callback = _step_bounds.display_callback(brief.get("callback_display_id"))
+        raw = _handoff_brief.RAW_TASK_TOOL in (brief.get("allowed_tools") or ()) or brief.get("command")
+        return await self._message(int(callback)) if callback and raw else None
+
+    def _without_unrun_check(self, request: Any) -> Any:
+        """The model input without a check that did not run: rejected on its card, or refused before one. An
+        operator's Respond stays: it is an instruction for this step."""
+        decisions = self._model._guarded_decisions()
+        messages = list(getattr(request, "messages", None) or [])
+        kept = _without_unrun_environment_check(messages, decisions)
+        return request if len(kept) == len(messages) else request.override(messages=kept)
+
+    def wrap_model_call(self, request, handler):
+        # Sage proposes only on the async path, where it can open the call's tool card.
+        return handler(self._without_unrun_check(request))
+
+    async def awrap_model_call(self, request, handler):
+        proposal = await self._step_proposal(request)
+        if proposal is not None:
+            return proposal
+        return await handler(self._without_unrun_check(request))
+
+    async def _issue(self, check: Mapping[str, Any], request: Any, handler: Any) -> Any:
+        token = _environment_check_context.set(dict(check))
+        try:
+            return await handler(request)
+        finally:
+            _environment_check_context.reset(token)
+
+    async def _check_before(self, request: Any, handler: Any) -> None:
+        """Auto: run a due check on this raw call's callback, or wait for the one a sibling call started."""
+        args = (getattr(request, "tool_call", None) or {}).get("args")
+        callback = _step_bounds.display_callback((args if isinstance(args, Mapping) else {}).get("callback_display_id"))
+        if not callback:
+            return
+        key = (self._model._ensure_request_event_ledger().request_id, int(callback))
+        running = self._running.get(key)
+        if running is not None:
+            await asyncio.shield(running)
+            return
+        done = self._running[key] = asyncio.get_running_loop().create_future()  # before the first await
+        try:
+            message = await self._message(int(callback))
+            if message is not None:
+                await _announce_proposal(self._model, self._agent_name, message)
+                await self._issue(_environment_check.call_tag(message),
+                                  request.override(tool_call=dict(message.tool_calls[0])), handler)
+        except _COLLECTION_CONTROL_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.warning(f"🧭 [environment-check] callback {callback}: {type(exc).__name__}: {exc}")
+        finally:
+            self._running.pop(key, None)
+            if not done.done():
+                done.set_result(None)
+
+    async def awrap_tool_call(self, request, handler):
+        if _tool_name_from_request(request) != _handoff_brief.RAW_TASK_TOOL:
+            return await handler(request)
+        call_id = _tool_call_id_from_request(request)
+        for message in reversed(_agent_state_messages(getattr(request, "state", None))):
+            check = _environment_check.call_tag(message)
+            if check is not None and call_id in _environment_check.call_ids([message]):
+                return await self._issue(check, request, handler)
+        if getattr(self._model, "mode", "") == "auto":
+            await self._check_before(request, handler)
+        return await handler(request)
+
+
+def _without_unrun_environment_check(messages: list[Any], decisions: Mapping[str, str]) -> list[Any]:
+    """These messages without Sage's own container checks that did not run (refused before a card, or rejected on it)."""
+    unrun = {id(message) for message in messages if _environment_check.call_tag(message) is not None
+             and not message.tool_calls}
+    rejected = {call_id for call_id in _environment_check.call_ids(messages)
+                if decisions.get(call_id) == _step_bounds.DECISION_REJECTED}
+    return [message for message in messages if id(message) not in unrun
+            and not (isinstance(message, ToolMessage) and message.tool_call_id in rejected)
+            and not (_environment_check.call_tag(message) is not None
+                     and any(str(call.get("id") or "") in rejected for call in message.tool_calls))]
 
 
 class _ExplicitCollectionRouteMiddleware(AgentMiddleware):
@@ -6295,6 +6471,7 @@ def _handed_results_context(state: Mapping[str, Any], node_name: str, request_id
             continue
         current: Mapping[str, Any] | None = None
         calls: dict[str, Mapping[str, Any]] = {}
+        own_checks = _environment_check.call_ids(channel)
         for message in channel:
             kwargs = getattr(message, "additional_kwargs", {}) or {}
             if isinstance(message, HumanMessage) and kwargs.get("_delegated_to"):
@@ -6310,6 +6487,8 @@ def _handed_results_context(state: Mapping[str, Any], node_name: str, request_id
             elif isinstance(message, ToolMessage) and str(message.name or "") in tools:
                 text = _message_content_as_text(message.content).lstrip()
                 if text.startswith(_step_bounds.QUEUED_PREFIX):
+                    continue
+                if str(message.tool_call_id or "") in own_checks and _step_bounds.is_operator_denial(message):
                     continue
                 record = _handed_result(message, calls.get(str(message.tool_call_id or ""), {}))
                 record = {"producer": str(current.get("_delegated_to") or ""),
@@ -7854,6 +8033,8 @@ class Model:
                 continue
             messages = (worker.values or {}).get("messages") or ()
             paused = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
+            if paused is not None:
+                self._note_displayed_environment_check(paused)
             ids: dict[str, str] = {}
             for call in getattr(paused, "tool_calls", None) or ():
                 try:
@@ -9524,6 +9705,62 @@ class Model:
                 contract.amend(requested_actions=tuple(by_id.values()))
             )
 
+    def _supervised_request(self) -> bool:
+        """Whether this request runs guarded actions one card at a time, with or without a channel goal."""
+        from .request_contract import RequestLane
+
+        return (getattr(self, "mode", "") == "supervised"
+                and getattr(getattr(self, "_request_contract", None), "lane", None) == RequestLane.SUPERVISED_WORKFLOW)
+
+    @staticmethod
+    def _step_brief(worker: str, messages: list[Any]) -> Mapping[str, Any]:
+        """The brief of a worker's current delegation, empty when it has none."""
+        delegated = next((message for message in reversed(messages) if isinstance(message, HumanMessage)
+                          and message.additional_kwargs.get("_delegated_to") == worker), None)
+        brief = getattr(delegated, "additional_kwargs", {}).get("_handoff_brief")
+        return brief if isinstance(brief, Mapping) else {}
+
+    async def _claim_environment_check(self, callback: int) -> dict[str, Any] | None:
+        """Sage's own container check for this callback when it is due and this request has not offered it yet.
+
+        The offer is kept in the request's event ledger, which survives a restart while its card waits."""
+        reader = getattr(getattr(self, "mythic_client", None), "_due_environment_check", None)
+        ledger = self._ensure_request_event_ledger()
+        event = {"event_id": f"environment_check:{ledger.request_id}:{callback}", "kind": "environment_check",
+                 "phase": "offered"}
+        if not callable(reader) or ledger.actual_events(**event):
+            return None
+        try:
+            due = await reader(callback)
+        except _COLLECTION_CONTROL_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.warning(f"🧭 [environment-check] callback {callback} not decided: {type(exc).__name__}: {exc}")
+            return None
+        if due is None:
+            return None
+        ledger.record_once(**event, metadata={"callback": str(callback)})
+        return {**due, "request_id": ledger.request_id}
+
+    def _note_displayed_environment_check(self, message: AIMessage) -> None:
+        """Remember which action on the coming card is Sage's own check, by its approval fingerprint.
+
+        The approval middleware hands the decision code only the displayed action. A model's own proposal of the same
+        read takes the entry out again, so it stays an ordinary task with an ordinary Reject."""
+        from sage_chat.hitl import approval_action_fingerprint
+
+        checks = dict(getattr(self, "_displayed_environment_checks", {}))
+        tag = _environment_check.call_tag(message)
+        for call in message.tool_calls:
+            try:
+                fingerprint = approval_action_fingerprint({"name": call.get("name"), "args": call.get("args")})
+            except (TypeError, ValueError):
+                continue
+            checks.pop(fingerprint, None)
+            if tag is not None:
+                checks[fingerprint] = tag
+        self._displayed_environment_checks = checks
+
     def _guarded_decisions(self) -> dict[str, str]:
         """The operator's recorded decision on each guarded call of this request, by tool call id."""
         decisions = getattr(self, "_guarded_call_decisions", None)
@@ -9628,10 +9865,19 @@ class Model:
             or len(selected) not in {0, 1}
         ):
             raise ValueError("action selection is not an exact proposal subset")
-        self._deny_guarded_actions(
-            [action for action, action_id in zip(actions, action_ids) if action_id in decision.denied_action_ids],
-            binds_equivalents=decision.binds_equivalents,
-        )
+        own_checks = getattr(self, "_displayed_environment_checks", {})
+        denied = [(action, own_checks.get(action_id)) for action, action_id in zip(actions, action_ids)
+                  if action_id in decision.denied_action_ids]
+        self._deny_guarded_actions([action for action, check in denied if check is None],
+                                   binds_equivalents=decision.binds_equivalents)
+        # Sage's own check is denied alone: its equivalents are every use of that command on the callback, among them
+        # the one the step is for.
+        self._deny_guarded_actions([action for action, check in denied if check is not None], binds_equivalents=False)
+        if decision.kind == "reject":
+            recorder = getattr(getattr(self, "mythic_client", None), "_record_environment_check", None)
+            for _action, check in denied:
+                if check is not None and callable(recorder):
+                    recorder(callback_context.CHECK_DECLINED, check, operator=decision.operator or "an operator")
         narrowed = self._request_contract
         rebound = dict(context)
         if narrowed.digest != contract.digest:
@@ -9671,8 +9917,9 @@ class Model:
                      "action_digest": action_digest,
                      "operator_revision": revision,
                      "decision": "denied",
+                     "environment_check": action_id in own_checks,
                      "action": copy.deepcopy(action), "task_events": []}
-                    for action in actions[:4]
+                    for action, action_id in list(zip(actions, action_ids))[:4]
                 ),
             ][-4:]
         return rebound
@@ -9771,6 +10018,7 @@ class Model:
                     "approval_id": self._active_approval_claim["approval_id"],
                     "operator_revision": revision,
                     "decision": "accepted",
+                    "environment_check": approved_ids[0] in getattr(self, "_displayed_environment_checks", {}),
                     "action": copy.deepcopy(approved_actions[0]),
                     "task_events": [],
                 },
@@ -9830,7 +10078,9 @@ class Model:
         for snapshot in getattr(self, "_supervised_execution_snapshots", [])[-4:]:
             if (snapshot.get("request_id") != contract.request_id
                     or snapshot.get("request_contract_digest") != contract.digest
-                    or snapshot.get("operator_revision") != revision):
+                    or snapshot.get("operator_revision") != revision
+                    # Named by command and callback only, Sage's own check would read as a decision on the step's command.
+                    or snapshot.get("environment_check")):
                 continue
             action = snapshot.get("action") or {}
             args = action.get("args") if isinstance(action.get("args"), dict) else {}
@@ -13985,14 +14235,15 @@ class Model:
                             summary_text = terminal_answer[1]
                         else:
                             worker_text_parts = []
-                            for msg in substantive_messages:
+                            for msg in _without_unrun_environment_check(substantive_messages, self._guarded_decisions()):
                                 if isinstance(msg, AIMessage):
                                     msg_text = _message_text_content(msg).strip()
                                     if msg_text:
                                         worker_text_parts.append(msg_text)
                             summary_text = "\n\n".join(worker_text_parts).strip()
 
-                        joined_tool_contents = _tool_messages_as_text(new_messages_from_agent)
+                        joined_tool_contents = _tool_messages_as_text(_without_unrun_environment_check(
+                            new_messages_from_agent, self._guarded_decisions()))
 
                         if not summary_text and self.llm is not None:
                             truncated_tool_contents = joined_tool_contents[:12000]
@@ -14308,8 +14559,10 @@ class Model:
             return False
 
     def _engagement_ledger_view(self, *, reader_tool: bool, submit_tool: bool, lane: str,
-                                candidates: bool = False) -> tuple[str, int | None]:
+                                candidates: bool = False, step_callback: int | None = None) -> tuple[str, int | None]:
         """(block, snapshot revision) from ONE fresh snapshot of the bound operation ledger, or an UNAVAILABLE block.
+        The callback section follows either: callback facts need no ledger. ``step_callback`` is the callback the
+        current step works on.
         With ``candidates``, the catalog actions that snapshot supports follow the rows (unavailable, never empty, when
         the snapshot cannot be read).
 
@@ -14321,12 +14574,18 @@ class Model:
         client = getattr(self, "mythic_client", None)
         snapshot_fn = getattr(client, "_ledger_snapshot", None)
         view_fn = getattr(client, "_ledger_model_view", None)
+        context_view = getattr(client, "_callback_context_view", None)
+
+        def with_callbacks(block: str) -> str:
+            section = context_view(request_text=self._callback_context_request_text(), focus=step_callback) \
+                if callable(context_view) else ""
+            return f"{block}\n\n{section}" if section else block
 
         def unavailable(reason: Any) -> tuple[str, None]:
             block = engagement_ledger.render_model_view_unavailable(reason, guidance=guidance)
             if candidates:
                 block += "\n\n" + _catalog_binding.render(None, reason="the operation ledger could not be read")
-            return block, None
+            return with_callbacks(block), None
 
         if client is None or not callable(snapshot_fn) or not callable(view_fn):
             return unavailable("no operation ledger is bound to this session")
@@ -14346,12 +14605,7 @@ class Model:
         if candidates:
             found, reason = self._catalog_candidates(snapshot)
             block += "\n\n" + _catalog_binding.render(found, reason=reason)
-        context_view = getattr(client, "_callback_context_view", None)
-        context_block = context_view(request_text=self._callback_context_request_text()) \
-            if callable(context_view) else ""
-        if context_block:
-            block += "\n\n" + context_block
-        return block, snapshot.revision
+        return with_callbacks(block), snapshot.revision
 
     def _engagement_ledger_view_for_call(self, agent_name: str, request: Any) -> tuple[str, int | None]:
         """The view for one graph-role model request: the reader is advertised only when it is among this call's
@@ -14361,8 +14615,11 @@ class Model:
                   and self._model_tool_admissible(engagement_ledger.READER_TOOL))
         submit = (engagement_ledger.SUBMIT_TOOL in names
                   and self._model_tool_admissible(engagement_ledger.SUBMIT_TOOL))
+        brief = self._step_brief(agent_name, _agent_state_messages(getattr(request, "state", None)))
+        callback = _step_bounds.display_callback(brief.get("callback_display_id"))
         return self._engagement_ledger_view(reader_tool=reader, submit_tool=submit, lane=self._ledger_view_lane(),
-                                            candidates=agent_name == "Supervisor" and self._catalog_binding_active())
+                                            candidates=agent_name == "Supervisor" and self._catalog_binding_active(),
+                                            step_callback=int(callback) if callback else None)
 
     def _catalog_binding_active(self) -> bool:
         """Whether catalog steps bind current candidates: ordinary supervised requests only. Conversation has no
@@ -17854,6 +18111,9 @@ class Model:
                 },
                 description_prefix="Sage supervised mode — approve or deny this guarded tool call",
             ))
+        if agent_name == "Mythic_Operator":
+            # Around the authority filter's model and tool wrappers, so a check it issues passes that filter too.
+            mw.append(_ContainerCheckMiddleware(self, agent_name))
         # Listed after HITL so LangChain's reverse after_model order runs this authority filter
         # first. Its tool wrapper remains a second enforcement point immediately before execution.
         mw.append(_TurnAuthorityToolMiddleware(self, agent_name=agent_name))

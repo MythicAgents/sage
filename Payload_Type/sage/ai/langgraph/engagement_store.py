@@ -227,6 +227,7 @@ SAGE_ACTOR = Actor(kind="sage")
 
 
 CALLBACK_CONTEXT_KINDS = ("mount_table", "label", "label_cleared")
+CALLBACK_CHECK_KINDS = ("issued", "unreadable", "declined")
 GOAL_KINDS = ("text", "each_prompt", "cleared")
 GOAL_SOURCES = ("operator", "auto", "migrated")
 
@@ -463,6 +464,28 @@ _SCHEMA = (
         BEGIN SELECT RAISE(ABORT, 'callback_context is append-only'); END""",
     """CREATE TRIGGER IF NOT EXISTS callback_context_append_only_delete BEFORE DELETE ON callback_context
         BEGIN SELECT RAISE(ABORT, 'callback_context is append-only'); END""",
+    # What became of Sage's own check on a callback when it left no mount table to keep: the task it was issued as,
+    # a finished task whose output was not readable, or an operator's Reject. Append-only, beside callback_context
+    # because that table's kinds cannot be widened in a database already in use. A saved mount table always wins.
+    """CREATE TABLE IF NOT EXISTS callback_checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_id INTEGER NOT NULL,
+        callback_display_id INTEGER NOT NULL,
+        integrity_level INTEGER,
+        check_name TEXT NOT NULL,
+        check_digest TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('issued', 'unreadable', 'declined')),
+        task_display_id INTEGER,
+        actor TEXT NOT NULL DEFAULT '',
+        request_id TEXT NOT NULL DEFAULT '',
+        recorded_at TEXT NOT NULL,
+        CHECK ((kind = 'declined') = (task_display_id IS NULL))
+    )""",
+    "CREATE INDEX IF NOT EXISTS callback_checks_callback ON callback_checks(operation_id, callback_display_id, id)",
+    """CREATE TRIGGER IF NOT EXISTS callback_checks_append_only_update BEFORE UPDATE ON callback_checks
+        BEGIN SELECT RAISE(ABORT, 'callback_checks is append-only'); END""",
+    """CREATE TRIGGER IF NOT EXISTS callback_checks_append_only_delete BEFORE DELETE ON callback_checks
+        BEGIN SELECT RAISE(ABORT, 'callback_checks is append-only'); END""",
     "CREATE INDEX IF NOT EXISTS esl_observations_join ON esl_observations(operation_id, kind, join_state, id)",
     "CREATE INDEX IF NOT EXISTS esl_events_row ON esl_events(row_id, id)",
     """CREATE TRIGGER IF NOT EXISTS esl_events_append_only_update BEFORE UPDATE ON esl_events
@@ -1285,6 +1308,51 @@ class EngagementStore:
             else:
                 entry["label"] = dict(row)
         return records
+
+    def record_callback_check(
+        self,
+        binding: OperationBinding,
+        callback_display_id: int,
+        *,
+        kind: str,
+        check_name: str,
+        check_digest: str,
+        integrity_level: int | None = None,
+        task_display_id: int | None = None,
+        actor: Actor | None = None,
+    ) -> dict | None:
+        """Append one outcome of Sage's own check on a callback; ``None`` when that outcome is already recorded for
+        the same check, integrity level and task."""
+        if kind not in CALLBACK_CHECK_KINDS:
+            raise ValueError(f"unsupported callback check outcome {kind!r}")
+        if (kind == "declined") != (task_display_id is None):
+            raise ValueError("an issued or unreadable check names its task; a declined one has none")
+        key = (int(binding.store_operation_id), int(callback_display_id), check_name, check_digest, kind)
+        with self._transaction(write=True) as connection:
+            if connection.execute(
+                    "SELECT 1 FROM callback_checks WHERE operation_id = ? AND callback_display_id = ? AND "
+                    "check_name = ? AND check_digest = ? AND kind = ? AND integrity_level IS ? AND "
+                    "task_display_id IS ?", (*key, integrity_level, task_display_id)).fetchone():
+                return None
+            cursor = connection.execute(
+                "INSERT INTO callback_checks (operation_id, callback_display_id, check_name, check_digest, kind, "
+                "integrity_level, task_display_id, actor, request_id, recorded_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*key, integrity_level, task_display_id, str(getattr(actor, "name", "") or ""),
+                 str(getattr(actor, "request_id", "") or ""), now_iso()))
+            row = connection.execute("SELECT * FROM callback_checks WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return dict(row)
+
+    def callback_check_records(self, binding: OperationBinding) -> list[dict]:
+        """Every recorded check outcome of the bound operation, oldest first. No store or table yet means none."""
+        if not self.path.exists():
+            return []
+        with self._transaction(write=False) as connection:
+            if not _has_table(connection, "callback_checks"):
+                return []
+            return [dict(row) for row in connection.execute(
+                "SELECT * FROM callback_checks WHERE operation_id = ? ORDER BY id",
+                (int(binding.store_operation_id),)).fetchall()]
 
 
 def _has_table(connection: sqlite3.Connection, name: str) -> bool:

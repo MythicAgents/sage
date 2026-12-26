@@ -1,0 +1,523 @@
+{
+ "boundary": "Mythic's callback rows and loaded-command schemas -> Sage's callback facts and its choice of a command for the container check",
+ "consumer": "MythicTools._refresh_callback_context, MythicTools._fetch_live_command_surface",
+ "provenance": {
+  "callbacks": "Recorded on 2026-12-22 from active Poseidon and Apollo callbacks through Mythic v4's GraphQL. Host and user names are replaced; os, architecture and integrity_level are as Mythic returned them. The recording did not query `domain`, which is synthetic (empty), or `payload.os`. Apollo's `payload.os` value was read from a deployed Mythic 4.0.16 on 2026-12-25; Poseidon's is the constant its builder and Mythic's container library use for a Linux build. The operation number is synthetic.",
+  "commands": "The two `run` schemas are recorded with the callbacks. Every other schema is derived from the payload's installed command source (parameter names, types, requirement and group; no recorded row), and is there as a near match the check must not take."
+ },
+ "callbacks": {
+  "poseidon": {
+   "active": true,
+   "operation_id": 1,
+   "host": "fixture-linux-host",
+   "user": "fixture-linux-user",
+   "architecture": "amd64",
+   "os": "Linux\nfixture-linux-host\n6.1.0-37-amd64\n#1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22)\nx86_64",
+   "integrity_level": 2,
+   "domain": "",
+   "payload": {
+    "os": "Linux",
+    "payloadtype": {
+     "name": "poseidon"
+    }
+   }
+  },
+  "apollo": {
+   "active": true,
+   "operation_id": 1,
+   "host": "fixture-windows-host",
+   "user": "LAB\\operator",
+   "architecture": "x64",
+   "os": "Windows Server 2019 Standard Evaluation 1809 6.2.9200.0",
+   "integrity_level": 2,
+   "domain": "",
+   "payload": {
+    "os": "Windows",
+    "payloadtype": {
+     "name": "apollo"
+    }
+   }
+  }
+ },
+ "commands": {
+  "poseidon": [
+   {
+    "cmd": "run",
+    "commandparameters": [
+     {
+      "name": "path",
+      "cli_name": "path",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     },
+     {
+      "name": "args",
+      "cli_name": "args",
+      "type": "Array",
+      "description": "",
+      "default_value": "[]",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     },
+     {
+      "name": "env",
+      "cli_name": "env",
+      "type": "Array",
+      "description": "",
+      "default_value": "[]",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     }
+    ],
+    "description": "",
+    "help_cmd": "run",
+    "needs_admin": false
+   },
+   {
+    "cmd": "shell",
+    "commandparameters": [],
+    "description": "",
+    "help_cmd": "shell",
+    "needs_admin": false
+   },
+   {
+    "cmd": "cat",
+    "commandparameters": [],
+    "description": "",
+    "help_cmd": "cat",
+    "needs_admin": false
+   },
+   {
+    "cmd": "ls",
+    "commandparameters": [],
+    "description": "",
+    "help_cmd": "ls",
+    "needs_admin": false
+   },
+   {
+    "cmd": "cp",
+    "commandparameters": [
+     {
+      "name": "source",
+      "cli_name": "source",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     },
+     {
+      "name": "destination",
+      "cli_name": "destination",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     }
+    ],
+    "description": "",
+    "help_cmd": "cp",
+    "needs_admin": false
+   },
+   {
+    "cmd": "mv",
+    "commandparameters": [
+     {
+      "name": "source",
+      "cli_name": "source",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     },
+     {
+      "name": "destination",
+      "cli_name": "destination",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     }
+    ],
+    "description": "",
+    "help_cmd": "mv",
+    "needs_admin": false
+   },
+   {
+    "cmd": "sudo",
+    "commandparameters": [
+     {
+      "name": "username",
+      "cli_name": "username",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     },
+     {
+      "name": "password",
+      "cli_name": "password",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     },
+     {
+      "name": "command",
+      "cli_name": "command",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     },
+     {
+      "name": "args",
+      "cli_name": "args",
+      "type": "Array",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     },
+     {
+      "name": "prompt_text",
+      "cli_name": "prompt_text",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     },
+     {
+      "name": "prompt_icon_path",
+      "cli_name": "prompt_icon_path",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     }
+    ],
+    "description": "",
+    "help_cmd": "sudo",
+    "needs_admin": false
+   },
+   {
+    "cmd": "persist_launchd",
+    "commandparameters": [
+     {
+      "name": "args",
+      "cli_name": "args",
+      "type": "Array",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     },
+     {
+      "name": "KeepAlive",
+      "cli_name": "KeepAlive",
+      "type": "Boolean",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     },
+     {
+      "name": "RunAtLoad",
+      "cli_name": "RunAtLoad",
+      "type": "Boolean",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     },
+     {
+      "name": "Label",
+      "cli_name": "Label",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     },
+     {
+      "name": "LaunchPath",
+      "cli_name": "LaunchPath",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     },
+     {
+      "name": "remove",
+      "cli_name": "remove",
+      "type": "Boolean",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     }
+    ],
+    "description": "",
+    "help_cmd": "persist_launchd",
+    "needs_admin": false
+   },
+   {
+    "cmd": "xpc_submit",
+    "commandparameters": [
+     {
+      "name": "program",
+      "cli_name": "program",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "submit",
+      "required": true,
+      "verifier_regex": ""
+     },
+     {
+      "name": "servicename",
+      "cli_name": "servicename",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "submit",
+      "required": true,
+      "verifier_regex": ""
+     }
+    ],
+    "description": "",
+    "help_cmd": "xpc_submit",
+    "needs_admin": false
+   },
+   {
+    "cmd": "execute_library",
+    "commandparameters": [
+     {
+      "name": "function_name",
+      "cli_name": "function_name",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Existing File",
+      "required": true,
+      "verifier_regex": ""
+     },
+     {
+      "name": "file_path",
+      "cli_name": "file_path",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Existing File",
+      "required": true,
+      "verifier_regex": ""
+     },
+     {
+      "name": "args",
+      "cli_name": "args",
+      "type": "Array",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Existing File",
+      "required": true,
+      "verifier_regex": ""
+     }
+    ],
+    "description": "",
+    "help_cmd": "execute_library",
+    "needs_admin": false
+   },
+   {
+    "cmd": "head",
+    "commandparameters": [
+     {
+      "name": "lines",
+      "cli_name": "lines",
+      "type": "Number",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     },
+     {
+      "name": "path",
+      "cli_name": "path",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     }
+    ],
+    "description": "",
+    "help_cmd": "head",
+    "needs_admin": false
+   },
+   {
+    "cmd": "tail",
+    "commandparameters": [
+     {
+      "name": "lines",
+      "cli_name": "lines",
+      "type": "Number",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     },
+     {
+      "name": "path",
+      "cli_name": "path",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     }
+    ],
+    "description": "",
+    "help_cmd": "tail",
+    "needs_admin": false
+   }
+  ],
+  "apollo": [
+   {
+    "cmd": "run",
+    "commandparameters": [
+     {
+      "name": "executable",
+      "cli_name": "Executable",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": true,
+      "verifier_regex": ""
+     },
+     {
+      "name": "arguments",
+      "cli_name": "Arguments",
+      "type": "String",
+      "description": "",
+      "default_value": "",
+      "choices": [],
+      "dynamic_query_function": null,
+      "parameter_group_name": "Default",
+      "required": false,
+      "verifier_regex": ""
+     }
+    ],
+    "description": "",
+    "help_cmd": "run",
+    "needs_admin": false
+   },
+   {
+    "cmd": "whoami",
+    "commandparameters": [],
+    "description": "",
+    "help_cmd": "whoami",
+    "needs_admin": false
+   },
+   {
+    "cmd": "shell",
+    "commandparameters": [],
+    "description": "",
+    "help_cmd": "shell",
+    "needs_admin": false
+   }
+  ]
+ }
+}

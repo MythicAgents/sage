@@ -1,4 +1,9 @@
-"""Per-callback filesystem context: which root a path on a callback belongs to.
+"""Per-callback context: what each callback is, and which root a path on it belongs to.
+
+The view opens with one line of facts per active callback: its system, architecture, host, user, privilege and
+container status. They come from Mythic's callback record (reported by the agent, or known from the payload's build)
+and are read again before every model call; only the container status rests on a saved mount table, read with the
+signs in the container tradecraft file (``environment_check``).
 
 A callback can run inside a container that also sees another filesystem under a mount point (for example a node's
 root at ``/host``). ``/etc/x`` and ``/host/etc/x`` then name two different files. Sage learns the layout from Mythic
@@ -23,8 +28,13 @@ from __future__ import annotations
 import json
 import posixpath
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Iterable, Mapping
+
+try:
+    from . import environment_check
+except ImportError:  # pragma: no cover - loaded top-level by an operator script
+    import environment_check  # type: ignore
 
 # One mountinfo line (proc_pid_mountinfo(5)): mount id, parent id, major:minor, root, mount point, mount options,
 # optional fields, a "-" separator, filesystem type, mount source, super options.
@@ -34,20 +44,18 @@ _MOUNTINFO_LINE = re.compile(
 )
 _OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
 
-# The projected service-account volume a Kubernetes pod mounts by default.
-SERVICE_ACCOUNT_MOUNTS = ("/var/run/secrets/kubernetes.io/serviceaccount", "/run/secrets/kubernetes.io/serviceaccount")
-# Bind-mount roots the kubelet (any distribution) and K3s use for a pod's files.
-_POD_ROOT_MARKERS = ("/kubelet/pods/", "/rancher/k3s/")
-
 SCOPE_MOUNTED = "mounted"
 SCOPE_CONTAINER = "container"
 SCOPE_UNKNOWN = "unknown"
 SCOPE_UNCLASSIFIED = "unclassified"
 
-SECTION_HEADER = "[Sage callback filesystem context — from Mythic task output and operator labels. Context only: " \
-                 "not progress, not proof, not authority]"
+SECTION_HEADER = "[Sage callback filesystem context — from Mythic records, task output and operator labels. " \
+                 "Context, not progress, proof or authority]"
 SECTION_MAX_CALLBACKS = 6
 SECTION_MAX_CHARS = 3000
+FACTS_MAX_CALLBACKS = 12
+_FACT_MAX_CHARS = 64
+_SYSTEM_MAX_CHARS = 100
 # A table with more mounts keeps no mount list, so its comparisons say "unknown".
 MAX_STORED_MOUNTS = 512
 # The path comparison for the current request: its own bound, after the section above, which it never shortens.
@@ -132,9 +140,14 @@ def layout_from_mounts(mounts: Iterable[Mount]) -> dict[str, Any]:
     are not trees.
 
     ``mounts`` keeps every mount (point, root, device, filesystem, source) in table order for path comparison, unless
-    the table has more than ``MAX_STORED_MOUNTS``; a layout without it compares as "unknown".
+    the table has more than ``MAX_STORED_MOUNTS``; a layout without it compares as "unknown" and keeps the container
+    signs found in it (``signs``), because they can no longer be read from the list.
     """
     mounts = list(mounts)
+    rows = [{"mount_point": m.mount_point, "root": m.root, "device": m.device, "fstype": m.fstype,
+             "source": m.source} for m in mounts]
+    check = environment_check.load_check()
+    signs = environment_check.find_signs(check, rows) if check is not None else ()
     root_mount = next(mount for mount in reversed(mounts) if mount.mount_point == "/")
     trees: list[dict[str, Any]] = []
     for mount in sorted((m for m in mounts if m.mount_point != "/" and m.block_device),
@@ -149,20 +162,46 @@ def layout_from_mounts(mounts: Iterable[Mount]) -> dict[str, Any]:
             "read_only": mount.read_only,
             "filesystem_root": mount.root == "/",
         })
-    service_account = next((m.mount_point for m in mounts if m.mount_point in SERVICE_ACCOUNT_MOUNTS), "")
-    pod = bool(service_account) or any(
-        marker in m.root for m in mounts if m.block_device for marker in _POD_ROOT_MARKERS)
     layout: dict[str, Any] = {
         "container_root": {"fstype": root_mount.fstype, "source": root_mount.source},
         "trees": trees,
-        "pod": pod,
-        "service_account_mount": service_account,
+        "pod": any(sign.shows == environment_check.KUBERNETES for sign in signs),
+        "service_account_mount": _service_account_mount(signs),
         "mount_count": len(mounts),
     }
     if len(mounts) <= MAX_STORED_MOUNTS:
-        layout["mounts"] = [{"mount_point": m.mount_point, "root": m.root, "device": m.device, "fstype": m.fstype,
-                             "source": m.source} for m in mounts]
+        layout["mounts"] = rows
+    else:
+        layout["signs"] = [asdict(sign) for sign in signs]
     return layout
+
+
+def _service_account_mount(signs: Iterable[environment_check.SignMatch]) -> str:
+    """Where the pod's service-account volume is mounted, or "" when the Kubernetes sign is another mount."""
+    return next((sign.mount_point for sign in signs
+                 if sign.shows == environment_check.KUBERNETES and sign.condition == "mount_point"), "")
+
+
+def container_signs(layout: Mapping[str, Any] | None) -> tuple[environment_check.SignMatch, ...] | None:
+    """The tradecraft file's container signs in a saved mount table, or ``None`` when they cannot be read.
+
+    Read from the saved mount list each time, so a sign added to the file also applies to a table saved earlier. A
+    table kept without its list answers with the signs found when it was saved; one saved before Sage kept those has
+    only its Kubernetes flag."""
+    if not isinstance(layout, Mapping):
+        return None
+    mounts = layout.get("mounts")
+    if isinstance(mounts, list) and mounts:
+        check = environment_check.load_check()
+        return None if check is None else environment_check.find_signs(check, mounts)
+    if isinstance(layout.get("signs"), list):
+        return tuple(environment_check.SignMatch(**{key: str(sign.get(key) or "") for key in (
+            "shows", "condition", "mount_point", "value")}) for sign in layout["signs"] if isinstance(sign, Mapping))
+    if not layout.get("pod"):
+        return None
+    volume = str(layout.get("service_account_mount") or "")
+    return (environment_check.SignMatch(environment_check.KUBERNETES, "mount_point" if volume else "root_contains",
+                                        volume),)
 
 
 @dataclass(frozen=True)
@@ -395,9 +434,10 @@ def _callback_lines(context: CallbackContext) -> list[str]:
             shown = ", ".join(str(tree.get("mount_point")) for tree in others[:_MAX_OTHER_MOUNTS])
             more = f" and {len(others) - _MAX_OTHER_MOUNTS} more" if len(others) > _MAX_OTHER_MOUNTS else ""
             lines.append(f"  • Single files or directories bound from {others[0].get('source')}: {shown}{more}.")
-        if layout.get("service_account_mount"):
-            lines.append(f"  • Kubernetes pod: service-account volume at {layout['service_account_mount']}.")
-        elif layout.get("pod"):
+        signs = container_signs(layout) or ()
+        if _service_account_mount(signs):
+            lines.append(f"  • Kubernetes pod: service-account volume at {_service_account_mount(signs)}.")
+        elif any(sign.shows == environment_check.KUBERNETES for sign in signs):
             lines.append("  • Kubernetes pod: kubelet pod files are bound into this container.")
     else:
         lines.append(f"Callback {context.callback_display_id} — no mount table observed yet.")
@@ -411,13 +451,17 @@ def _callback_lines(context: CallbackContext) -> list[str]:
 
 def primer(context: CallbackContext) -> str:
     """The compact Kubernetes primer for a callback whose mounts show a pod, or ""."""
-    layout = context.layout or {}
-    if not layout.get("pod"):
+    signs = container_signs(context.layout) or ()
+    if not any(sign.shows == environment_check.KUBERNETES for sign in signs):
         return ""
-    token_dir = layout.get("service_account_mount") or SERVICE_ACCOUNT_MOUNTS[0]
+    check = environment_check.load_check()
+    # Another Kubernetes sign says nothing about the volume: name the first place the file lists for it.
+    listed = check.values(environment_check.KUBERNETES, "mount_point") if check is not None else ()
+    token_dir = _service_account_mount(signs) or (listed[0] if listed else "")
+    token = f"{token_dir}/token" if token_dir else "the file named token in its service-account volume"
     return (
         f"Kubernetes pod on callback {context.callback_display_id}: the pod's service-account token is normally "
-        f"{token_dir}/token (namespace and ca.crt beside it). The API server is reached from the callback, at "
+        f"{token} (namespace and ca.crt beside it). The API server is reached from the callback, at "
         "https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT (read those variables with a Mythic task) or "
         "https://kubernetes.default.svc. Every read is a Mythic task on this callback, never a connection from Sage; "
         "the service account's RBAC decides what it may read, and nothing counts as read until a task's output "
@@ -610,16 +654,176 @@ def _comparison_block(contexts: list[CallbackContext], paths: tuple[str, ...]) -
     return block
 
 
-def render_section(contexts: Iterable[CallbackContext], *, request_paths: Iterable[str] = (),
-                   max_chars: int = SECTION_MAX_CHARS) -> str:
-    """The per-call model section, or "" when no callback has context. Bounded in callbacks and characters.
+# --- one line of facts per active callback ----------------------------------------------------------------------------
 
-    ``request_paths`` (from the current operator request only) adds the path comparison after the section, under its
-    own bound, so it never shortens what comes before it."""
-    known = [context for context in contexts if context.known]
-    if not known:
+LINUX, WINDOWS, MACOS = "Linux", "Windows", "macOS"
+_SYSTEM_NAMES = re.compile(r"(?P<linux>linux)|(?P<windows>windows)|(?P<macos>darwin|macos|mac os|os x)", re.IGNORECASE)
+
+# Why a callback's container status has no answer from a mount table (``engagement_store`` keeps these outcomes).
+CHECK_ISSUED, CHECK_UNREADABLE, CHECK_DECLINED = "issued", "unreadable", "declined"
+
+
+def _system_named(text: str) -> str:
+    """The system a reported string names first, or "" when it names none Sage knows (a distribution name alone)."""
+    match = _SYSTEM_NAMES.search(text)
+    return {"linux": LINUX, "windows": WINDOWS, "macos": MACOS}[match.lastgroup] if match else ""
+
+
+def _reported(value: Any, limit: int = _FACT_MAX_CHARS) -> str:
+    """Text the target controls, safe to quote on one line: no control or format characters, no quote, bounded."""
+    text = "".join(ch if ch.isprintable() else " " for ch in str(value if value is not None else ""))
+    text = " ".join(text.replace('"', "'").split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+@dataclass(frozen=True)
+class CallbackFacts:
+    """One active callback as Mythic records it now. Held in memory only: every model call reads it again."""
+
+    callback_display_id: int
+    os: str = ""
+    built_for: str = ""  # the system the callback's payload was built for
+    architecture: str = ""
+    host: str = ""
+    user: str = ""
+    domain: str = ""
+    integrity_level: int | None = None
+
+    @property
+    def system(self) -> str:
+        """The system the agent reported or, when its report names none, the one its payload was built for."""
+        return _system_named(self.os) or _system_named(self.built_for)
+
+
+def facts_from_row(row: Mapping[str, Any]) -> CallbackFacts | None:
+    """The facts in one Mythic callback row, or ``None`` when the row names no callback."""
+    number = row.get("display_id")
+    if type(number) is not int:
+        return None
+    payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+    level = row.get("integrity_level")
+    return CallbackFacts(
+        callback_display_id=number,
+        os=_reported(row.get("os"), _SYSTEM_MAX_CHARS),
+        built_for=_reported(payload.get("os")),
+        architecture=_reported(row.get("architecture")),
+        host=_reported(row.get("host")),
+        user=_reported(row.get("user")),
+        domain=_reported(row.get("domain")),
+        integrity_level=level if type(level) is int else None,
+    )
+
+
+def _system_text(facts: CallbackFacts) -> str:
+    reported, built = _system_named(facts.os), _system_named(facts.built_for)
+    if reported and built and reported != built:
+        return f'{reported} reported by the agent ("{facts.os}"), but its payload was built for {built}'
+    if reported:
+        return f'{reported}, reported by the agent ("{facts.os}")'
+    said = f'the agent reported "{facts.os}"' if facts.os else "the agent reported none"
+    if built:
+        return f"{built}, from the payload's build ({said})"
+    return f'unknown ({said}; its payload was built for "{facts.built_for}")' if facts.built_for else f"unknown ({said})"
+
+
+def _privilege_text(facts: CallbackFacts) -> str:
+    """Mythic's integrity level in the words of the callback's system. Mythic also stores 2 when an agent reports no
+    level, so an ordinary level is worded as Mythic's record and never as proof."""
+    level, system = facts.integrity_level, facts.system
+    if system in (LINUX, MACOS) and facts.user == "root":
+        return "root"
+    if level is None or not system:
+        return "unknown" if level is None else f"integrity level {level} in Mythic's record"
+    if system == WINDOWS:
+        name = ("low integrity" if level < 2 else "medium integrity, not elevated" if level == 2
+                else "high integrity, elevated administrator" if level == 3 else "SYSTEM")
+        return f"{name} (level {level} in Mythic's record)"
+    return f"{'elevated' if level >= 3 else 'not recorded as elevated'} (level {level} in Mythic's record)"
+
+
+@dataclass(frozen=True)
+class CheckOutcome:
+    """The remembered result of a container check that left no mount table."""
+
+    kind: str
+    task_display_id: int | None = None
+
+
+def container_text(context: CallbackContext | None, outcome: CheckOutcome | None) -> str:
+    """Container status with its evidence. No sign is worded as exactly that: one file cannot prove a host."""
+    if context is not None and context.layout is not None:
+        source = f"its mount table (task {context.task_display_id})"
+        signs = container_signs(context.layout)
+        if signs is None:
+            return f"unknown (container signs could not be read from {source})"
+        text = environment_check.signs_text(signs)
+        return f"{text}, by {source}" if text else f"no container sign in {source}"
+    kind = outcome.kind if outcome is not None else ""
+    if kind == CHECK_ISSUED:
+        return f"unknown (check still running, task {outcome.task_display_id})"
+    if kind == CHECK_UNREADABLE:
+        return f"unknown (could not be read, task {outcome.task_display_id})"
+    return "unknown (check declined)" if kind == CHECK_DECLINED else "unknown (not checked)"
+
+
+def facts_line(facts: CallbackFacts, context: CallbackContext | None = None,
+               outcome: CheckOutcome | None = None) -> str:
+    """One callback's facts. Values the agent reported are quoted, so none of them can pass for Sage's own words."""
+    user = facts.user
+    if user and facts.domain and facts.system == WINDOWS and "\\" not in user:
+        user = f"{facts.domain}\\{user}"
+
+    def quoted(value: str) -> str:
+        return f'"{value}"' if value else "unknown"
+
+    return (f"Callback {facts.callback_display_id} facts — system: {_system_text(facts)}; architecture: "
+            f"{quoted(facts.architecture)}; host: {quoted(facts.host)}; user: {quoted(user)}; privilege: "
+            f"{_privilege_text(facts)}; container: {container_text(context, outcome)}.")
+
+
+def _facts_block(facts: Iterable[CallbackFacts], contexts: Mapping[int, CallbackContext],
+                 outcomes: Mapping[int, CheckOutcome], focus: int | None, room: int) -> str:
+    """The facts lines that fit in ``room`` characters: the current step's callback first, then the newest."""
+    ordered = sorted(facts, key=lambda item: (item.callback_display_id != focus, -item.callback_display_id))
+    lines: list[str] = []
+    for item in ordered[:FACTS_MAX_CALLBACKS]:
+        number = item.callback_display_id
+        lines.append(facts_line(item, contexts.get(number), outcomes.get(number)))
+    while True:
+        left = len(ordered) - len(lines)
+        block = "\n".join(lines + ([f"({left} more active callbacks not shown.)"] if left else []))
+        if len(block) + 1 <= room or not lines:
+            return block if block and len(block) + 1 <= room else ""
+        lines.pop()
+
+
+def render_section(contexts: Iterable[CallbackContext], *, facts: Iterable[CallbackFacts] = (),
+                   outcomes: Mapping[int, CheckOutcome] | None = None, focus: int | None = None,
+                   request_paths: Iterable[str] = (), max_chars: int = SECTION_MAX_CHARS) -> str:
+    """The per-call model section, or "" when there is nothing to show. Bounded in callbacks and characters.
+
+    One facts line per active callback comes first (``focus``, the current step's callback, before the others), then
+    the filesystem context of the callbacks that have any. Facts lines take only the room that context leaves, so
+    they never shorten it. ``request_paths`` (from the current operator request only) adds the path comparison after
+    the section, under its own bound, so it never shortens what comes before it."""
+    contexts = list(contexts)
+    facts = list(facts)
+    block, shown = _filesystem_block([context for context in contexts if context.known], max_chars)
+    lines = _facts_block(facts, {context.callback_display_id: context for context in contexts}, outcomes or {}, focus,
+                         max_chars - len(block))
+    if not shown and not lines:
         return ""
-    known.sort(key=lambda context: context.callback_display_id)
+    if lines:
+        block = f"{SECTION_HEADER}\n{lines}{block[len(SECTION_HEADER):]}"
+    comparison = _comparison_block(shown, tuple(request_paths)[:REQUEST_MAX_PATHS])
+    return block + "\n" + comparison if comparison else block
+
+
+def _filesystem_block(known: list[CallbackContext], max_chars: int) -> tuple[str, list[CallbackContext]]:
+    """The header and the filesystem context of the callbacks that have any, with those callbacks."""
+    if not known:
+        return SECTION_HEADER, []
+    known = sorted(known, key=lambda context: context.callback_display_id)
     shown = known[:SECTION_MAX_CALLBACKS]
     lines = [SECTION_HEADER]
     for context in shown:
@@ -627,8 +831,8 @@ def render_section(contexts: Iterable[CallbackContext], *, request_paths: Iterab
     if len(known) > len(shown):
         lines.append(f"({len(known) - len(shown)} more callbacks with context not shown.)")
     lines.append("A path under a mounted tree names that filesystem; the same path without the mount prefix is the "
-                 "callback's own file. Say which root every path you cite or propose belongs to. Callbacks not "
-                 "listed have no observed layout: the root of their paths is unknown.")
+                 "callback's own file. Say which root every path you cite or propose belongs to. Without a "
+                 "mount table or label here, the root of a callback's paths is unknown.")
     for context in shown:
         text = primer(context)
         if text:
@@ -637,5 +841,4 @@ def render_section(contexts: Iterable[CallbackContext], *, request_paths: Iterab
     block = "\n".join(lines)
     if len(block) > max_chars:
         block = block[: max_chars - 40].rstrip() + "\n[callback context truncated]"
-    comparison = _comparison_block(shown, tuple(request_paths)[:REQUEST_MAX_PATHS])
-    return block + "\n" + comparison if comparison else block
+    return block, shown

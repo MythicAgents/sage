@@ -188,6 +188,13 @@ _task_issuance_receipt_context: contextvars.ContextVar[dict | None] = contextvar
     "sage_mythic_task_issuance_receipt_context",
     default=None,
 )
+# Set only around Sage's own container check on a callback (`environment_check`): the callback, its integrity level and
+# the check's identity. The issuer then records the task it created, and leaves the check's result out of the retry
+# counts of the command that carried it, which belong to the operator's and the model's own tasks.
+_environment_check_context: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "sage_mythic_environment_check_context",
+    default=None,
+)
 # Every Mythic task created while a Sage-owned procedure runs, in creation order, so the procedure's executor
 # report can name the tasks it issued. Set only around such a procedure; None everywhere else.
 _procedure_issued_tasks_context: contextvars.ContextVar[list | None] = contextvars.ContextVar(
@@ -212,6 +219,12 @@ _CALLBACK_CONTEXT_TASK_QUERY = (
     "status_timestamp_processed callback { display_id } " + _task_evidence.HANDLER_FIELDS + " } }"
 )
 _CALLBACK_CONTEXT_SCAN_LIMIT = 20
+# The operation's active callbacks as Mythic records them now: what the agent reported and what its payload was built for.
+_CALLBACK_FACTS_QUERY = (
+    "query SageCallbackFacts($operation_id: Int!) { callback(where: {operation_id: {_eq: $operation_id}, "
+    "active: {_eq: true}}) { display_id operation_id os architecture user domain host integrity_level "
+    "payload { os } } }"
+)
 # Mythic may still be running a completion function when the output wait returns; wait briefly for its verdict.
 _TASK_RECORD_SETTLE_ATTEMPTS = 4
 _TASK_RECORD_SETTLE_SECONDS = 0.5
@@ -2264,6 +2277,9 @@ class MythicTools:
         # resolved, keyed by task display id. Report-only (`_deferred_task_state`).
         self._deferred_task_observation: dict[str, Any] | None = None
         self._resolved_deferred_tasks: dict[int, dict[str, Any]] = {}
+        # This operation's active callbacks as Mythic records them, read again before each model call, never stored.
+        self._callback_facts: dict[int, Any] = {}
+        self._callback_facts_error = ""
         self._request_contract = None
         # Native chat makes this explicit through ``set_request_contract``/``require_request_contract``.
         # A channel id alone is also used by older test/eval adapters and is not an authority claim.
@@ -6042,6 +6058,8 @@ class MythicTools:
             return
 
     def _apply_task_result_class(self, fail_key, result_class: str) -> str:
+        if _environment_check_context.get() is not None:
+            return "retry"  # Sage's own check neither adds to nor clears the command's failure count
         attempts = self._task_failure_counts.get(fail_key, 0)
         decision = command_builder.breaker_decision(result_class, attempts)
         shape_key = self._failure_shape_key_from_fail_key(fail_key)
@@ -7603,6 +7621,7 @@ class MythicTools:
                     # Task creation is the lineage boundary. Record before waiting so a timeout,
                     # subscription failure, or failed command cannot make an accepted Mythic task look manual.
                     self._record_current_request_task(tdid)
+                    self._record_environment_check("issued", _environment_check_context.get(), tdid)
                     if execution_approval_id:
                         # The exact Mythic task an approved action produced, saved before waiting on
                         # its output, so a restart can report that task instead of guessing.
@@ -7878,7 +7897,8 @@ class MythicTools:
             # Loop-guard: detect a SUCCESSFUL-but-unproductive repeat (same command/params/normalized output)
             # that the failure breaker resets past. On the Nth identical success, surface a STOP nudge and flag
             # the action so the pre-issue guard refuses further repeats.
-            _unprod_nudge = None if bounded_delayed_proof_poll else self._unproductive_repeat_nudge(
+            own_check = _environment_check_context.get() is not None
+            _unprod_nudge = None if bounded_delayed_proof_poll or own_check else self._unproductive_repeat_nudge(
                 command, callback_display_id, parameters, results_str, result_class
             )
             if _unprod_nudge:
@@ -22273,23 +22293,59 @@ class MythicTools:
         except Exception:
             return None, None
 
-    async def _refresh_callback_context(self) -> None:
-        """Admit mount tables read on this operation's callbacks since the last scan (bounded, oldest first).
+    async def _refresh_callback_context(self, *, catch_up: bool = False) -> bool:
+        """Read this operation's active callbacks, admit mount tables read on them since the last scan (bounded,
+        oldest first), and settle Sage's own checks.
 
-        Runs before a model call's view is built. A failed read keeps the stored context and is reported in the view;
-        nothing here issues a task."""
+        Runs before a model call's view is built. A failed read keeps what was read before and is reported in the
+        view; nothing here issues a task. ``catch_up`` repeats the scan until it has seen every finished task, before
+        Sage decides whether a check is still needed. Returns whether everything was read."""
         if self.client is None:
-            return
+            return False
         operation_id = self._positive_operation_id()
+        if operation_id is None:
+            return False
+        facts_read = await self._read_callback_facts(operation_id)
         store, binding = self._callback_context_binding()
-        if operation_id is None or store is None:
-            return
+        if store is None:
+            return False
         if binding.mythic_operation_id is not None and binding.mythic_operation_id != operation_id:
-            return
+            return False
+        scanned = await self._scan_callback_mount_tables(operation_id, store, binding)
+        while catch_up and scanned == "more":
+            scanned = await self._scan_callback_mount_tables(operation_id, store, binding)
+        await self._settle_environment_checks(operation_id, store, binding)
+        return facts_read and scanned == "all"
+
+    async def _read_callback_facts(self, operation_id: int) -> bool:
+        """Replace the in-memory facts of this operation's active callbacks. A failed read keeps the last ones."""
+        try:
+            from . import callback_context
+        except ImportError:  # pragma: no cover
+            import callback_context  # type: ignore
+        try:
+            resp = await mythic.execute_custom_query(
+                mythic=self.client, query=_CALLBACK_FACTS_QUERY, variables={"operation_id": operation_id})
+            rows = resp.get("callback") if isinstance(resp, dict) else None
+            if not isinstance(rows, list):
+                raise ValueError("Mythic returned no callback rows")
+        except _issuer_control_exceptions():
+            raise
+        except Exception as exc:
+            self._callback_facts_error = f"Mythic callback records could not be read ({type(exc).__name__})"
+            return False
+        facts = [callback_context.facts_from_row(row) for row in rows
+                 if isinstance(row, dict) and row.get("operation_id") == operation_id]
+        self._callback_facts = {item.callback_display_id: item for item in facts if item is not None}
+        self._callback_facts_error = ""
+        return True
+
+    async def _scan_callback_mount_tables(self, operation_id: int, store, binding) -> str:
+        """Read one page of finished tasks after the cursor: "all" when it was the last one, "more" or "failed"."""
         cursors = getattr(self, "_callback_context_cursor", None)
         if not isinstance(cursors, dict):
             cursors = self._callback_context_cursor = {}
-        after = int(cursors.get(binding.store_operation_id, 0))
+        before = after = int(cursors.get(binding.store_operation_id, 0))
         try:
             resp = await mythic.execute_custom_query(
                 mythic=self.client,
@@ -22297,18 +22353,146 @@ class MythicTools:
                 variables={"operation_id": operation_id, "after": after, "limit": _CALLBACK_CONTEXT_SCAN_LIMIT},
             )
             rows = (resp or {}).get("task") if isinstance(resp, dict) else None
-            for row in rows if isinstance(rows, list) else []:
+            rows = rows if isinstance(rows, list) else []
+            for row in rows:
                 if not isinstance(row, dict) or type(row.get("id")) is not int:
                     continue
                 await self._admit_callback_mount_table(row, operation_id, store, binding)
                 after = max(after, row["id"])
             cursors[binding.store_operation_id] = after
             self._callback_context_error = ""
+            if len(rows) < _CALLBACK_CONTEXT_SCAN_LIMIT:
+                return "all"
+            return "more" if after > before else "failed"
         except _issuer_control_exceptions():
             raise
         except Exception as exc:
             cursors[binding.store_operation_id] = after
             self._callback_context_error = f"Mythic task records could not be read ({type(exc).__name__})"
+            return "failed"
+
+    # --- Sage's own container check -------------------------------------------------------------------------------
+
+    def _environment_check_outcomes(self) -> dict:
+        """``{callback display id: CheckOutcome}`` for the shipped check, where it left no mount table to read.
+
+        A check whose task has no answer yet counts whatever the callback's integrity level is now, so a second one is
+        never issued beside it. An unreadable or declined check counts only at the level it was tried at."""
+        try:
+            from . import callback_context, environment_check
+        except ImportError:  # pragma: no cover
+            import callback_context  # type: ignore
+            import environment_check  # type: ignore
+        store, binding = self._callback_context_binding()
+        check = environment_check.load_check()
+        if store is None or check is None:
+            return {}
+        facts = self._callback_facts
+        records: dict[int, list[dict]] = {}
+        for row in store.callback_check_records(binding):
+            if row["check_name"] == check.name and row["check_digest"] == check.digest:
+                records.setdefault(int(row["callback_display_id"]), []).append(row)
+        outcomes = {}
+        for callback, rows in records.items():
+            settled = {row["task_display_id"] for row in rows if row["kind"] == callback_context.CHECK_UNREADABLE}
+            level = getattr(facts.get(callback), "integrity_level", None)
+            waiting = [row for row in rows if row["kind"] == callback_context.CHECK_ISSUED
+                       and row["task_display_id"] not in settled]
+            answered = [row for row in rows if row["kind"] != callback_context.CHECK_ISSUED
+                        and row["integrity_level"] == level]
+            current = (waiting or answered or [None])[-1]
+            if current is not None:
+                outcomes[callback] = callback_context.CheckOutcome(current["kind"], current["task_display_id"])
+        return outcomes
+
+    def _record_environment_check(self, kind: str, check: Mapping[str, Any] | None, task_display_id: Any = None,
+                                  *, operator: str = "") -> None:
+        """Keep one outcome of Sage's own check. ``check`` is what the check's call carries; ``None`` is no check.
+
+        A failed write is logged and never stops the task or the decision it belongs to."""
+        if not isinstance(check, Mapping):
+            return
+        store, binding = self._callback_context_binding()
+        if store is None:
+            return
+        try:
+            from . import engagement_store
+        except ImportError:  # pragma: no cover
+            import engagement_store  # type: ignore
+        try:
+            store.record_callback_check(
+                binding, int(check["callback"]), kind=kind, check_name=str(check["name"]),
+                check_digest=str(check["digest"]), integrity_level=check.get("integrity_level"),
+                task_display_id=None if task_display_id is None else int(task_display_id),
+                actor=engagement_store.Actor(kind="operator" if operator else "system", name=operator or "Sage",
+                                             request_id=str(getattr(getattr(self, "_request_contract", None),
+                                                                    "request_id", "") or "")))
+        except Exception as exc:
+            logger.warning(f"🧭 [environment-check] {kind} outcome on callback {check.get('callback')} not kept: "
+                           f"{type(exc).__name__}: {exc}")
+
+    async def _settle_environment_checks(self, operation_id: int, store, binding) -> None:
+        """Read the answer of each check whose task has none yet, by its task number: the scan's cursor may already be
+        past a task that finished late.
+
+        A finished task without a mount table is remembered as unreadable. A task Mythic is still finishing, or a
+        failed read, decides nothing: the next model call looks again."""
+        known = {context.callback_display_id for context in self._callback_contexts() if context.layout is not None}
+        for callback, outcome in self._environment_check_outcomes().items():
+            if outcome.kind != "issued" or callback in known:
+                continue
+            for attempt in range(_TASK_RECORD_SETTLE_ATTEMPTS):
+                try:
+                    row = await _fetch_task_record(self.client, outcome.task_display_id)
+                    record = _task_evidence.task_record_from_row(row)
+                    if record is None or _task_evidence.is_settling(record):
+                        break
+                    if not await self._admit_callback_mount_table(row, operation_id, store, binding):
+                        break
+                except _issuer_control_exceptions():
+                    raise
+                except Exception as exc:
+                    logger.debug(f"environment check task {outcome.task_display_id} not read: {exc}")
+                    break
+                if attempt + 1 < _TASK_RECORD_SETTLE_ATTEMPTS:
+                    await asyncio.sleep(_TASK_RECORD_SETTLE_SECONDS)  # its output rows may still be arriving
+                    continue
+                issued = next(item for item in reversed(store.callback_check_records(binding))
+                              if item["task_display_id"] == outcome.task_display_id and item["kind"] == "issued")
+                self._record_environment_check("unreadable", {
+                    "callback": callback, "name": issued["check_name"], "digest": issued["check_digest"],
+                    "integrity_level": issued["integrity_level"]}, outcome.task_display_id)
+
+    async def _due_environment_check(self, callback_display_id: int) -> dict | None:
+        """Sage's check for this callback, or ``None`` when it is not needed or cannot be decided.
+
+        Needed on a Linux callback whose mount table nobody in the operation has read and whose check has no
+        remembered outcome, when one loaded command takes a program and its arguments. Everything is read from Mythic
+        first; when any of it could not be read, there is no check. Returns ``arguments`` for the task tool and
+        ``check``, which identifies it to the issuer and the store."""
+        try:
+            from . import callback_context, environment_check
+        except ImportError:  # pragma: no cover
+            import callback_context  # type: ignore
+            import environment_check  # type: ignore
+        check = environment_check.load_check()
+        if check is None or not await self._refresh_callback_context(catch_up=True):
+            return None
+        facts = self._callback_facts.get(callback_display_id)
+        context = self._callback_context_for(callback_display_id)
+        if (facts is None or facts.system != callback_context.LINUX
+                or (context is not None and context.layout is not None)
+                or callback_display_id in self._environment_check_outcomes()):
+            return None
+        _payload, surface, _reason = await self._fetch_live_command_surface(callback_display_id)
+        found = environment_check.read_command(check, surface)
+        if found is None:
+            return None
+        return {
+            "arguments": environment_check.check_arguments(callback_display_id, *found),
+            "check": {"callback": callback_display_id, "integrity_level": facts.integrity_level,
+                      "name": check.name, "digest": check.digest},
+        }
 
     async def _admit_callback_mount_table(self, record: dict, operation_id: int, store, binding) -> str:
         """Record one completed task's mount table for its callback. Returns "" when recorded, else why not.
@@ -22367,17 +22551,19 @@ class MythicTools:
             return None
         return next((context for context in self._callback_contexts() if context.callback_display_id == wanted), None)
 
-    def _callback_context_view(self, request_text: str = "") -> str:
-        """The per-call model section ("" when no callback has context). Never raises.
+    def _callback_context_view(self, request_text: str = "", focus: int | None = None) -> str:
+        """The per-call model section ("" when there is nothing to show). Never raises.
 
-        ``request_text`` is the current operator request's own text (the model resolves it from authenticated input):
+        ``focus`` is the callback the current step works on; its facts come first. ``request_text`` is the current operator request's own text (the model resolves it from authenticated input):
         the absolute paths it names get the path comparison."""
         try:
             from . import callback_context
         except ImportError:  # pragma: no cover
             import callback_context  # type: ignore
         try:
-            block = callback_context.render_section(self._callback_contexts(),
+            facts = self._callback_facts
+            block = callback_context.render_section(self._callback_contexts(), facts=facts.values(), focus=focus,
+                                                    outcomes=self._environment_check_outcomes() if facts else {},
                                                     request_paths=callback_context.request_paths(request_text))
         except Exception as exc:
             return f"{callback_context.SECTION_HEADER}\nUNAVAILABLE for this call ({type(exc).__name__}): the root " \
@@ -22385,6 +22571,9 @@ class MythicTools:
         error = getattr(self, "_callback_context_error", "")
         if block and error:
             block += f"\nThe latest scan for new mount tables failed: {error}. Shown context may be older."
+        if block and self._callback_facts_error:
+            block += (f"\nThe latest read of the callback facts failed: {self._callback_facts_error}. Shown facts may be "
+                      "older.")
         return block
 
     @tool_safety(TOOL_SAFETY_READ_ONLY)

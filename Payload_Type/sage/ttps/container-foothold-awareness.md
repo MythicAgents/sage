@@ -23,6 +23,17 @@ detection_signal: |
   little telemetry on its own. Reads through a mounted host root (for example /host) touch the
   node's filesystem, which a host-based EDR on the node may see as the pod's service account or
   container runtime reading unexpected paths.
+# Sage reads this file once on a new Linux callback and reports the signs below. A sign may be added, changed or removed
+# here; read_file must be a file Sage can parse. A root_contains sign counts only on a mount from a block device.
+environment_check:
+  name: linux-mount-table
+  os: linux
+  read_file: /proc/self/mountinfo
+  signs:
+    - {shows: kubernetes, mount_point: [/var/run/secrets/kubernetes.io/serviceaccount, /run/secrets/kubernetes.io/serviceaccount]}
+    - {shows: kubernetes, root_contains: [/kubelet/pods/, /rancher/k3s/]}
+    - {shows: docker, root_contains: [/docker/containers/]}
+    - {shows: container, own_root_fstype: [overlay]}
 usage_examples:
   - description: Read the container's own mount table (most reliable layout signal)
     args: "cat /proc/self/mountinfo"
