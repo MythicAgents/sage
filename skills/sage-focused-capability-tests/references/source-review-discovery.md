@@ -66,6 +66,13 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
   installation from its executable, use that configured absolute executable from the task worktree;
   verify this behavior in source first. Preserve unrelated paused records and restore only containers
   that were running before the check. Cost: one blocked shutdown before any service stopped.
+- A restored GraphQL container can report healthy while only its temporary metadata server is serving.
+  When migration and normal servers share a port, an entrypoint that sends termination without waiting
+  can start the normal server before the old listener exits. Inspect the deployed entrypoint and exact
+  process arguments; after metadata work finishes and the main server execs, finish stopping only that
+  temporary listener. Verify the real query endpoint and a stable restart count, not just the health URL.
+  Keep permanent entrypoint fixes upstream. Cost: a failed restoration and one controlled restart;
+  deployment configuration, image and databases were preserved.
 - Inspect scoped tooling's path matcher before retrying a refused file. Declare new directory/file
   paths and recursive file patterns explicitly; preserve other tasks' paused records. Cost: repeated
   readiness checks after confusing directory wildcards with file wildcards.
