@@ -30,6 +30,8 @@ operational tooling (per `CLAUDE.md` / `AGENTS.md`); do **not** put helper scrip
 | **sage-skill-packages** | Inspect, sign and verify operator skill packages offline with Sage's own loader: digest, inventory, `trust.yaml` public key, detached signature, and the `reviews.yaml` line `/skills` asks for. | `scripts/skill_package.py` |
 | **phoenix-traces** | Read-only analysis of Sage's Phoenix/OpenInference trace store: latest run, per-call token usage, errors, tool-call frequency, and before/after trace comparison. Opens the DB read-only, so it is safe during a live run. | `analyze.ts` (no `scripts/` dir — see note below) |
 
+The focused-capability workflow includes [source-review discovery and its preparation lessons](sage-focused-capability-tests/references/source-review-discovery.md).
+
 > Keep this index in sync when adding/removing a skill: a skill is a directory under `skills/` with a `SKILL.md`
 > (frontmatter `name` + `description`) and a `scripts/` directory. Update the row here when you add one.
 >

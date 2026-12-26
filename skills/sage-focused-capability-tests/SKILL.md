@@ -27,6 +27,7 @@ argument is still accepted and ignored. See `docs/development/TEST_TIERS.md`.
 
 ## Bundled Scripts
 
+- `source_review_discovery.py prepare|run|packet|verify` and `source_review_package.py prepare|smoke` — attributed static finding, unchanged isolated app package and bounded native-chat read experiment; see the [workflow and evidence limits](references/source-review-discovery.md). Preparation grants no live authority.
 - `build_capability_smoke.py`
 - `check_supervised_step_budget.py --output-dir <dir> [--run]` — three assembled supervised steps, each driven to
   one step bound (tool calls, active time, consecutive errors) by an inert share probe with synthetic evidence; only
