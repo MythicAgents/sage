@@ -68,6 +68,21 @@ between minor releases.
   for container footholds, reaching a node filesystem mounted into a container, and a Kubernetes pod's service-account
   token and API. Sage still runs every target-facing action as a Mythic task on the callback and never connects to the
   node or cluster itself.
+- **Callback facts and a one-time container check.** On every Supervisor and Mythic Operator turn, Sage now states what
+  is known of each active callback in one line (the newest first, up to 12 as space allows): its operating system,
+  architecture, host, user, privilege and whether it runs in a container. All but the last come from Mythic's own
+  callback record, without a task; a value nobody reported reads "unknown". On a Linux callback whose mount table no
+  task in the operation has read, Sage reads it once (`/proc/self/mountinfo`), just before the first raw payload command
+  it runs there. In Supervised this is its own approval card, before the card for your command, with a sentence that
+  says why; in auto the read runs without a card, as other tasks do; Conversation never runs it. The answer is kept for
+  the operation, so later requests and other chats do not ask again, and a read already in Mythic's task history counts.
+  Reject the card and Sage runs your command without the check, tells the model that the check was declined, and does
+  not offer it again on that callback; rejecting it does not block another use of the same payload command, as rejecting
+  a raw task otherwise does for the rest of the request. The container status names its evidence: "Kubernetes", "Docker"
+  or "likely a container", with the task that read the mount table; "no container sign in its mount table", which does
+  not prove a bare host; or "unknown" with the reason. The signs are data in Sage's tradecraft library
+  (`container-foothold-awareness.md`), not code. Sage does not check Windows or macOS callbacks, or a callback whose
+  payload has no command that can run the read.
 - **Task Output Limit.** A Sage channel setting (not Sage Watcher) for how much of a Mythic task's output the
   Mythic Operator reads and hands back to the Supervisor. `-1`, the default (also what a blank field or a channel
   from before the setting means), keeps today's limits: the handback carries 4,096 characters per task in

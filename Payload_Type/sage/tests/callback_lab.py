@@ -487,31 +487,44 @@ class Chat:
             if card.get("status") not in {"accepted", "rejected", "responded"}
         ]
 
-    async def ask(self, turn: Turn) -> SimpleNamespace:
-        """Send one request and decide every card it raises. Returns what this request showed and did."""
+    async def begin(self, turn: Turn) -> None:
+        """Send one request and let Sage work until it ends or shows a card."""
         self.request += 1
         self.llm.turn, self.llm.request = turn, self.request
         await self.tools._ensure_engagement_key()  # what the client's login does in a deployment
-        emitted, called = len(self.driver.emissions), len(self.llm.calls)
-        issued, seen = len(self.lab.tasks), len(_cards(self.driver))
+        self._seen = len(_cards(self.driver))
         first = self._request(turn.prompt)
         bind_channel_thread_id(first, self.model)
         await self.driver.chat(first)
+
+    def pending(self) -> dict | None:
+        """The card this request is waiting on. Each card is returned once."""
+        cards = self._pending(self._seen)
+        self._seen = len(_cards(self.driver))
+        return cards[-1] if cards else None
+
+    async def answer(self, card: dict, action: str, text: str = "") -> None:
+        """Give the operator's decision on a card and let Sage go on."""
+        answer = self._request("")
+        answer.InputResponse = _input_response(action, card, response=text)
+        await self.driver.chat(answer)
+
+    async def ask(self, turn: Turn) -> SimpleNamespace:
+        """Send one request and decide every card it raises. Returns what this request showed and did."""
+        emitted, called = len(self.driver.emissions), len(self.llm.calls)
+        issued = len(self.lab.tasks)
+        await self.begin(turn)
         cards: list[dict] = []
         for _ in range(12):
-            pending = self._pending(seen)
-            if not pending:
+            card = self.pending()
+            if card is None:
                 break
-            seen = len(_cards(self.driver))
-            card = pending[-1]
             decision = turn.decide(card)
             cards.append({"card": card, "decision": decision})
             if decision is None:
                 break
             action, text = decision if isinstance(decision, tuple) else (decision, "")
-            answer = self._request("")
-            answer.InputResponse = _input_response(action, card, response=text)
-            await self.driver.chat(answer)
+            await self.answer(card, action, text)
         return SimpleNamespace(
             cards=cards,
             tasks=self.lab.tasks[issued:],

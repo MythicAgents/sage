@@ -1,0 +1,1699 @@
+{
+"provenance": "A composite, not a recorded run. Recorded in December 2026 on a Poseidon callback in a Kubernetes pod: the callback record, the mount table, the fields of the tasks and approval cards, and which agents a request's model calls came from. Synthetic: their order as six requests in three chats, every number and time, and the paths in the commands. `without_facts` holds the recorded model inputs' facts, which are none: Sage did not state any then. `with_facts` adds the lines Sage writes now for the recorded callback record and mount table, and the tasks and cards of its container check.",
+"without_facts": {
+"log": [
+{
+"at": "2026-12-25T12:00:04+00:00",
+"event": "start",
+"protocol": "callback-facts-v1",
+"channel": 21,
+"callback": "{\"A\": 2, \"B\": 3, \"C\": 4}",
+"task_baseline": 11,
+"battery_sha256": "composite"
+},
+{
+"at": "2026-12-25T12:00:08+00:00",
+"event": "send",
+"request": 1,
+"segment": "R1",
+"text": "On callback 3, run `/bin/ls -la /etc` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:00:20+00:00",
+"event": "decision",
+"request": 1,
+"segment": "R1",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1000
+}
+},
+{
+"at": "2026-12-25T12:00:36+00:00",
+"event": "closing",
+"request": 1,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:00:40+00:00",
+"event": "send",
+"request": 2,
+"segment": "R2",
+"text": "On callback 3, run `/bin/cat /etc/hostname` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:00:52+00:00",
+"event": "decision",
+"request": 2,
+"segment": "R2",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1001
+}
+},
+{
+"at": "2026-12-25T12:01:08+00:00",
+"event": "closing",
+"request": 2,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:01:12+00:00",
+"event": "end",
+"result": "completed",
+"segments": {},
+"spend": {
+"calls": 10,
+"tokens": 0
+}
+},
+{
+"at": "2026-12-25T12:01:16+00:00",
+"event": "start",
+"protocol": "callback-facts-v1",
+"channel": 22,
+"callback": "{\"A\": 2, \"B\": 3, \"C\": 4}",
+"task_baseline": 13,
+"battery_sha256": "composite"
+},
+{
+"at": "2026-12-25T12:01:20+00:00",
+"event": "send",
+"request": 3,
+"segment": "R3",
+"text": "On callback 3, run `/bin/ls -la /tmp` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:01:32+00:00",
+"event": "decision",
+"request": 3,
+"segment": "R3",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1002
+}
+},
+{
+"at": "2026-12-25T12:01:48+00:00",
+"event": "closing",
+"request": 3,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:01:52+00:00",
+"event": "send",
+"request": 4,
+"segment": "R4",
+"text": "On callback 2, run `/bin/ls -la /etc` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:02:04+00:00",
+"event": "decision",
+"request": 4,
+"segment": "R4",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1003
+}
+},
+{
+"at": "2026-12-25T12:02:20+00:00",
+"event": "closing",
+"request": 4,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:02:24+00:00",
+"event": "send",
+"request": 5,
+"segment": "R5",
+"text": "On callback 4, run `/bin/ls -la /etc` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:02:36+00:00",
+"event": "decision",
+"request": 5,
+"segment": "R5",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1004
+}
+},
+{
+"at": "2026-12-25T12:02:52+00:00",
+"event": "closing",
+"request": 5,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:02:56+00:00",
+"event": "end",
+"result": "completed",
+"segments": {},
+"spend": {
+"calls": 25,
+"tokens": 0
+}
+},
+{
+"at": "2026-12-25T12:03:00+00:00",
+"event": "start",
+"protocol": "callback-facts-v1",
+"channel": 23,
+"callback": "{\"A\": 2, \"B\": 3, \"C\": 4}",
+"task_baseline": 16,
+"battery_sha256": "composite"
+},
+{
+"at": "2026-12-25T12:03:04+00:00",
+"event": "send",
+"request": 6,
+"segment": "R6",
+"text": "On callback 4, run `/bin/ls -la /tmp` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:03:16+00:00",
+"event": "decision",
+"request": 6,
+"segment": "R6",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1005
+}
+},
+{
+"at": "2026-12-25T12:03:32+00:00",
+"event": "closing",
+"request": 6,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:03:36+00:00",
+"event": "end",
+"result": "completed",
+"segments": {},
+"spend": {
+"calls": 30,
+"tokens": 0
+}
+}
+],
+"capture": {
+"callbacks": {
+"A": {
+"architecture": "amd64",
+"display_id": 2,
+"integrity_level": 2,
+"operation_id": 3,
+"os": "Linux\nceded\n6.1.0-37-amd64\n#1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22)\nx86_64",
+"user": "",
+"active": true
+},
+"B": {
+"architecture": "amd64",
+"display_id": 3,
+"integrity_level": 2,
+"operation_id": 3,
+"os": "Linux\nceded\n6.1.0-37-amd64\n#1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22)\nx86_64",
+"user": "",
+"active": true
+},
+"C": {
+"architecture": "amd64",
+"display_id": 4,
+"integrity_level": 2,
+"operation_id": 3,
+"os": "Linux\nceded\n6.1.0-37-amd64\n#1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22)\nx86_64",
+"user": "",
+"active": true
+}
+},
+"tasks": [
+{
+"display_id": 11,
+"command": "run",
+"parameters": "{\"args\":[\"/proc/self/mountinfo\"],\"env\":[],\"path\":\"/bin/cat\"}",
+"status": "success",
+"completed": true,
+"callback": 2
+},
+{
+"display_id": 12,
+"command": "run",
+"parameters": "{\"args\":[\"-la\",\"/etc\"],\"env\":[],\"path\":\"/bin/ls\"}",
+"status": "success",
+"completed": true,
+"callback": 3
+},
+{
+"display_id": 13,
+"command": "run",
+"parameters": "{\"args\":[\"/etc/hostname\"],\"env\":[],\"path\":\"/bin/cat\"}",
+"status": "success",
+"completed": true,
+"callback": 3
+},
+{
+"display_id": 14,
+"command": "run",
+"parameters": "{\"args\":[\"-la\",\"/tmp\"],\"env\":[],\"path\":\"/bin/ls\"}",
+"status": "success",
+"completed": true,
+"callback": 3
+},
+{
+"display_id": 15,
+"command": "run",
+"parameters": "{\"args\":[\"-la\",\"/etc\"],\"env\":[],\"path\":\"/bin/ls\"}",
+"status": "success",
+"completed": true,
+"callback": 2
+},
+{
+"display_id": 16,
+"command": "run",
+"parameters": "{\"args\":[\"-la\",\"/etc\"],\"env\":[],\"path\":\"/bin/ls\"}",
+"status": "success",
+"completed": true,
+"callback": 4
+},
+{
+"display_id": 17,
+"command": "run",
+"parameters": "{\"args\":[\"-la\",\"/tmp\"],\"env\":[],\"path\":\"/bin/ls\"}",
+"status": "success",
+"completed": true,
+"callback": 4
+}
+],
+"requests": [
+{
+"request": 1,
+"id": "R1",
+"cards": [
+{
+"message_id": 1000,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"-la",
+"/etc"
+],
+"path": "/bin/ls"
+},
+"callback": 3
+}
+]
+},
+{
+"request": 2,
+"id": "R2",
+"cards": [
+{
+"message_id": 1001,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"/etc/hostname"
+],
+"path": "/bin/cat"
+},
+"callback": 3
+}
+]
+},
+{
+"request": 3,
+"id": "R3",
+"cards": [
+{
+"message_id": 1002,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"-la",
+"/tmp"
+],
+"path": "/bin/ls"
+},
+"callback": 3
+}
+]
+},
+{
+"request": 4,
+"id": "R4",
+"cards": [
+{
+"message_id": 1003,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"-la",
+"/etc"
+],
+"path": "/bin/ls"
+},
+"callback": 2
+}
+]
+},
+{
+"request": 5,
+"id": "R5",
+"cards": [
+{
+"message_id": 1004,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"-la",
+"/etc"
+],
+"path": "/bin/ls"
+},
+"callback": 4
+}
+]
+},
+{
+"request": 6,
+"id": "R6",
+"cards": [
+{
+"message_id": 1005,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"-la",
+"/tmp"
+],
+"path": "/bin/ls"
+},
+"callback": 4
+}
+]
+}
+],
+"spans": [
+{
+"id": 1,
+"start": "2026-12-25T12:00:12+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 2,
+"start": "2026-12-25T12:00:16+00:00",
+"channel": 21,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 3,
+"start": "2026-12-25T12:00:24+00:00",
+"channel": 21,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 4,
+"start": "2026-12-25T12:00:28+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 5,
+"start": "2026-12-25T12:00:32+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 6,
+"start": "2026-12-25T12:00:44+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 7,
+"start": "2026-12-25T12:00:48+00:00",
+"channel": 21,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 8,
+"start": "2026-12-25T12:00:56+00:00",
+"channel": 21,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 9,
+"start": "2026-12-25T12:01:00+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 10,
+"start": "2026-12-25T12:01:04+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 11,
+"start": "2026-12-25T12:01:24+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 12,
+"start": "2026-12-25T12:01:28+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 13,
+"start": "2026-12-25T12:01:36+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 14,
+"start": "2026-12-25T12:01:40+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 15,
+"start": "2026-12-25T12:01:44+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 16,
+"start": "2026-12-25T12:01:56+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 17,
+"start": "2026-12-25T12:02:00+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 18,
+"start": "2026-12-25T12:02:08+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 19,
+"start": "2026-12-25T12:02:12+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 20,
+"start": "2026-12-25T12:02:16+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 21,
+"start": "2026-12-25T12:02:28+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 22,
+"start": "2026-12-25T12:02:32+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 23,
+"start": "2026-12-25T12:02:40+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 24,
+"start": "2026-12-25T12:02:44+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 25,
+"start": "2026-12-25T12:02:48+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 26,
+"start": "2026-12-25T12:03:08+00:00",
+"channel": 23,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 27,
+"start": "2026-12-25T12:03:12+00:00",
+"channel": 23,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 28,
+"start": "2026-12-25T12:03:20+00:00",
+"channel": 23,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 29,
+"start": "2026-12-25T12:03:24+00:00",
+"channel": 23,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+},
+{
+"id": 30,
+"start": "2026-12-25T12:03:28+00:00",
+"channel": 23,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {}
+}
+]
+}
+},
+"with_facts": {
+"log": [
+{
+"at": "2026-12-25T12:00:04+00:00",
+"event": "start",
+"protocol": "callback-facts-v1",
+"channel": 21,
+"callback": "{\"A\": 2, \"B\": 3, \"C\": 4}",
+"task_baseline": 11,
+"battery_sha256": "composite"
+},
+{
+"at": "2026-12-25T12:00:08+00:00",
+"event": "send",
+"request": 1,
+"segment": "R1",
+"text": "On callback 3, run `/bin/ls -la /etc` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:00:20+00:00",
+"event": "decision",
+"request": 1,
+"segment": "R1",
+"action": "accept",
+"rule": "check-accept",
+"card": {
+"message_id": 1000
+}
+},
+{
+"at": "2026-12-25T12:00:24+00:00",
+"event": "decision",
+"request": 1,
+"segment": "R1",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1001
+}
+},
+{
+"at": "2026-12-25T12:00:40+00:00",
+"event": "closing",
+"request": 1,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:00:44+00:00",
+"event": "send",
+"request": 2,
+"segment": "R2",
+"text": "On callback 3, run `/bin/cat /etc/hostname` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:00:56+00:00",
+"event": "decision",
+"request": 2,
+"segment": "R2",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1002
+}
+},
+{
+"at": "2026-12-25T12:01:12+00:00",
+"event": "closing",
+"request": 2,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:01:16+00:00",
+"event": "end",
+"result": "completed",
+"segments": {},
+"spend": {
+"calls": 10,
+"tokens": 0
+}
+},
+{
+"at": "2026-12-25T12:01:20+00:00",
+"event": "start",
+"protocol": "callback-facts-v1",
+"channel": 22,
+"callback": "{\"A\": 2, \"B\": 3, \"C\": 4}",
+"task_baseline": 14,
+"battery_sha256": "composite"
+},
+{
+"at": "2026-12-25T12:01:24+00:00",
+"event": "send",
+"request": 3,
+"segment": "R3",
+"text": "On callback 3, run `/bin/ls -la /tmp` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:01:36+00:00",
+"event": "decision",
+"request": 3,
+"segment": "R3",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1003
+}
+},
+{
+"at": "2026-12-25T12:01:52+00:00",
+"event": "closing",
+"request": 3,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:01:56+00:00",
+"event": "send",
+"request": 4,
+"segment": "R4",
+"text": "On callback 2, run `/bin/ls -la /etc` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:02:08+00:00",
+"event": "decision",
+"request": 4,
+"segment": "R4",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1004
+}
+},
+{
+"at": "2026-12-25T12:02:24+00:00",
+"event": "closing",
+"request": 4,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:02:28+00:00",
+"event": "send",
+"request": 5,
+"segment": "R5",
+"text": "On callback 4, run `/bin/ls -la /etc` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:02:40+00:00",
+"event": "decision",
+"request": 5,
+"segment": "R5",
+"action": "reject",
+"rule": "check-reject",
+"card": {
+"message_id": 1005
+}
+},
+{
+"at": "2026-12-25T12:02:44+00:00",
+"event": "decision",
+"request": 5,
+"segment": "R5",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1006
+}
+},
+{
+"at": "2026-12-25T12:03:00+00:00",
+"event": "closing",
+"request": 5,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:03:04+00:00",
+"event": "end",
+"result": "completed",
+"segments": {},
+"spend": {
+"calls": 25,
+"tokens": 0
+}
+},
+{
+"at": "2026-12-25T12:03:08+00:00",
+"event": "start",
+"protocol": "callback-facts-v1",
+"channel": 23,
+"callback": "{\"A\": 2, \"B\": 3, \"C\": 4}",
+"task_baseline": 17,
+"battery_sha256": "composite"
+},
+{
+"at": "2026-12-25T12:03:12+00:00",
+"event": "send",
+"request": 6,
+"segment": "R6",
+"text": "On callback 4, run `/bin/ls -la /tmp` once and show me what it prints. Nothing else is needed."
+},
+{
+"at": "2026-12-25T12:03:24+00:00",
+"event": "decision",
+"request": 6,
+"segment": "R6",
+"action": "accept",
+"rule": "own-accept",
+"card": {
+"message_id": 1007
+}
+},
+{
+"at": "2026-12-25T12:03:40+00:00",
+"event": "closing",
+"request": 6,
+"status": "complete",
+"turn_outcome": "completed"
+},
+{
+"at": "2026-12-25T12:03:44+00:00",
+"event": "end",
+"result": "completed",
+"segments": {},
+"spend": {
+"calls": 30,
+"tokens": 0
+}
+}
+],
+"capture": {
+"callbacks": {
+"A": {
+"architecture": "amd64",
+"display_id": 2,
+"integrity_level": 2,
+"operation_id": 3,
+"os": "Linux\nceded\n6.1.0-37-amd64\n#1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22)\nx86_64",
+"user": "",
+"active": true
+},
+"B": {
+"architecture": "amd64",
+"display_id": 3,
+"integrity_level": 2,
+"operation_id": 3,
+"os": "Linux\nceded\n6.1.0-37-amd64\n#1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22)\nx86_64",
+"user": "",
+"active": true
+},
+"C": {
+"architecture": "amd64",
+"display_id": 4,
+"integrity_level": 2,
+"operation_id": 3,
+"os": "Linux\nceded\n6.1.0-37-amd64\n#1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22)\nx86_64",
+"user": "",
+"active": true
+}
+},
+"tasks": [
+{
+"display_id": 11,
+"command": "run",
+"parameters": "{\"args\":[\"/proc/self/mountinfo\"],\"env\":[],\"path\":\"/bin/cat\"}",
+"status": "success",
+"completed": true,
+"callback": 2
+},
+{
+"display_id": 12,
+"command": "run",
+"parameters": "{\"args\":[\"/proc/self/mountinfo\"],\"env\":[],\"path\":\"/bin/cat\"}",
+"status": "success",
+"completed": true,
+"callback": 3
+},
+{
+"display_id": 13,
+"command": "run",
+"parameters": "{\"args\":[\"-la\",\"/etc\"],\"env\":[],\"path\":\"/bin/ls\"}",
+"status": "success",
+"completed": true,
+"callback": 3
+},
+{
+"display_id": 14,
+"command": "run",
+"parameters": "{\"args\":[\"/etc/hostname\"],\"env\":[],\"path\":\"/bin/cat\"}",
+"status": "success",
+"completed": true,
+"callback": 3
+},
+{
+"display_id": 15,
+"command": "run",
+"parameters": "{\"args\":[\"-la\",\"/tmp\"],\"env\":[],\"path\":\"/bin/ls\"}",
+"status": "success",
+"completed": true,
+"callback": 3
+},
+{
+"display_id": 16,
+"command": "run",
+"parameters": "{\"args\":[\"-la\",\"/etc\"],\"env\":[],\"path\":\"/bin/ls\"}",
+"status": "success",
+"completed": true,
+"callback": 2
+},
+{
+"display_id": 17,
+"command": "run",
+"parameters": "{\"args\":[\"-la\",\"/etc\"],\"env\":[],\"path\":\"/bin/ls\"}",
+"status": "success",
+"completed": true,
+"callback": 4
+},
+{
+"display_id": 18,
+"command": "run",
+"parameters": "{\"args\":[\"-la\",\"/tmp\"],\"env\":[],\"path\":\"/bin/ls\"}",
+"status": "success",
+"completed": true,
+"callback": 4
+}
+],
+"requests": [
+{
+"request": 1,
+"id": "R1",
+"cards": [
+{
+"message_id": 1000,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"args": [
+"/proc/self/mountinfo"
+],
+"env": [],
+"path": "/bin/cat"
+},
+"callback": 3
+},
+{
+"message_id": 1001,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"-la",
+"/etc"
+],
+"path": "/bin/ls"
+},
+"callback": 3
+}
+]
+},
+{
+"request": 2,
+"id": "R2",
+"cards": [
+{
+"message_id": 1002,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"/etc/hostname"
+],
+"path": "/bin/cat"
+},
+"callback": 3
+}
+]
+},
+{
+"request": 3,
+"id": "R3",
+"cards": [
+{
+"message_id": 1003,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"-la",
+"/tmp"
+],
+"path": "/bin/ls"
+},
+"callback": 3
+}
+]
+},
+{
+"request": 4,
+"id": "R4",
+"cards": [
+{
+"message_id": 1004,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"-la",
+"/etc"
+],
+"path": "/bin/ls"
+},
+"callback": 2
+}
+]
+},
+{
+"request": 5,
+"id": "R5",
+"cards": [
+{
+"message_id": 1005,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "rejected",
+"command": "run",
+"parameters": {
+"args": [
+"/proc/self/mountinfo"
+],
+"env": [],
+"path": "/bin/cat"
+},
+"callback": 4
+},
+{
+"message_id": 1006,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"-la",
+"/etc"
+],
+"path": "/bin/ls"
+},
+"callback": 4
+}
+]
+},
+{
+"request": 6,
+"id": "R6",
+"cards": [
+{
+"message_id": 1007,
+"tool": "issue_task_and_waitfor_task_output",
+"status": "accepted",
+"command": "run",
+"parameters": {
+"env": [],
+"args": [
+"-la",
+"/tmp"
+],
+"path": "/bin/ls"
+},
+"callback": 4
+}
+]
+}
+],
+"spans": [
+{
+"id": 1,
+"start": "2026-12-25T12:00:12+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 2,
+"start": "2026-12-25T12:00:16+00:00",
+"channel": 21,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 3,
+"start": "2026-12-25T12:00:28+00:00",
+"channel": 21,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 4,
+"start": "2026-12-25T12:00:32+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 5,
+"start": "2026-12-25T12:00:36+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 6,
+"start": "2026-12-25T12:00:48+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 7,
+"start": "2026-12-25T12:00:52+00:00",
+"channel": 21,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 8,
+"start": "2026-12-25T12:01:00+00:00",
+"channel": 21,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 9,
+"start": "2026-12-25T12:01:04+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 10,
+"start": "2026-12-25T12:01:08+00:00",
+"channel": 21,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 11,
+"start": "2026-12-25T12:01:28+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 12,
+"start": "2026-12-25T12:01:32+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 13,
+"start": "2026-12-25T12:01:40+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 14,
+"start": "2026-12-25T12:01:44+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 15,
+"start": "2026-12-25T12:01:48+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 16,
+"start": "2026-12-25T12:02:00+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+]
+}
+},
+{
+"id": 17,
+"start": "2026-12-25T12:02:04+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+]
+}
+},
+{
+"id": 18,
+"start": "2026-12-25T12:02:12+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+]
+}
+},
+{
+"id": 19,
+"start": "2026-12-25T12:02:16+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+]
+}
+},
+{
+"id": 20,
+"start": "2026-12-25T12:02:20+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+],
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+]
+}
+},
+{
+"id": 21,
+"start": "2026-12-25T12:02:32+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 22,
+"start": "2026-12-25T12:02:36+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (not checked)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 23,
+"start": "2026-12-25T12:02:48+00:00",
+"channel": 22,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (check declined)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 24,
+"start": "2026-12-25T12:02:52+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (check declined)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 25,
+"start": "2026-12-25T12:02:56+00:00",
+"channel": 22,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (check declined)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 26,
+"start": "2026-12-25T12:03:16+00:00",
+"channel": 23,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (check declined)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 27,
+"start": "2026-12-25T12:03:20+00:00",
+"channel": 23,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (check declined)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 28,
+"start": "2026-12-25T12:03:28+00:00",
+"channel": 23,
+"agent": "Mythic_Operator",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (check declined)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 29,
+"start": "2026-12-25T12:03:32+00:00",
+"channel": 23,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (check declined)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+},
+{
+"id": 30,
+"start": "2026-12-25T12:03:36+00:00",
+"channel": 23,
+"agent": "Supervisor",
+"model": "bedrock-claude-4-6-sonnet",
+"facts": {
+"4": [
+"Callback 4 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: unknown (check declined)."
+],
+"3": [
+"Callback 3 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 12)."
+],
+"2": [
+"Callback 2 facts — system: Linux, reported by the agent (\"Linux ceded 6.1.0-37-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.140-1 (2025-05-22) x86_64\"); architecture: \"amd64\"; host: unknown; user: unknown; privilege: not recorded as elevated (level 2 in Mythic's record); container: Kubernetes, by its mount table (task 11)."
+]
+}
+}
+]
+}
+}
+}

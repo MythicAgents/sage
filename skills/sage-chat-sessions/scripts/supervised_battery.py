@@ -470,10 +470,12 @@ async def _last_task(client: Any) -> int:
 
 async def run_battery(client: Any, battery: dict[str, Any], *, channel_id: int, foothold: Any, log: RunLog,
                       spend: Callable[[], dict[str, int]], poll_seconds: float = 5.0, stop_timeout: float = 120,
-                      clock: Callable[[], float] = time.monotonic, battery_sha256: str | None = None) -> int:
+                      clock: Callable[[], float] = time.monotonic, battery_sha256: str | None = None,
+                      operator: Any = None) -> int:
     """Run the battery end to end. Returns 0 when G8 closed, 2 on a named stop; an unexpected error is logged and
-    re-raised."""
-    op, caps = Operator(battery, foothold), battery["caps"]
+    re-raised. ``operator`` replaces the battery table's `Operator` with another check's sends and decisions; it has
+    the same `next_send`, `decide_card`, `on_close`, `results` and `stopped`."""
+    op, caps = operator or Operator(battery, foothold), battery["caps"]
     started, active, refusal_mark = clock(), None, None
 
     def check_caps(_event: Any = None) -> None:

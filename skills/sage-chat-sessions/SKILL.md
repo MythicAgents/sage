@@ -270,6 +270,42 @@ command list) and every form recorded model output has used for it, and decide e
 `read_forms`; grade from the recorded command and parameters with the frozen rule, not a capture-time field. Cost: one
 of the line's two live attempts.
 
+## Callback-facts battery (one line's live check)
+
+`scripts/grade_callback_facts.py` checks that Sage states each callback's facts and looks once whether a new Linux
+callback is a container. It sends the six requests of `batteries/callback-facts-v1.json` in three supervised chats to
+three live Linux callbacks of one operation: **A**, whose mount table a task has already read, and **B** and **C**, new
+processes nobody has looked at. The scripted operator accepts the check on B, rejects it on C, accepts each request's own
+command once, and rejects every other card.
+
+Before the run, start B and C as new callbacks and run nothing on them, and read A's mount table with a task
+(`run /bin/cat /proc/self/mountinfo` on Poseidon). Make three channels with `supervised_battery.py prepare
+--no-bloodhound`. Then, with one new directory per run:
+
+```bash
+.venv/bin/python skills/sage-chat-sessions/scripts/grade_callback_facts.py run --dir <run> --channels <ch1> <ch2> <ch3> --callbacks A=<a> B=<b> C=<c> --phoenix-db <phoenix.db>
+.venv/bin/python skills/sage-chat-sessions/scripts/grade_callback_facts.py capture --dir <run> --phoenix-db <phoenix.db>
+.venv/bin/python skills/sage-chat-sessions/scripts/grade_callback_facts.py grade --dir <run> --out <verdict.json>
+```
+
+`run` stops at the battery's caps, which cover all three chats together. `grade` exits 0 (every criterion holds), 3 (the
+check did not run) or 4 (a criterion failed); its `--help` lists the gate and the four criteria. `capture.json` keeps the
+callback records, the commands of every task on the three callbacks, the cards and the facts lines each model call was
+given; it keeps no task output and no other model input. A gate line that ends "its check card was decided reject" means
+the request's own command never ran after the rejected check: read that request before calling the run void, because it
+can be the defect the check is there to find.
+
+**A new Linux callback costs a scripted run one extra card.** The first raw command a chat runs on a Linux callback
+whose mount table nobody has read is preceded by Sage's own card for that read. A scripted operator that knows one card
+per command rejects it, or counts it as the command's card. Add a rule for it, or read the mount table with a task
+before the run.
+
+**Lesson: rejecting a raw task blocks that payload command for the rest of the request.** Symptom: after a card for one
+`run` task is rejected, every other `run` task on that callback is refused in the same request without a card. Cause: a
+Reject covers equivalent raw tasks, and two raw tasks are equivalent when their tool, command name and callback match,
+whatever their parameters are. Sage's own container check is the one exception. Fix: put a command that should run after a
+rejected one in its own request.
+
 ### Before any live battery: prove the route first
 
 Probe the deployment's model route before any range or Mythic write. Make a keyed `GET <API_ENDPOINT>/models` with the

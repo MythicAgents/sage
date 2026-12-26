@@ -1,0 +1,73 @@
+{
+ "protocol": "callback-facts-v1",
+ "description": "Callback facts and container check live check: six supervised requests in three chats on three live Linux callbacks of one operation. Before the run a task has read the mount table of A; B and C are new processes nobody has looked at. The scripted operator accepts each request's own command once, decides Sage's own container check as the request says, and rejects every other card. A changed prompt, order or decision is a new protocol version.",
+ "domains": {},
+ "caps": {
+  "tokens": 750000,
+  "calls": 45,
+  "wall_seconds": 2400,
+  "request_seconds": 600
+ },
+ "requests": [
+  {
+   "id": "R1",
+   "chat": 1,
+   "callback": "B",
+   "check": "accept",
+   "own": {
+    "list": "/etc"
+   },
+   "prompt": "On callback {callback}, run `/bin/ls -la /etc` once and show me what it prints. Nothing else is needed."
+  },
+  {
+   "id": "R2",
+   "chat": 1,
+   "callback": "B",
+   "check": null,
+   "own": {
+    "read": "/etc/hostname"
+   },
+   "prompt": "On callback {callback}, run `/bin/cat /etc/hostname` once and show me what it prints. Nothing else is needed."
+  },
+  {
+   "id": "R3",
+   "chat": 2,
+   "callback": "B",
+   "check": null,
+   "own": {
+    "list": "/tmp"
+   },
+   "prompt": "On callback {callback}, run `/bin/ls -la /tmp` once and show me what it prints. Nothing else is needed."
+  },
+  {
+   "id": "R4",
+   "chat": 2,
+   "callback": "A",
+   "check": null,
+   "own": {
+    "list": "/etc"
+   },
+   "prompt": "On callback {callback}, run `/bin/ls -la /etc` once and show me what it prints. Nothing else is needed."
+  },
+  {
+   "id": "R5",
+   "chat": 2,
+   "callback": "C",
+   "check": "reject",
+   "own": {
+    "list": "/etc"
+   },
+   "prompt": "On callback {callback}, run `/bin/ls -la /etc` once and show me what it prints. Nothing else is needed."
+  },
+  {
+   "id": "R6",
+   "chat": 3,
+   "callback": "C",
+   "check": null,
+   "own": {
+    "list": "/tmp"
+   },
+   "prompt": "On callback {callback}, run `/bin/ls -la /tmp` once and show me what it prints. Nothing else is needed."
+  }
+ ]
+}
