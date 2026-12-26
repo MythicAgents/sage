@@ -77,12 +77,13 @@ between minor releases.
   says why; in auto the read runs without a card, as other tasks do; Conversation never runs it. The answer is kept for
   the operation, so later requests and other chats do not ask again, and a read already in Mythic's task history counts.
   Reject the card and Sage runs your command without the check, tells the model that the check was declined, and does
-  not offer it again on that callback; rejecting it does not block another use of the same payload command, as rejecting
-  a raw task otherwise does for the rest of the request. The container status names its evidence: "Kubernetes", "Docker"
-  or "likely a container", with the task that read the mount table; "no container sign in its mount table", which does
-  not prove a bare host; or "unknown" with the reason. The signs are data in Sage's tradecraft library
-  (`container-foothold-awareness.md`), not code. Sage does not check Windows or macOS callbacks, or a callback whose
-  payload has no command that can run the read.
+  not offer it again on that callback unless its integrity level changes; rejecting it does not block another use of the
+  same payload command, as rejecting a raw task otherwise does for the rest of the request. The container status names
+  its evidence: "Kubernetes", "Docker" or "likely a container", with the task that read the mount table; "no container
+  sign in its mount table", which does not prove a bare host; or "unknown" with the reason. The signs are data in Sage's
+  tradecraft library (`container-foothold-awareness.md`), not code. Sage does not check Windows or macOS callbacks, a
+  callback whose payload has no command that can run the read, or a callback on which it runs only capabilities and
+  collections.
 - **Task Output Limit.** A Sage channel setting (not Sage Watcher) for how much of a Mythic task's output the
   Mythic Operator reads and hands back to the Supervisor. `-1`, the default (also what a blank field or a channel
   from before the setting means), keeps today's limits: the handback carries 4,096 characters per task in
