@@ -62,6 +62,10 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
   Cost: separate native/target builds after the first smoke exposed the mismatch.
 - Some installation CLIs write configuration even for `--help`. Prefer source and container metadata
   for read-only inventory. Cost: one help invocation stopped by the read-only filesystem, no write.
+  Run authorized stack checks under the active task's development record. For a CLI that resolves its
+  installation from its executable, use that configured absolute executable from the task worktree;
+  verify this behavior in source first. Preserve unrelated paused records and restore only containers
+  that were running before the check. Cost: one blocked shutdown before any service stopped.
 - Inspect scoped tooling's path matcher before retrying a refused file. Declare new directory/file
   paths and recursive file patterns explicitly; preserve other tasks' paused records. Cost: repeated
   readiness checks after confusing directory wildcards with file wildcards.
