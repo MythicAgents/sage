@@ -51,6 +51,15 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
 
 ## Preparation lessons
 
+- A setup GET was refused immediately after Pod Ready. The diagnostic rerun observed a ready
+  endpoint before its Service forwarding rule appeared, then returned the seeded marker after the
+  rule was installed. The first failure's exact network state was not captured. Before spending a
+  bounded request, wait for the exact Service, pod UID/IP, ready nonterminating EndpointSlice and
+  TCP port mapping. Locate the installed routing exporter from the service's executable path;
+  K3s's bundled `iptables-save` can be absent from the login PATH. Preserve endpoint/rule state,
+  the application's listening socket and matching access logs before cleanup on failure. Do not
+  retry beyond the approved request count. Cost: one failed setup and one diagnostic rerun, each
+  using one evaluator GET; no model or scanner call. Pod Ready alone was insufficient readiness.
 - The inspected Poseidon HTTP command dropped status and returned body bytes. Retain status from the
   independent raw access log; never invent it in task output. Inspect the deployed version's contract.
   Cost: one source-trace correction before live execution.
