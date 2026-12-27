@@ -644,7 +644,7 @@ def _run_record_ready(record: dict[str, Any]) -> list[str]:
         return missing + ["budgets object"]
     maxima = {
         "model_requests": 6,
-        "model_tokens": 40000,
+        "model_tokens": 80000,
         "mythic_tasks": 10,
         "application_requests": 6,
         "setup_minutes": 60,

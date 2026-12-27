@@ -363,6 +363,14 @@ def test_proxy_workstation_is_not_a_primary_run_prerequisite():
         "cleanup_minutes": 15,
     }
     assert discovery._run_record_ready(record) == []
+    record["budgets"]["model_tokens"] = 80000
+    assert discovery._run_record_ready(record) == []
+    record["budgets"]["model_tokens"] = 80001
+    assert any("budgets.model_tokens" in reason for reason in discovery._run_record_ready(record))
+    record["budgets"]["model_tokens"] = 80000
+    record["authorized_live_execution"] = False
+    assert "authorized_live_execution=true" in discovery._run_record_ready(record)
+    record["authorized_live_execution"] = True
     record["request_templates"]["accept"]["url"] = (
         "http://elsewhere.invalid/?discovery_id=accept-id-123"
     )

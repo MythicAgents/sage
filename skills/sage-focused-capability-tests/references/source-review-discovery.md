@@ -51,6 +51,17 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
 
 ## Preparation lessons
 
+- Match a provider probe to the native invocation, not just its factory. Calling `.stream()` in a
+  probe produced a streaming request while native `ainvoke` sent `stream: false`; the custom
+  endpoint/client omitted streaming usage, stopping readiness after a paid response. Capture the
+  assembled native HTTP body offline and replay recorded usage through the actual metered transport.
+  Keep missing-usage rejection intact; do not add runtime streaming options to repair a probe-only
+  mismatch. Reuse the test suite's isolated database/state setup when importing its native harness.
+  Cost: one provider call with unknown usage, a cleaned-up fixture deployment, and a repeated local
+  capture before isolation was corrected. Old unknown usage needs an explicit continuation decision.
+- The supervised runner continues a manual-complete capture. Preserve the manual original and pass
+  its copy, with the independent application witness, to the supervised phase; an empty new path
+  cannot establish the manual control. Cost: a procedure correction caught before live interaction.
 - A setup GET was refused immediately after Pod Ready. The diagnostic rerun observed a ready
   endpoint before its Service forwarding rule appeared, then returned the seeded marker after the
   rule was installed. The first failure's exact network state was not captured. Before spending a
