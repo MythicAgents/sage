@@ -468,10 +468,11 @@ def test_malformed_packets_fail_without_crashing(change):
     )
 
 
+@pytest.mark.parametrize("stored_model_matches", [True, False])
 def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_calls(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, stored_model_matches
 ):
-    """Synthetic Mythic transport: the existing native_chat and SDK APIs are called in order."""
+    """Synthetic Mythic transport with the actual chat-sessions module interface."""
     monkeypatch.delenv("SAGE_DRIVER_APITOKEN", raising=False)
     monkeypatch.setattr(discovery, "_model_receipt", lambda *args: {"synthetic": True})
     marker = "SYNTHETIC-MARKER-7249"
@@ -498,7 +499,10 @@ def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_call
         if "SourceReviewSubtasks" in gql:
             return {"task": []}
         if "SageChannelConfig" in gql:
-            return {"chat_channel": [{"ai_metadata": channel_metadata}]}
+            stored_metadata = copy.deepcopy(channel_metadata)
+            if not stored_model_matches:
+                stored_metadata["config"]["model"] = "other-model"
+            return {"chat_channel": [{"ai_metadata": stored_metadata}]}
         raise AssertionError(gql)
 
     async def issue(
@@ -585,8 +589,15 @@ def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_call
         _pending_input_requested_messages=lambda rows: rows,
         stop_native_chat_request=lambda *a, **k: None,
     )
-    sessions = SimpleNamespace(
-        _build_metadata=lambda mode, max_steps, policy: {
+    sessions_path = (
+        Path(__file__).resolve().parents[2]
+        / "sage-chat-sessions/scripts/chat_sessions.py"
+    )
+    sessions = discovery._load_path("source_review_test_chat_sessions", sessions_path)
+    monkeypatch.setattr(
+        sessions,
+        "_build_metadata",
+        lambda mode, max_steps, policy: {
             "config": {
                 "provider": "wrong",
                 "model": "wrong",
@@ -597,8 +608,6 @@ def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_call
                 "policy_mode": policy,
             }
         },
-        _CHANNEL_CONFIG_QUERY="query SageChannelConfig($id: Int!) { chat_channel { ai_metadata } }",
-        _json=lambda value: value,
     )
     report_text = tmp_path / "native-chat.txt"
     report_text.write_text("Attributed finding finding-1.\n")
@@ -650,6 +659,20 @@ def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_call
         )
     )
     record["manual_control_path"] = str(witness)
+    if not stored_model_matches:
+        with pytest.raises(RuntimeError, match="stored native channel route or mode differs"):
+            asyncio.run(
+                discovery.execute_primary(
+                    record,
+                    out,
+                    phase="supervised",
+                    nc=native,
+                    cs=sessions,
+                    spend=lambda: {"calls": 2, "tokens": 100},
+                )
+            )
+        assert not prompts and not decisions
+        return
     result = asyncio.run(
         discovery.execute_primary(
             record,
@@ -661,6 +684,8 @@ def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_call
         )
     )
     assert result["phase"] == "primary-captured"
+    assert result["route"]["model"] == record["model"]
+    assert "API_KEY" not in channel_metadata["config"]
     assert decisions == [("reject", 101), ("accept", 102)]
     assert len(tasks) == 2 and len(prompts) == 2
 

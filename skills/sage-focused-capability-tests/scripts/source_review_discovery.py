@@ -1016,7 +1016,7 @@ async def execute_primary(
         )
         channel_id = channel["chat_channel_id"]
         stored = (await query(cs._CHANNEL_CONFIG_QUERY, id=channel_id)).get("chat_channel") or []
-        stored_metadata = cs._json(stored[0].get("ai_metadata")) if len(stored) == 1 else None
+        stored_metadata = stored[0].get("ai_metadata") if len(stored) == 1 else None
         stored_config = (
             stored_metadata.get("config", {}) if isinstance(stored_metadata, dict) else {}
         )

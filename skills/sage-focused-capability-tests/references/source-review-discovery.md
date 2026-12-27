@@ -51,6 +51,14 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
 
 ## Preparation lessons
 
+- A supervised capture can create a native channel and then stop before its first prompt with
+  `AttributeError` on `chat_sessions._json`. The discovery runner called a helper absent from the
+  loaded chat-sessions module; an offline test supplied that helper and hid the mismatch. Read
+  Mythic's stored `chat_channel.ai_metadata` as the dict that `chat_sessions.py` itself consumes,
+  and exercise the runner with that actual module and both matching and mismatched stored routes.
+  The focused adapter test reproduces the old failure and rejects a wrong route before a prompt.
+  Cost: one unrun native check, one manual Mythic control task, two application GETs and 28 Sage
+  administrative requests; no provider call.
 - A startup check compared task snapshots from different Mythic operations and falsely reported
   activity. The baseline selected the bound operation, but the later query used the restored original
   operation. Reuse the existing operation-selection/restoration helper for both observations and
