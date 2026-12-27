@@ -51,6 +51,27 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
 
 ## Preparation lessons
 
+- A provider-only shared budget let the provider probe pass but prevented native chat registration:
+  startup installs RPC/client metering, which reserves `control_requests`. Native task admission also
+  reserves `payload_task_attempts`. Declare all four dimensions, including `provider_requests` and
+  `provider_tokens`, with explicit finite limits and cleanup allowance. Exercise both actual admission
+  consumers offline; then observe Mythic's running chat registration before deploying the fixture or
+  spending a manual GET. A live PID, valid credential and provider catalog do not prove registration.
+  Preserve old ledgers when proposing a corrected allocation; remaining resources do not renew an
+  expired or one-run approval. Cost: a second not-run result, one 813-token probe and a manual read;
+  no native prompt reached the model. The missing payload counter was found before that path ran.
+- Burp can block its API behind the old-temporary-files startup dialog. Choose Leave to preserve
+  previous files, then start the selected temporary project. If desktop automation is authorized,
+  inspect the current owned window and target its content child; on the observed X11/Swing desktop,
+  pointer/keyboard injection failed while a targeted button event worked. Never reuse recorded window
+  IDs or coordinates without inspecting the current dialog. Cost: a startup delay and an unnecessary
+  operator-click request; the agent eventually completed the click itself.
+- A SOCKS request reached the application with HTTP 200 while the local proxy API caller timed out
+  without a response. Preserve both observations; an access log does not prove API completion or
+  pass a response-dependent control. Skip dependent failure/cancellation checks and clean up within
+  the bound. The timeout's cause remains unproved. Check the SOCKS listener inside the bound server:
+  a persistent Docker host-port publication remains after SOCKS stops. Cost: one application request
+  and two start/stop tasks; no automatic retry or request engine was created.
 - Match a provider probe to the native invocation, not just its factory. Calling `.stream()` in a
   probe produced a streaming request while native `ainvoke` sent `stream: false`; the custom
   endpoint/client omitted streaming usage, stopping readiness after a paid response. Capture the
