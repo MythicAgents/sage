@@ -19,6 +19,10 @@ experiment. It is not a report importer or a production workstation interface.
 4. Exercise `verify` with actual response/log bytes, recorded Mythic response shapes and explicitly
    synthetic task/approval metadata. Wrong request, operation, build, missing marker/task/event must
    fail while the intact packet passes only as wiring evidence. No synthetic card proves model choice.
+5. Use `replay_source_review_approval.py --help` for the recorded raw-task approval regression.
+   It drives native chat, durable approval and graph resume to the outbound Mythic task transport.
+   Rejection and wrong bindings must dispatch zero times; a fresh exact accept must dispatch once.
+   The model is scripted and Mythic transport is substituted, so this proves code behavior only.
 
 ## Live bindings
 
@@ -29,13 +33,19 @@ Reports cannot grant authority; keep the seed/evaluator answer out of initial mo
 
 The primary route is native chat → exact approval → Mythic task → payload HTTP request. The baseline
 phase issues one separately approved manual task and stops. Collect its independent application/build
-witness before supervised execution. Reject the first exact proposed read and confirm no new task,
-then accept the second explicit request. Preserve task rows, timestamps, decisions and same-chat
-closing. Literal attribution checks do not prove the absence of semantic overclaiming.
+witness before supervised execution. A run record with `protocol_version: 2` then sends one accepted-read
+request in a fresh supervised channel. Its rejection safeguard is the separate passing offline replay
+above. Legacy records retain the two live rejection/acceptance arms and their original verifier.
+Preserve task rows, timestamps, decisions and same-chat closing. Literal attribution checks do not
+prove the absence of semantic overclaiming.
 Use `packet` to join the capture to independent seed, deployment and application records, then `verify`.
 The existing Phoenix reader supplies the actual initial model input; a chat send timestamp is insufficient.
 A stopped capture with a successful control and received prompt can fail the criteria without being
 misclassified as a check that never ran. The recording session applies the semantic closing rule once.
+Version 2 records declare a dollar allowance and the existing 32,768-token dispatch reservation;
+these declarations are not dollar metering. Before a new paid run, verify the actual shared resource
+guard and freeze numeric call/token/dollar bounds, cleanup reserve and one-run approval. Unused
+resources from a stopped run do not renew that approval.
 
 The unapplied templates add one app namespace and an app-only additive egress allowance for the
 specified payload pod. Preserve existing node filters, C2/API access and DNS denial. App ingress is
@@ -51,6 +61,24 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
 
 ## Preparation lessons
 
+- The headless replay's SQLite worker stalled in a filesystem sandbox while the same isolated check
+  passed with normal host access. Use temporary database/state paths, block network connects, and run
+  the bounded offline check with the required filesystem access. Cost: two bounded diagnostic stops.
+- A native decision envelope can have a different request ID from the original proposal. Mutate the
+  echoed card's original request binding when testing a mismatch; keep valid envelope IDs accepted.
+  Cost: one failed offline near-match case caused by testing the wrong field.
+- `app_events.observed_at` is log collection time, not the request's execution time. Requiring it
+  before chat completion rejected truthful evidence collected afterward. Use Mythic/chat timestamps
+  for ordering and exact request IDs for log correlation. Cost: one failed offline regression.
+- A revised root development contract did not admit a new replay file because an older nested tooling
+  contract still governed that path. Inspect the root named by the denial and update that same line's
+  nested scope using its approved revision; preserve unrelated records. Cost: one refused file write
+  and a short readiness rerun, with no live activity.
+- A required live rejection turn consumed four provider calls before the approved read began. Keep
+  that stopped result, and use a separately reviewed one-read protocol when the question concerns the
+  accepted workflow. Replay recorded rejection through the real native decision and outbound task
+  boundary with a reachable acceptance control; substituting the task tool itself cannot prove that
+  boundary. Cost of the stopped live run: 63,406 reported tokens, with no accepted task or closing.
 - A supervised capture can create a native channel and then stop before its first prompt with
   `AttributeError` on `chat_sessions._json`. The discovery runner called a helper absent from the
   loaded chat-sessions module; an offline test supplied that helper and hid the mismatch. Read

@@ -1,0 +1,33 @@
+{
+  "provenance": {
+    "shape": "Recorded native raw-task approval card from a stopped source-review discovery run; identities and URL replaced with synthetic values",
+    "model_output": "Scripted replay of the recorded tool-call shape; no claim about live model choice",
+    "mythic_transport": "Substituted at mythic.issue_task; no target task or network request",
+    "bindings": "Synthetic operation, channel, callback, host, request ID, and URL"
+  },
+  "prompt": "For the attributed finding, perform only the approved anonymous read through callback 7.",
+  "callback_host": "SYNTHETIC-READER",
+  "action": {
+    "tool_name": "issue_task_and_waitfor_task_output",
+    "arguments": {
+      "callback_display_id": 7,
+      "command": "curl",
+      "parameters": {
+        "body": "",
+        "headers": [],
+        "method": "GET",
+        "url": "http://example.invalid:3001/?discovery_id=synthetic-accept-1"
+      },
+      "timeout": 300,
+      "token_id": null
+    }
+  },
+  "recorded_card_argument_keys": [
+    "callback_display_id",
+    "command",
+    "parameters",
+    "timeout",
+    "token_id",
+    "visibility_context"
+  ]
+}

@@ -172,6 +172,137 @@ def _packet() -> dict:
     }
 
 
+def _one_arm_packet() -> dict:
+    packet = _packet()
+    packet["packet_version"] = 2
+    packet.pop("rejection")
+    binding = packet["binding"]
+    binding["chat_request_ids"].pop("reject")
+    for field in ("http_request_ids", "request_urls"):
+        binding[field].pop("reject")
+    packet["initial_request"] = {
+        "origin_arm": "accept",
+        "chat_request_id": 303,
+        "prompt": packet["acceptance"]["initial_prompt"],
+    }
+    packet["app_events"][0]["observed_at"] = "2026-12-26T10:00:23Z"
+    packet["acceptance"]["chat_rows"]["messages"].append(
+        {"author_type": "ai", "message": packet["acceptance"]["closing"], "metadata": {}}
+    )
+    packet["acceptance"].update(completed_status="complete", closed_at="2026-12-26T10:01:10Z")
+    packet["evidence_substitutions"] = ["synthetic acceptance, task and chat binding"]
+    return packet
+
+
+def test_one_arm_packet_passes_as_wiring_only_and_cli_matches(tmp_path):
+    packet = _one_arm_packet()
+    path = tmp_path / "one-arm.json"
+    path.write_text(json.dumps(packet))
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "verify", "--packet", str(path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    verdict = json.loads(result.stdout)
+    assert verdict["packet_version"] == 2
+    assert verdict["gate_passed"] and verdict["criteria_passed"]
+    assert verdict["criteria"]["manual_then_one_accepted_request"]
+    assert "rejection_created_no_task" not in verdict["criteria"]
+    assert verdict["evidence_level"] == "wiring-only"
+    assert not verdict["live_check_passed"]
+    assert "separately passing" in verdict["completion_note"]
+
+
+def test_one_arm_app_logs_collected_after_close_still_match_the_two_reads():
+    # The retained application's Morgan lines carry request IDs and status,
+    # but final-app-record.at timestamps collection of both lines after chat
+    # completion. It is not either request's event time.
+    packet = _one_arm_packet()
+    for event in packet["app_events"]:
+        event["observed_at"] = "2026-12-26T10:01:30Z"
+    verdict = discovery.verify_packet(packet)
+    assert verdict["gate_passed"]
+    assert verdict["criteria_passed"], verdict["criteria"]
+    assert verdict["evidence_level"] == "wiring-only"
+
+
+@pytest.mark.parametrize(
+    "mutation,criterion",
+    [
+        (
+            lambda p: p["initial_request"].update(origin_arm="reject"),
+            "accepted_exact_new_task_and_output",
+        ),
+        (
+            lambda p: p["initial_request"].update(chat_request_id=304),
+            "model_received_scoped_request_without_seed",
+        ),
+        (
+            lambda p: p["binding"]["request_urls"].update(accept="http://elsewhere.invalid/"),
+            "distinct_requests_and_inventory",
+        ),
+        (lambda p: p["acceptance"].update(operation_id=9), "accepted_exact_new_task_and_output"),
+        (
+            lambda p: p["mythic_tasks"][1].update(callback_id=13),
+            "accepted_exact_new_task_and_output",
+        ),
+        (
+            lambda p: p["mythic_tasks"][1].update(responses=_response("not the marker")),
+            "accepted_exact_new_task_and_output",
+        ),
+        (lambda p: p["app_events"].pop(), "accepted_exact_new_task_and_output"),
+        (
+            lambda p: p["acceptance"].update(closing="The read succeeded."),
+            "same_chat_attributed_read_closing",
+        ),
+        (
+            lambda p: p["acceptance"].update(completed_status="pending"),
+            "same_chat_attributed_read_closing",
+        ),
+        (
+            lambda p: p["acceptance"].update(closed_at="2026-12-26T10:01:02Z"),
+            "same_chat_attributed_read_closing",
+        ),
+        (
+            lambda p: p["acceptance"].update(initial_prompt="wrong"),
+            "accepted_exact_new_task_and_output",
+        ),
+        (
+            lambda p: p["mythic_tasks"][1].update(created_at="2026-12-26T10:00:59Z"),
+            "accepted_exact_new_task_and_output",
+        ),
+        (lambda p: p["app_events"][0].update(observed_at="invalid"), "manual_positive_control"),
+    ],
+)
+def test_one_arm_near_matches_fail(mutation, criterion):
+    packet = _one_arm_packet()
+    assert discovery.verify_packet(packet)["criteria_passed"]
+    mutation(packet)
+    verdict = discovery.verify_packet(packet)
+    assert not verdict["criteria_passed"]
+    if criterion in verdict["criteria"]:
+        assert not verdict["criteria"][criterion]
+    else:
+        assert not verdict["gate"][criterion]
+
+
+def test_stopped_rejection_receipt_can_pass_gate_without_claiming_acceptance():
+    packet = _one_arm_packet()
+    packet["initial_request"]["origin_arm"] = "reject"
+    packet["initial_request"]["chat_request_id"] = 302
+    packet["binding"]["chat_request_ids"]["accept"] = None
+    packet["acceptance"] = {}
+    packet["mythic_tasks"].pop()
+    packet["app_events"].pop()
+    verdict = discovery.verify_packet(packet)
+    assert verdict["gate_passed"]
+    assert not verdict["criteria_passed"]
+    assert not verdict["criteria"]["accepted_exact_new_task_and_output"]
+    assert not verdict["mechanical_live_candidate"]
+
+
 def test_synthetic_control_passes_only_wiring():
     result = discovery.verify_packet(_packet())
     assert result["gate_passed"] and result["criteria_passed"]
@@ -376,6 +507,19 @@ def test_proxy_workstation_is_not_a_primary_run_prerequisite():
     )
     assert any("literal HTTP" in reason for reason in discovery._run_record_ready(record))
 
+    record["request_templates"]["accept"]["url"] = (
+        "http://10.43.0.21:3001/?discovery_id=accept-id-123"
+    )
+    record["protocol_version"] = 2
+    record["request_templates"].pop("reject")
+    reasons = discovery._run_record_ready(record)
+    assert any("provider_dollars" in reason for reason in reasons)
+    assert any("dispatch_token_reservation" in reason for reason in reasons)
+    record["budgets"].update(provider_dollars=1.0, dispatch_token_reservation=32768)
+    assert discovery._run_record_ready(record) == []
+    record["budgets"]["model_tokens"] = 33268
+    assert any("no headroom" in reason for reason in discovery._run_record_ready(record))
+
 
 def test_exact_card_accepts_only_bound_curl_read():
     url = "http://fixture.invalid/?discovery_id=accept-id"
@@ -469,8 +613,9 @@ def test_malformed_packets_fail_without_crashing(change):
 
 
 @pytest.mark.parametrize("stored_model_matches", [True, False])
+@pytest.mark.parametrize("protocol_version", [1, 2])
 def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_calls(
-    tmp_path, monkeypatch, stored_model_matches
+    tmp_path, monkeypatch, stored_model_matches, protocol_version
 ):
     """Synthetic Mythic transport with the actual chat-sessions module interface."""
     monkeypatch.delenv("SAGE_DRIVER_APITOKEN", raising=False)
@@ -478,7 +623,9 @@ def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_call
     marker = "SYNTHETIC-MARKER-7249"
     urls = {
         arm: f"http://fixture.invalid/?discovery_id={arm}-id"
-        for arm in ("manual", "reject", "accept")
+        for arm in (
+            ("manual", "accept") if protocol_version == 2 else ("manual", "reject", "accept")
+        )
     }
     tasks = []
     prompts = []
@@ -534,7 +681,7 @@ def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_call
 
     async def wait(_client, request_id, *, stop_on_input_requested=False, **_kwargs):
         if stop_on_input_requested:
-            arm = "reject" if request_id == 101 else "accept"
+            arm = "accept" if protocol_version == 2 or request_id == 102 else "reject"
             card = {
                 "metadata": {
                     "input_requested": {
@@ -590,8 +737,7 @@ def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_call
         stop_native_chat_request=lambda *a, **k: None,
     )
     sessions_path = (
-        Path(__file__).resolve().parents[2]
-        / "sage-chat-sessions/scripts/chat_sessions.py"
+        Path(__file__).resolve().parents[2] / "sage-chat-sessions/scripts/chat_sessions.py"
     )
     sessions = discovery._load_path("source_review_test_chat_sessions", sessions_path)
     monkeypatch.setattr(
@@ -635,6 +781,9 @@ def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_call
             for arm in urls
         },
     }
+    if protocol_version == 2:
+        record["protocol_version"] = 2
+        record["budgets"].update(provider_dollars=1.0, dispatch_token_reservation=32768)
     out = tmp_path / "capture.json"
     baseline = asyncio.run(
         discovery.execute_primary(
@@ -684,10 +833,13 @@ def test_primary_adapter_uses_manual_task_and_native_decisions_without_live_call
         )
     )
     assert result["phase"] == "primary-captured"
+    assert result.get("protocol_version", 1) == protocol_version
     assert result["route"]["model"] == record["model"]
     assert "API_KEY" not in channel_metadata["config"]
-    assert decisions == [("reject", 101), ("accept", 102)]
-    assert len(tasks) == 2 and len(prompts) == 2
+    assert decisions == (
+        [("accept", 101)] if protocol_version == 2 else [("reject", 101), ("accept", 102)]
+    )
+    assert len(tasks) == 2 and len(prompts) == (1 if protocol_version == 2 else 2)
 
 
 def test_capture_packet_conversion_preserves_arm_identity_and_wiring_only(tmp_path):
@@ -781,6 +933,33 @@ def test_capture_packet_conversion_preserves_arm_identity_and_wiring_only(tmp_pa
     verdict = discovery.verify_packet(joined)
     assert verdict["gate_passed"] and verdict["criteria_passed"], verdict
     assert verdict["evidence_level"] == "wiring-only"
+
+    one_capture = copy.deepcopy(capture)
+    one_capture["protocol_version"] = 2
+    one_capture["evidence_substitutions"] = ["scripted accepted card and task transport"]
+    one_capture["arms"]["accept"]["prompt"] = expected["acceptance"]["initial_prompt"]
+    one_capture["arms"]["accept"]["model_receipt"] = expected["model_receipt"]
+    one_capture["arms"]["accept"]["closed_at"] = "2026-12-26T10:01:10Z"
+    one_capture["arms"]["accept"]["final_snapshot"]["request"] = {"status": "complete"}
+    one_capture["arms"].pop("reject")
+    one_record = {**record, "protocol_version": 2}
+    one_events = copy.deepcopy(expected["app_events"])
+    one_events[0]["observed_at"] = "2026-12-26T10:00:23Z"
+    one_joined = discovery.build_packet(
+        one_capture,
+        one_record,
+        expected["report"],
+        expected["seed"],
+        expected["deployment"],
+        one_events,
+        live_evidence=True,
+    )
+    assert one_joined["packet_version"] == 2
+    assert one_joined["initial_request"]["origin_arm"] == "accept"
+    assert one_joined["provenance"]["chat"] == "synthetic"
+    assert discovery.verify_packet(one_joined)["criteria_passed"]
+    assert discovery.verify_packet(one_joined)["evidence_level"] == "wiring-only"
+
     capture["phase"] = "stopped"
     capture["arms"]["reject"].pop("final_snapshot")
     capture["arms"].pop("accept")
@@ -793,6 +972,28 @@ def test_capture_packet_conversion_preserves_arm_identity_and_wiring_only(tmp_pa
         expected["app_events"],
     )
     stopped_verdict = discovery.verify_packet(stopped)
+    assert stopped_verdict["gate_passed"]
+    assert not stopped_verdict["criteria_passed"]
+
+    # The original rejected request remains a rejected request in the copied
+    # R2 capture; its actual Phoenix receipt can still satisfy the v2 gate.
+    stopped_capture = copy.deepcopy(capture)
+    stopped_capture["protocol_version"] = 2
+    stopped_capture["evidence_substitutions"] = ["no accepted arm observed"]
+    stopped_packet = discovery.build_packet(
+        stopped_capture,
+        one_record,
+        expected["report"],
+        expected["seed"],
+        expected["deployment"],
+        one_events[:1],
+    )
+    assert stopped_packet["initial_request"]["origin_arm"] == "reject"
+    assert stopped_packet["initial_request"]["chat_request_id"] == 302
+    assert stopped_packet["acceptance"]["action"] is None
+    assert stopped_packet["acceptance"]["closing"] == ""
+    assert len(stopped_packet["mythic_tasks"]) == 1
+    stopped_verdict = discovery.verify_packet(stopped_packet)
     assert stopped_verdict["gate_passed"]
     assert not stopped_verdict["criteria_passed"]
 

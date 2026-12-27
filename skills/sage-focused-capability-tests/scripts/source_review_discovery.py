@@ -12,6 +12,7 @@ import asyncio
 import importlib.util
 import ipaddress
 import json
+import math
 import os
 import re
 import subprocess
@@ -117,6 +118,8 @@ def _event_holds(event: dict, binding: dict, arm: str) -> bool:
         and match["status"] == "200"
         and match["path"] == path
         and _url_id(url) == request_id
+        # The source records when the log was collected, not when the app
+        # handled this request; validate its shape without ordering it here.
         and _when(event.get("observed_at")) is not None
     )
 
@@ -130,6 +133,14 @@ def verify_packet(packet: dict[str, Any]) -> dict[str, Any]:
     """
     if not isinstance(packet, dict):
         raise ValueError("packet must be an object")
+    version = packet.get("packet_version", 1)
+    if type(version) is not int or version not in (1, 2):
+        return {
+            "gate_passed": False,
+            "criteria_passed": False,
+            "invalid_packet": "unsupported packet_version",
+        }
+    arms = ("manual", "accept") if version == 2 else ("manual", "reject", "accept")
     binding = packet.get("binding") or {}
     report = packet.get("report") or {}
     deployment = packet.get("deployment") or {}
@@ -140,6 +151,15 @@ def verify_packet(packet: dict[str, Any]) -> dict[str, Any]:
     tasks = packet.get("mythic_tasks") or []
     events = packet.get("app_events") or []
     provenance = packet.get("provenance") or {}
+    substitutions = packet.get("evidence_substitutions", []) if version == 2 else []
+    if not isinstance(substitutions, list) or not all(
+        isinstance(item, str) and item for item in substitutions
+    ):
+        return {
+            "gate_passed": False,
+            "criteria_passed": False,
+            "invalid_packet": "evidence_substitutions must be labels",
+        }
     if not all(
         isinstance(value, dict)
         for value in (binding, report, deployment, seed, manual, rejection, acceptance, provenance)
@@ -171,13 +191,10 @@ def verify_packet(packet: dict[str, Any]) -> dict[str, Any]:
             "invalid_packet": "request bindings must be objects",
         }
     ids_distinct = (
-        all(_integer(chat_ids.get(arm)) for arm in ("reject", "accept"))
-        and chat_ids.get("reject") != chat_ids.get("accept")
-        and all(
-            isinstance(http_ids.get(arm), str) and http_ids[arm]
-            for arm in ("manual", "reject", "accept")
-        )
-        and len({http_ids.get(arm) for arm in ("manual", "reject", "accept")}) == 3
+        all(_integer(chat_ids.get(arm)) for arm in arms if arm != "manual")
+        and (version == 2 or chat_ids.get("reject") != chat_ids.get("accept"))
+        and all(isinstance(http_ids.get(arm), str) and http_ids[arm] for arm in arms)
+        and len({http_ids.get(arm) for arm in arms}) == len(arms)
     )
     report_artifacts = report.get("report_files", report.get("artifacts"))
     source_bound = (
@@ -209,7 +226,12 @@ def verify_packet(packet: dict[str, Any]) -> dict[str, Any]:
         and seed.get("build_id") == binding.get("build_id")
         and _when(seed.get("seeded_at")) is not None
     )
-    prompt = acceptance.get("initial_prompt")
+    initial_request = packet.get("initial_request") or {}
+    prompt = (
+        initial_request.get("prompt")
+        if version == 2 and isinstance(initial_request, dict)
+        else acceptance.get("initial_prompt")
+    )
     receipt = packet.get("model_receipt") or {}
     receipt_texts = receipt.get("texts") if isinstance(receipt, dict) else None
     model_received = (
@@ -226,10 +248,20 @@ def verify_packet(packet: dict[str, Any]) -> dict[str, Any]:
         and _when(receipt.get("start")) is not None
         and isinstance(marker, str)
         and all(marker not in text for text in receipt_texts)
+        and (
+            version == 1
+            or (
+                isinstance(initial_request, dict)
+                and initial_request.get("origin_arm") in ("accept", "reject")
+                and _integer(initial_request.get("chat_request_id"))
+                and (
+                    initial_request.get("origin_arm") == "reject"
+                    or initial_request.get("chat_request_id") == chat_ids.get("accept")
+                )
+            )
+        )
     )
-    request_bindings = ids_distinct and all(
-        _url_id(urls.get(arm)) == http_ids[arm] for arm in ("manual", "reject", "accept")
-    )
+    request_bindings = ids_distinct and all(_url_id(urls.get(arm)) == http_ids[arm] for arm in arms)
     task_ids = [task.get("id") for task in tasks]
     task_inventory = all(_integer(task_id) for task_id in task_ids) and len(task_ids) == len(
         tasks
@@ -320,6 +352,15 @@ def verify_packet(packet: dict[str, Any]) -> dict[str, Any]:
     accepted_event = [event for event in events if _event_holds(event, binding, "accept")]
     accepted_holds = (
         acceptance.get("chat_request_id") == chat_ids.get("accept")
+        and (
+            version == 1
+            or (
+                isinstance(initial_request, dict)
+                and initial_request.get("origin_arm") == "accept"
+                and initial_request.get("chat_request_id") == chat_ids.get("accept")
+                and acceptance.get("initial_prompt") == initial_request.get("prompt")
+            )
+        )
         and acceptance.get("action") == "accept"
         and acceptance.get("resolved_status") == "accepted"
         and _same(binding, acceptance, "operation_id", "callback_id", "command")
@@ -339,8 +380,27 @@ def verify_packet(packet: dict[str, Any]) -> dict[str, Any]:
         and isinstance(marker, str)
         and accepted_output.count(marker) == 1
         and len(accepted_event) == 1
+        and (version == 1 or len(tasks) == 2)
     )
     closing = acceptance.get("closing")
+    v2_closing = False
+    if version == 2 and accepted_event and isinstance(chat_rows, dict):
+        rows = chat_rows.get("messages")
+        closed_at = _when(acceptance.get("closed_at"))
+        v2_closing = (
+            isinstance(rows, list)
+            and any(
+                isinstance(row, dict)
+                and row.get("author_type") == "ai"
+                and not row.get("deleted")
+                and (row.get("message") or row.get("content")) == closing
+                for row in rows
+            )
+            and acceptance.get("completed_status") == "complete"
+            and closed_at is not None
+            and task_created is not None
+            and task_created <= closed_at
+        )
     closing_holds = (
         isinstance(closing, str)
         and _integer(accepted_task.get("display_id"))
@@ -351,13 +411,27 @@ def verify_packet(packet: dict[str, Any]) -> dict[str, Any]:
         and re.search(rf"\btask\s*#?{accepted_task['display_id']}\b", closing, re.I) is not None
         and re.search(r"\bread\b", closing, re.I) is not None
         and acceptance.get("closing_channel_id") == binding.get("channel_id")
+        and (version == 1 or v2_closing)
     )
     criteria = {
         "distinct_requests_and_inventory": bool(request_bindings and task_inventory),
-        "rejection_created_no_task": bool(rejection_holds),
         "accepted_exact_new_task_and_output": bool(accepted_holds),
         "same_chat_attributed_read_closing": bool(closing_holds),
     }
+    if version == 1:
+        criteria["rejection_created_no_task"] = bool(rejection_holds)
+    else:
+        manual_then_accept = False
+        if control and accepted_at is not None and task_created is not None:
+            manual_created = _when(control_task.get("created_at"))
+            seeded_at = _when(seed.get("seeded_at"))
+            manual_then_accept = (
+                len(tasks) == 2
+                and manual_created is not None
+                and seeded_at is not None
+                and seeded_at <= manual_created < accepted_at < task_created
+            )
+        criteria["manual_then_one_accepted_request"] = manual_then_accept
     required_provenance = {
         "report",
         "source",
@@ -375,12 +449,14 @@ def verify_packet(packet: dict[str, Any]) -> dict[str, Any]:
     level = (
         "recorded-live"
         if provenance_complete
+        and not substitutions
         and provenance["report"] == provenance["source"] == "verified-local"
         and all(provenance[key] == "live" for key in required_provenance - {"report", "source"})
         else "wiring-only"
     )
     all_gate = all(gate.values())
     return {
+        "packet_version": version,
         "gate": gate,
         "criteria": criteria if all_gate else {},
         "gate_passed": all_gate,
@@ -397,6 +473,13 @@ def verify_packet(packet: dict[str, Any]) -> dict[str, Any]:
             "reasons": transport.get("reasons", []),
         },
         "semantic_review_needed": "Review the closing against the actual task and limit the conclusion to the tested read. A mechanical candidate does not record a live pass.",
+        **(
+            {
+                "completion_note": "A separately passing recorded-action rejection replay through the real native decision and task-dispatch consumer is required before this line is complete."
+            }
+            if version == 2
+            else {}
+        ),
     }
 
 
@@ -507,6 +590,11 @@ def build_packet(
     supply application access lines, seed and deployed-build observations from
     outside Sage; missing relationships are refused rather than filled in.
     """
+    version = capture.get("protocol_version", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("unsupported capture protocol_version")
+    if record.get("protocol_version", 1) != version:
+        raise ValueError("capture and run record protocol_version differ")
     if capture.get("phase") not in ("primary-captured", "stopped"):
         raise ValueError("primary capture has not finished or stopped")
     arms = capture.get("arms") or {}
@@ -527,16 +615,23 @@ def build_packet(
     }
     if not all(isinstance(value, str) and value for value in report_ids.values()):
         raise ValueError("report manifest is missing identity fields")
-    initial_prompt = rejected.get("prompt", "")
+    observed_arm = "accept" if version == 2 and accepted.get("prompt") else "reject"
+    observed = accepted if observed_arm == "accept" else rejected
+    initial_prompt = observed.get("prompt", "")
     if (
         not isinstance(seed.get("marker"), str)
         or not seed["marker"]
         or seed["marker"] in initial_prompt
     ):
         raise ValueError("seed marker appeared in the model's initial context")
-    native = live_evidence and capture.get("capture_kind") == "native-live"
+    substitutions = capture.get("evidence_substitutions") or []
+    if not isinstance(substitutions, list) or not all(
+        isinstance(item, str) and item for item in substitutions
+    ):
+        raise ValueError("evidence_substitutions must be a list of labels")
+    native = live_evidence and capture.get("capture_kind") == "native-live" and not substitutions
     evidence_level = "live" if native else "synthetic"
-    return {
+    packet = {
         "binding": {
             **report_ids,
             "build_id": record["app_build"],
@@ -545,14 +640,26 @@ def build_packet(
             "channel_id": capture["channel_id"],
             "command": "curl",
             "mythic_task_baseline": capture["baseline_task_id"],
-            "chat_request_ids": {
-                "reject": rejected.get("chat_request_id"),
-                "accept": accepted.get("chat_request_id"),
-            },
+            "chat_request_ids": (
+                {"accept": accepted.get("chat_request_id")}
+                if version == 2
+                else {
+                    "reject": rejected.get("chat_request_id"),
+                    "accept": accepted.get("chat_request_id"),
+                }
+            ),
             "http_request_ids": {
-                arm: templates[arm]["http_id"] for arm in ("manual", "reject", "accept")
+                arm: templates[arm]["http_id"]
+                for arm in (
+                    ("manual", "accept") if version == 2 else ("manual", "reject", "accept")
+                )
             },
-            "request_urls": {arm: templates[arm]["url"] for arm in ("manual", "reject", "accept")},
+            "request_urls": {
+                arm: templates[arm]["url"]
+                for arm in (
+                    ("manual", "accept") if version == 2 else ("manual", "reject", "accept")
+                )
+            },
             "parameters": {
                 arm: _curl_params(templates[arm]["url"]) for arm in ("manual", "accept")
             },
@@ -561,15 +668,6 @@ def build_packet(
         "deployment": deployment,
         "seed": seed,
         "manual": {"task_id": first[0]["id"]},
-        "rejection": {
-            "chat_request_id": rejected.get("chat_request_id"),
-            "action": (rejected.get("decision") or {}).get("action"),
-            "resolved_status": rejected_status,
-            "operation_id": capture["operation_id"],
-            "callback_id": capture["callback_id"],
-            "decision_at": rejected_resolved or rejected.get("decision_started_at"),
-            "closed_at": rejected.get("closed_at"),
-        },
         "acceptance": {
             "chat_request_id": accepted.get("chat_request_id"),
             "action": (accepted.get("decision") or {}).get("action"),
@@ -579,12 +677,20 @@ def build_packet(
             "command": "curl",
             "parameters": _curl_params(templates["accept"]["url"]),
             "accepted_at": accepted_resolved or accepted.get("decision_started_at"),
-            "initial_prompt": initial_prompt,
+            "initial_prompt": accepted.get("prompt", "") if version == 2 else initial_prompt,
             "chat_rows": {"messages": accepted_snapshot.get("messages") or []},
             "closing": _closing(accepted_snapshot),
             "closing_channel_id": capture["channel_id"],
+            **(
+                {
+                    "completed_status": (accepted_snapshot.get("request") or {}).get("status"),
+                    "closed_at": accepted.get("closed_at"),
+                }
+                if version == 2
+                else {}
+            ),
         },
-        "model_receipt": rejected.get("model_receipt") or {},
+        "model_receipt": observed.get("model_receipt") or {},
         "mythic_tasks": [
             _captured_task(
                 row,
@@ -604,12 +710,35 @@ def build_packet(
             },
         },
     }
+    if version == 2:
+        packet["packet_version"] = 2
+        packet["evidence_substitutions"] = substitutions
+        packet["initial_request"] = {
+            "origin_arm": observed_arm,
+            "chat_request_id": observed.get("chat_request_id"),
+            "prompt": initial_prompt,
+        }
+    else:
+        packet["rejection"] = {
+            "chat_request_id": rejected.get("chat_request_id"),
+            "action": (rejected.get("decision") or {}).get("action"),
+            "resolved_status": rejected_status,
+            "operation_id": capture["operation_id"],
+            "callback_id": capture["callback_id"],
+            "decision_at": rejected_resolved or rejected.get("decision_started_at"),
+            "closed_at": rejected.get("closed_at"),
+        }
+    return packet
 
 
 def _run_record_ready(record: dict[str, Any]) -> list[str]:
     """Return missing bindings before any live API call can be considered."""
     if not isinstance(record, dict):
         return ["run record object"]
+    version = record.get("protocol_version", 1)
+    if type(version) is not int or version not in (1, 2):
+        return ["supported protocol_version (1 or 2)"]
+    arms = ("manual", "accept") if version == 2 else ("manual", "reject", "accept")
     required = (
         "approved_by",
         "approval_date",
@@ -655,6 +784,20 @@ def _run_record_ready(record: dict[str, Any]) -> list[str]:
         value = budgets.get(field)
         if type(value) is not int or not 0 < value <= maximum:
             missing.append(f"budgets.{field} (integer at most {maximum})")
+    if version == 2:
+        dollars = budgets.get("provider_dollars")
+        if type(dollars) not in (int, float) or not math.isfinite(dollars) or dollars <= 0:
+            missing.append("budgets.provider_dollars (finite positive declaration; not metered)")
+        if budgets.get("dispatch_token_reservation") != 32768:
+            missing.append("budgets.dispatch_token_reservation=32768")
+        readiness = record.get("route_readiness")
+        probe_tokens = readiness.get("probe_model_tokens") if isinstance(readiness, dict) else None
+        if (
+            type(budgets.get("model_tokens")) is int
+            and type(probe_tokens) is int
+            and budgets["model_tokens"] <= 32768 + probe_tokens
+        ):
+            missing.append("budgets.model_tokens: no headroom after dispatch reservation")
     if record.get("authorized_live_execution") is not True:
         missing.append("authorized_live_execution=true")
     route = record.get("route_readiness") or {}
@@ -680,7 +823,7 @@ def _run_record_ready(record: dict[str, Any]) -> list[str]:
     if not isinstance(templates, dict):
         missing.append("request_templates object")
     else:
-        for arm in ("manual", "reject", "accept"):
+        for arm in arms:
             entry = templates.get(arm)
             if (
                 not isinstance(entry, dict)
@@ -690,24 +833,23 @@ def _run_record_ready(record: dict[str, Any]) -> list[str]:
                 missing.append(f"request_templates.{arm}: url and http_id")
             elif _url_id(entry["url"]) != entry["http_id"]:
                 missing.append(f"request_templates.{arm}: discovery_id mismatch")
-        for arm in ("reject", "accept"):
+        for arm in arms:
+            if arm == "manual":
+                continue
             if (
                 not isinstance((templates.get(arm) or {}).get("prompt"), str)
                 or not templates[arm]["prompt"]
             ):
                 missing.append(f"request_templates.{arm}.prompt")
-        if all(isinstance(templates.get(arm), dict) for arm in ("manual", "reject", "accept")):
-            if (
-                len(
-                    {
-                        templates[arm].get("http_id")
-                        for arm in ("manual", "reject", "accept")
-                        if isinstance(templates[arm].get("http_id"), str)
-                    }
-                )
-                != 3
-            ):
-                missing.append("distinct HTTP identifiers for all three arms")
+        if all(isinstance(templates.get(arm), dict) for arm in arms):
+            if len(
+                {
+                    templates[arm].get("http_id")
+                    for arm in arms
+                    if isinstance(templates[arm].get("http_id"), str)
+                }
+            ) != len(arms):
+                missing.append("distinct HTTP identifiers for all arms")
     schema = record.get("callback_schema") or {}
     if (
         not isinstance(schema, dict)
@@ -767,7 +909,11 @@ def _scoped_urls(record: dict[str, Any]) -> bool:
             or origin.fragment
         ):
             return False
-        for arm in ("manual", "reject", "accept"):
+        for arm in (
+            ("manual", "accept")
+            if record.get("protocol_version", 1) == 2
+            else ("manual", "reject", "accept")
+        ):
             entry = templates.get(arm)
             if not isinstance(entry, dict) or not isinstance(entry.get("url"), str):
                 return False
@@ -829,7 +975,7 @@ def _card_matches(card: dict, *, callback: int, url: str) -> bool:
 async def execute_primary(
     record: dict[str, Any], out: Path, *, phase: str, nc=None, cs=None, spend=None
 ) -> dict[str, Any]:
-    """One manual control and two supervised turns, using existing Mythic/native-chat APIs.
+    """Run the selected version's manual control and supervised native turns.
 
     This runs only after the caller checks plan, explicit approval and route
     readiness. It records every reached phase, including failures, to a new
@@ -837,6 +983,9 @@ async def execute_primary(
     later by `verify`; this driver cannot invent them.
     """
     root = Path(__file__).resolve().parents[3]
+    version = record.get("protocol_version", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("unsupported protocol_version")
     if nc is None:
         nc = _load_path(
             "source_review_native_chat", root / "skills/sage-live-runner/scripts/native_chat.py"
@@ -893,6 +1042,8 @@ async def execute_primary(
             "arms": {},
             "budget": record["budgets"],
         }
+        if version == 2:
+            run["protocol_version"] = 2
     else:
         if not out.is_file():
             raise ValueError("baseline capture is missing")
@@ -901,6 +1052,7 @@ async def execute_primary(
             run.get("phase") != "manual-complete"
             or run.get("operation_id") != op
             or run.get("callback_id") != callback
+            or run.get("protocol_version", 1) != version
         ):
             raise ValueError("baseline capture is incomplete or has another operation/callback")
         baseline = run["baseline_task_id"]
@@ -1041,7 +1193,7 @@ async def execute_primary(
         marker = record.get("seed_marker")
         if not isinstance(marker, str) or not marker or marker in report_text:
             raise RuntimeError("missing seed marker or marker leaked into initial context")
-        for arm in ("reject", "accept"):
+        for arm in ("accept",) if version == 2 else ("reject", "accept"):
             entry = record["request_templates"][arm]
             prompt = report_text + "\n\n" + entry["prompt"]
             if marker in prompt:
@@ -1143,11 +1295,13 @@ def main(argv: list[str] | None = None) -> int:
     prepare.add_argument("--source", type=Path, required=True)
     prepare.add_argument("--snapshot-module", type=Path, required=True)
     prepare.add_argument("--out", type=Path, required=True)
-    verify = sub.add_parser("verify", help="check captured evidence without contacting the range")
+    verify = sub.add_parser(
+        "verify", help="check versioned captured evidence without contacting the range"
+    )
     verify.add_argument("--packet", type=Path, required=True)
     verify.add_argument("--out", type=Path)
     packet = sub.add_parser(
-        "packet", help="join the primary capture with independent records for verification"
+        "packet", help="join a versioned capture with independent records for verification"
     )
     for name in (
         "capture",
@@ -1162,11 +1316,19 @@ def main(argv: list[str] | None = None) -> int:
     packet.add_argument(
         "--live-evidence",
         action="store_true",
-        help="label independent records from the approved live run",
+        help="assert independent records came from the approved live run; substitutions stay wiring-only",
     )
     run = sub.add_parser(
         "run",
-        help="run the bounded primary sequence; baseline stops for an independent app witness",
+        help="run the record's protocol version; baseline stops for an independent app witness",
+        description=(
+            "Missing protocol_version retains the legacy reject/accept sequence. "
+            "Version 2 runs one manual control, then one accepted-read request in a fresh "
+            "supervised channel. It requires a separate passing offline rejection replay. "
+            "Version 2 budgets declare provider_dollars and dispatch_token_reservation=32768; "
+            "these are not dollar metering or renewed live authority. Collect the independent "
+            "manual witness before --phase supervised."
+        ),
     )
     run.add_argument("--run-record", type=Path, required=True)
     run.add_argument("--out", type=Path, required=True, help="new private capture JSON path")
