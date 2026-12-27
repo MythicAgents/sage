@@ -51,6 +51,12 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
 
 ## Preparation lessons
 
+- A startup check compared task snapshots from different Mythic operations and falsely reported
+  activity. The baseline selected the bound operation, but the later query used the restored original
+  operation. Reuse the existing operation-selection/restoration helper for both observations and
+  retain their context; matching query fields do not establish matching visibility. The corrected
+  read-only comparison passed. Cost: one stopped startup and 28 administrative requests, with no
+  provider call, payload task or application request. Preserve the failed comparison and its driver.
 - A provider-only shared budget let the provider probe pass but prevented native chat registration:
   startup installs RPC/client metering, which reserves `control_requests`. Native task admission also
   reserves `payload_task_attempts`. Declare all four dimensions, including `provider_requests` and
