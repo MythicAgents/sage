@@ -74,11 +74,14 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
   contract still governed that path. Inspect the root named by the denial and update that same line's
   nested scope using its approved revision; preserve unrelated records. Cost: one refused file write
   and a short readiness rerun, with no live activity.
-- A required live rejection turn consumed four provider calls before the approved read began. Keep
-  that stopped result, and use a separately reviewed one-read protocol when the question concerns the
-  accepted workflow. Replay recorded rejection through the real native decision and outbound task
-  boundary with a reachable acceptance control; substituting the task tool itself cannot prove that
-  boundary. Cost of the stopped live run: 63,406 reported tokens, with no accepted task or closing.
+- A live rejection turn spent 63,406 tokens before the approved read began. Replaying rejection
+  offline through the real native decision and outbound dispatch boundary let a later single-read
+  attempt reach the target. However, its four calls used 64,141 tokens: the remaining 15,859 could
+  not admit the next 32,768-token reservation, so chat output/readback and the closing still failed.
+  Account for the complete post-approval consumer path before proposing a run; task success alone
+  does not prove the required same-chat result. Preserve both stops and the reachable offline
+  acceptance control. Neither a successful task nor unused dollars authorizes a retry or cap increase.
+  Cost: two failed live attempts, the second despite a verified target read.
 - A supervised capture can create a native channel and then stop before its first prompt with
   `AttributeError` on `chat_sessions._json`. The discovery runner called a helper absent from the
   loaded chat-sessions module; an offline test supplied that helper and hid the mismatch. Read
