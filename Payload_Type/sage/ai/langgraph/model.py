@@ -81,6 +81,8 @@ from . import callback_context
 from . import environment_check as _environment_check
 from . import foreign_route as _foreign_route
 from . import handoff_brief as _handoff_brief
+from . import source_review_report as _source_review_report
+from . import source_review_tools as _source_review_tools
 from . import step_bounds as _step_bounds
 from . import step_references as _step_references
 from . import task_evidence as _task_evidence
@@ -7338,6 +7340,9 @@ class Model:
         # This request's Ghostwriter reads (`ReadsBinding`), set by the chat service each turn from the requester's
         # own user secret; None offers no Ghostwriter. Never state, a checkpoint, a tool argument or a log line.
         self._ghostwriter_reads = None
+        # This chat's source-review report (`ChosenReport`), loaded and checked by the chat service for each request;
+        # None when the operator chose none. Its text enters a request only through the view and the reader below.
+        self._source_review_report = None
         try:
             from .policy import resolve_policy_mode
         except ImportError:
@@ -10840,12 +10845,35 @@ class Model:
                 and str(getattr(self, "mode", "") or "") in {"conversation", "supervised"}
                 and not self._autonomous_execution_enabled_for_turn())
 
+    def _chosen_source_review_report(self) -> Any:
+        """This chat's source-review report, in a lane with no objective; else None."""
+        if (str(getattr(self, "mode", "") or "") not in {"conversation", "supervised"}
+                or self._autonomous_execution_enabled_for_turn()):
+            return None
+        return getattr(self, "_source_review_report", None)
+
+    def _source_review_reader_offered(self) -> bool:
+        """Offer the Supervisor the report reader: the chat has a report Sage could read, with a token that may."""
+        chosen = self._chosen_source_review_report()
+        disabled = getattr(getattr(self, "mythic_client", None), "disabled_tools", None) or ()
+        return chosen is not None and chosen.report is not None and _source_review_report.READER_TOOL not in disabled
+
+    def _source_review_view(self, tool_names: Iterable[str]) -> str:
+        """The Supervisor's section on this chat's report, or "" when it has none. The reader is named only when it is
+        among this call's tools and the current authority admits it."""
+        chosen = self._chosen_source_review_report()
+        if chosen is None:
+            return ""
+        name = _source_review_report.READER_TOOL
+        return _source_review_tools.render(chosen, readable=name in tool_names and self._model_tool_admissible(name))
+
     def _graph_turn_signature(self) -> tuple[
         str,
         Any,
         bool,
         tuple[str, ...],
         tuple[tuple[str, bool, tuple[tuple[str, int], ...]], ...],
+        bool,
         bool,
     ]:
         authority = getattr(self, "_turn_authority", TurnAuthority(mode="observe"))
@@ -10861,6 +10889,8 @@ class Model:
             self._mcp_registry_signature(),
             # One warm channel serves every operator in it; each request brings its own Ghostwriter token or none.
             self._ghostwriter_reads_offered(),
+            # The operator can choose or clear a report between requests of one session.
+            self._source_review_reader_offered(),
         )
 
     def _mcp_manager_servers_for_turn(self) -> list[str]:
@@ -14617,9 +14647,12 @@ class Model:
                   and self._model_tool_admissible(engagement_ledger.SUBMIT_TOOL))
         brief = self._step_brief(agent_name, _agent_state_messages(getattr(request, "state", None)))
         callback = _step_bounds.display_callback(brief.get("callback_display_id"))
-        return self._engagement_ledger_view(reader_tool=reader, submit_tool=submit, lane=self._ledger_view_lane(),
-                                            candidates=agent_name == "Supervisor" and self._catalog_binding_active(),
-                                            step_callback=int(callback) if callback else None)
+        block, revision = self._engagement_ledger_view(
+            reader_tool=reader, submit_tool=submit, lane=self._ledger_view_lane(),
+            candidates=agent_name == "Supervisor" and self._catalog_binding_active(),
+            step_callback=int(callback) if callback else None)
+        report = self._source_review_view(names) if agent_name == "Supervisor" else ""
+        return (f"{block}\n\n{report}" if report else block), revision
 
     def _catalog_binding_active(self) -> bool:
         """Whether catalog steps bind current candidates: ordinary supervised requests only. Conversation has no
@@ -18667,6 +18700,9 @@ class Model:
             # Engagement-ledger reader and evidence submission, offered in every mode (observational reads; code
             # verifies any submitted evidence and decides admission).
             tools.extend(mythic_client.get_tools(["read_engagement_state", "submit_engagement_evidence"]))
+        if self._source_review_reader_offered():
+            # Only while this chat has a report the operator chose; without one, the Supervisor is unchanged.
+            tools.extend(_source_review_tools.build_report_tools(lambda: self._source_review_report))
         tools = filter_tools_by_frontmatter("supervisor", tools)
 
         llm = self._get_base_chat_model()

@@ -1699,7 +1699,8 @@ CONTROL_PLANE_STAGING_TOOLS: frozenset[str] = frozenset({"ensure_tool_uploaded"}
 _CHAT_TOKEN_MINT_TIMEOUT = 15
 
 
-# Chat bot-token scope required per guarded or staging tool. A chat channel's bot token is
+# Chat bot-token scope required per guarded or staging tool, and for the source-review report reader, whose file
+# Sage downloads for each request. A chat channel's bot token is
 # operator-scoped at setup, so a tool whose scope isn't granted is preflight-disabled (fail cheap)
 # rather than erroring mid-run. All scope strings verified against auth-adjustments
 # `authentication/mythicjwt/scopes.go` (incl. `credential.write`). Each entry names the scope of the
@@ -1719,6 +1720,7 @@ SCOPE_REQUIREMENTS: dict[str, str] = {
     "ensure_tool_uploaded": "file.write",
     "file_upload": "file.write",
     "add_credential": "credential.write",
+    "read_source_review_findings": "file.read",
 }
 
 

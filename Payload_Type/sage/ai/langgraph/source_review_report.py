@@ -402,3 +402,10 @@ def render_view(report: Report, source: Source, name: str) -> str:
     if listed < total:
         lines.append(f"{total - listed} more findings are not listed here.")
     return f"{_block(lines)}\n{after}"
+
+
+def render_unreadable(name: str, problem: str) -> str:
+    """The Supervisor's section when the chat's report cannot be read. ``problem`` is Sage's own text."""
+    return (f"{_block([f'Report file: {quoted(name, _HEADER_FIELD_CHARS)}'])}\n"
+            f"The operator chose this report for this chat, but it cannot be read now: {problem}. If they ask about its "
+            "findings, say so, and that `/uploads` chooses a report again.")

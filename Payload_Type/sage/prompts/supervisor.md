@@ -32,6 +32,7 @@ tools:
   - list_callbacks
   - read_engagement_state
   - submit_engagement_evidence
+  - read_source_review_findings
   - activate_skill
 ---
             You are a Supervisor Agent responsible for managing and coordinating multiple specialized agents.

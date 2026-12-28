@@ -649,6 +649,18 @@ def _ghostwriter_reads_for(request: Any, model: Any):
         logger.warning(f"Ghostwriter settings unreadable for this request ({type(exc).__name__}); no reads offered")
         return None
 
+
+async def _source_review_report_for(request: Any, model: Any):
+    """The report the operator chose for this chat, checked against Mythic for this request; None without one."""
+    if getattr(model, "mode", None) not in {"conversation", "supervised"}:
+        return None
+    try:
+        return await uploads.chosen_report(getattr(getattr(model, "mythic_client", None), "client", None), request)
+    except Exception as exc:  # noqa: BLE001 - the store could not say whether the chat has a report
+        logger.warning(f"Could not read this chat's source-review report choice ({type(exc).__name__})")
+        return None
+
+
 class SageChat(Chat):
     name = "sage"
     description = "Sage — AI red-team operator assistant (native Mythic v4.0.0 chat container)."
@@ -3347,6 +3359,8 @@ class SageChat(Chat):
             # a card decision included (Mythic sends the resolver's secrets), because one warm session serves every
             # operator in the channel. Never kept per session, in graph state or in a checkpoint.
             model._ghostwriter_reads = _ghostwriter_reads_for(request, model)
+            # The chat's source-review report, read again from Mythic when its file changed.
+            model._source_review_report = await _source_review_report_for(request, model)
             # Bind the operation lifetime before the turn can read any target task output. A lifetime that is
             # unverified, or no longer the session's, makes this turn's collection ineligible.
             if getattr(model, "mode", None) in {"conversation", "supervised"}:

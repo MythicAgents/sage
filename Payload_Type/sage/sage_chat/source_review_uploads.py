@@ -26,6 +26,7 @@ from ai.langgraph import staged_tools
 from ai.langgraph.engagement_ledger import _code
 from ai.langgraph.engagement_store import EngagementStore
 from ai.langgraph.ghostwriter_tools import _escape_like
+from ai.langgraph.source_review_tools import ChosenReport
 from mythic import mythic
 from mythic_container.ChatBase import ChatRequest
 
@@ -508,6 +509,37 @@ def _report_reply(name: str, report: review.Report, source: review.Source, uploa
         lines.append("Ask about a finding by its number or in your own words. A report says what a code review found; "
                      "it does not prove that a finding works against a target.")
     return "\n".join(lines)
+
+
+async def chosen_report(client: Any, request: ChatRequest) -> ChosenReport | None:
+    """This chat's report for one request, or ``None`` when it has none.
+
+    Mythic is asked every time whether it still holds the file. The bytes are read again only when its row changed or
+    this process has not read them yet, and must still have the hash recorded when the operator chose the report.
+    """
+    operation_uuid = str(getattr(request, "_sage_operation_uuid", "") or "")
+    chosen = report_store().channel_report(operation_uuid, int(request.ChannelID)) if operation_uuid else None
+    if chosen is None or not chosen.active:
+        return None
+    wanted = [file_uuid for file_uuid in (chosen.report_file_uuid, chosen.manifest_file_uuid) if file_uuid]
+    try:
+        files = await _files_by_id(client, int(request.OperationID), wanted)
+    except Exception as exc:  # noqa: BLE001 - the request goes on, and says that the report cannot be read
+        logger.warning("This chat's report could not be read from Mythic (%s)", type(exc).__name__)
+        return ChosenReport(chosen.name, problem="Mythic did not return the file")
+    file, manifest = files.get(chosen.report_file_uuid), files.get(chosen.manifest_file_uuid)
+    if file is None:
+        return ChosenReport(chosen.name, problem="Mythic no longer has the file, or did not return it")
+    if file.sha256 != chosen.report_sha256 or not isinstance(file.parsed, review.Report):
+        return ChosenReport(chosen.name, problem="the file in Mythic changed after the report was chosen")
+    if (manifest is not None and manifest.sha256 == chosen.manifest_sha256
+            and isinstance(manifest.parsed, review.Manifest)):
+        source = review.pair(file.parsed, [manifest.parsed])
+    elif chosen.manifest_file_uuid:
+        source = review.Source(revision=chosen.source_revision, reason="Mythic no longer has its scan-manifest.json")
+    else:
+        source = review.pair(file.parsed, [])
+    return ChosenReport(chosen.name, file.parsed, source)
 
 
 def clear_report(request: ChatRequest, operation_uuid: str) -> str:
