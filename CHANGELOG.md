@@ -21,7 +21,8 @@ between minor releases.
   about a target and approves no action. Sage reads one format (`findings.json`, schema 1.0, up to 8 MiB), does not
   test the findings, and does not read the report while a Supervised chat has a goal; auto refuses `/uploads`. Finding
   titles and the findings Sage reads go to the chat's model provider. `mythic-cli install` replaces Sage's service
-  directory, and this folder with it, so keep your own copy of the files.
+  directory, and this folder with it, so keep your own copy of the files. If you keep an edited `supervisor.md` from an
+  earlier release, add `read_source_review_findings` to its `tools` list.
 - **Burp Suite reference.** Sage's TTP library now explains Burp and reburp interfaces, timeout
   layers, polling latency, response evidence, and edition and cancellation limitations. This
   adds reference knowledge; it does not add a Burp executor or change execution authority.
