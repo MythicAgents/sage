@@ -273,6 +273,7 @@ class ChannelReport:
 
     @property
     def active(self) -> bool:
+        """Whether the chat has a report, rather than having cleared it."""
         return self.kind == "chosen"
 
 

@@ -10859,8 +10859,10 @@ class Model:
         return chosen is not None and chosen.report is not None and _source_review_report.READER_TOOL not in disabled
 
     def _source_review_view(self, tool_names: Iterable[str]) -> str:
-        """The Supervisor's section on this chat's report, or "" when it has none. The reader is named only when it is
-        among this call's tools and the current authority admits it."""
+        """The Supervisor's section on this chat's report, or "" when it has none.
+
+        The reader is named only when it is among this call's tools and the current authority admits it.
+        """
         chosen = self._chosen_source_review_report()
         if chosen is None:
             return ""
