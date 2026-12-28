@@ -61,6 +61,19 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
 
 ## Preparation lessons
 
+- A completed native interaction failed the output check because `REQUEST_SNAPSHOT_QUERY`
+  omitted `chat_message.tool_output`, which `task_result_readers.transport_holds` compares.
+  A completed card and its preview did not supply that separate field. A direct native read
+  confirmed all 1,368 stored characters matched the task response exactly. Exercise the
+  collector's actual projection through its consumer before freezing; fixtures containing
+  an uncollected field cannot establish this boundary. Preserve the failed checker artifact
+  and supplemental evidence separately. Cost: one false-negative check after seven calls.
+- Call and token limits jointly bound in-flight cost. The existing
+  `SAGE_RESOURCE_PROVIDER_TOKEN_RESERVATION` setting controls each transport reservation;
+  verify the running process reads it, and include settled usage plus every possible pending
+  call in the dollar bound. Test recorded continuation, concurrent admission and the next
+  refused call with the real transport/ledger. Cost: two offline assertion corrections while
+  preparing a larger call allowance; no paid call or target task during those corrections.
 - A larger token allowance passed the resource ledger but failed the run-record validator's
   older ceiling. Exercise both actual consumers with the complete proposed record before
   deployment. An operator-approved exception must retain every other validation and reject
