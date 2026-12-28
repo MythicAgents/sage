@@ -162,6 +162,18 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
   Preferences' XML declaration and DOCTYPE. Omitting the DOCTYPE made Java reject the preference
   and exit at the EULA prompt; preserving its format fixed one local startup failure without
   accepting new terms or modifying the installed profile.
+- After the caller repair, the real SOCKS route returned API 200 after 18.56 seconds with
+  target status 0 and an empty response, while the app logged one HTTP 200. Validate the
+  inner status and complete body against independent app evidence; API success and an access
+  log are insufficient. The return-path cause remains unproved. Preserve the request/reply
+  and apply the frozen dependency before attempting stopped-route controls. Cost: one setup
+  GET, one failed response check and two SOCKS start/stop tasks; no provider calls or retry.
+- Request-engine routes appeared in the extension schema, but empty engine creation returned
+  500 on Community. Montoya's `createRequestEngine` is Professional-only. Establish actual
+  engine support with no queued requests before a cancellation check; if unavailable, record
+  cancellation as blocked and preserve the operator's decision. Do not substitute a cancel
+  acknowledgement or handle deletion for terminal cancellation. Cost: one empty-engine
+  capability check and an operator clarification, with zero queued requests.
 - Match a provider probe to the native invocation, not just its factory. Calling `.stream()` in a
   probe produced a streaming request while native `ainvoke` sent `stream: false`; the custom
   endpoint/client omitted streaming usage, stopping readiness after a paid response. Capture the
