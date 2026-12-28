@@ -61,6 +61,20 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
 
 ## Preparation lessons
 
+- A larger token allowance passed the resource ledger but failed the run-record validator's
+  older ceiling. Exercise both actual consumers with the complete proposed record before
+  deployment. An operator-approved exception must retain every other validation and reject
+  any different budget tuple. Cost: one setup interruption before manual or model execution.
+- Token headroom does not provide call headroom. A six-call run stopped after 99,921 of
+  240,000 tokens, after the task output and attributed worker report appeared but before the
+  final response. Include the complete post-approval path when proposing both limits.
+  Preserve the stopped result; remaining tokens and dollars do not authorize continuation.
+  Cost: one failed live check despite a successful read and worker report.
+- A budget exception can interrupt the observer before it stores the final native snapshot.
+  The resulting packet's missing rows are an evidence gap, not proof that chat lacked them.
+  Preserve the frozen verdict and separately collect terminal evidence under the bound
+  operation, restoring the original selection afterward; do not silently rebuild or regrade
+  the packet. Cost: one supplemental read and a correction to the initial outcome summary.
 - The headless replay's SQLite worker stalled in a filesystem sandbox while the same isolated check
   passed with normal host access. Use temporary database/state paths, block network connects, and run
   the bounded offline check with the required filesystem access. Cost: two bounded diagnostic stops.
