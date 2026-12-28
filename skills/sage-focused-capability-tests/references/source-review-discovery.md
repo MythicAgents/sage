@@ -56,6 +56,8 @@ then remove the app namespace and only the named temporary egress policy.
 Burp/reburp is a separate operator-controlled experiment: inventory installed schema/version,
 authenticated workstation access, loopback API with shell disabled, SOCKS destination, request/cancel
 IDs and failures. Missing configuration is a gap. Burp requests through SOCKS are not Mythic tasks.
+Use the [Burp Suite reference](../../../Payload_Type/sage/ttps/burp-suite.md) for interface identity,
+timeout layers, polling latency, response evidence, and edition/cancellation semantics.
 Future report intake still needs operation/audience selection, update/duplicate semantics and full
 report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory integration remain questions.
 
