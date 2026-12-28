@@ -38,7 +38,7 @@ DECISIONS = {
     "reject": lambda client, rid: native_chat.reject_pending_input_card(client, rid),
     "respond": lambda client, rid: native_chat.reject_pending_input_card(client, rid, response="read it later"),
 }
-RESOLVED_STATUS = {"accept": "accepted", "reject": "rejected", "respond": "responded"}
+RESOLVED_STATUS = {"accept": "accepted", "reject": "rejected", "respond": "responded", "select": "selected"}
 
 
 def recorded(status="streaming"):
@@ -161,6 +161,42 @@ def test_snapshot_export_does_not_label_an_inactive_request(mythic, status):
     snapshot = asyncio.run(native_chat.fetch_request_snapshot(object(), 125))
 
     assert native_chat.build_request_snapshot_export(snapshot)["capture_state"] == "request_snapshot"
+
+
+def _with_choices(rows):
+    """Labelled synthetic mutation: the recorded card offering the choices Sage's file card offers."""
+    card = next(m for m in rows["messages"] if m["id"] == RECORDED_CARD_ID)
+    card["metadata"]["input_requested"]["choices"] = [
+        {"id": "folder-1", "label": "review/findings.json"}, {"id": "cancel", "label": "Cancel"}]
+    return rows
+
+
+@pytest.mark.parametrize("status", ACTIVE_STATUSES)
+def test_a_choice_reaches_the_one_pending_card_that_offers_it(mythic, status):
+    fake = mythic(_with_choices(recorded(status)))
+
+    result = asyncio.run(native_chat.select_pending_input_card(object(), 125, "folder-1"))
+
+    assert fake.mutations == [{"messageId": RECORDED_CARD_ID, "action": "select", "response": None,
+                               "choiceId": "folder-1"}]
+    assert result["action"] == "select" and card_status(fake) == "selected"
+
+
+@pytest.mark.parametrize("choice", ["folder-2", "", "review/findings.json", "Cancel"])
+def test_a_choice_the_card_does_not_offer_refuses_before_mutation(mythic, choice):
+    fake = mythic(_with_choices(recorded()))
+
+    with pytest.raises(RuntimeError, match="does not offer that choice"):
+        asyncio.run(native_chat.select_pending_input_card(object(), 125, choice))
+    assert fake.mutations == [] and card_status(fake) == "pending"
+
+
+def test_a_choice_on_a_card_without_choices_refuses_before_mutation(mythic):
+    fake = mythic(recorded())
+
+    with pytest.raises(RuntimeError, match="does not offer that choice"):
+        asyncio.run(native_chat.select_pending_input_card(object(), 125, "folder-1"))
+    assert fake.mutations == []
 
 
 def _second_card(rows, *, status="pending", deleted=False):

@@ -1275,10 +1275,12 @@ async def _respond_to_pending_input_card(
     *,
     action: str,
     response: str | None = None,
+    choice_id: str | None = None,
 ) -> dict[str, Any]:
     """Submit ONE explicit Mythic decision to exactly one unresolved approval card.
 
-    Shared by `approve-pending` (action="accept") and `reject-pending` (action="reject"). Mythic's
+    Shared by `approve-pending` (action="accept"), `reject-pending` (action="reject") and
+    `select-pending` (action="select", with a choice the card offers). Mythic's
     own mapping is authoritative for the action strings: `sage_chat/hitl.py`'s
     `approval_response_matches` maps "accept"->"accepted" and "reject"->"rejected", and
     `resolve_approval_decision` approves only an exact accept; everything else denies.
@@ -1303,6 +1305,8 @@ async def _respond_to_pending_input_card(
     message_id = _require_exact_int(
         pending[0].get("id"), "Pending input_requested message id"
     )
+    if choice_id is not None and choice_id not in _offered_choice_ids(pending[0]):
+        raise RuntimeError("The pending card does not offer that choice.")
     result = await mythic.execute_custom_query(
         client,
         CHAT_INPUT_RESPONSE_MUTATION,
@@ -1310,7 +1314,7 @@ async def _respond_to_pending_input_card(
             "messageId": message_id,
             "action": action,
             "response": response,
-            "choiceId": None,
+            "choiceId": choice_id,
         },
     )
     submitted = _require_success(
@@ -1337,8 +1341,24 @@ async def _respond_to_pending_input_card(
     }
 
 
+def _offered_choice_ids(message: dict[str, Any]) -> list[str]:
+    for metadata in _metadata_containers(message):
+        card = metadata.get("input_requested")
+        if isinstance(card, dict) and card.get("status") == "pending":
+            return [str(item.get("id")) for item in card.get("choices") or [] if isinstance(item, dict)]
+    return []
+
+
 async def approve_pending_input_card(client: Any, request_id: int) -> dict[str, Any]:
     return await _respond_to_pending_input_card(client, request_id, action="accept")
+
+
+async def select_pending_input_card(client: Any, request_id: int, choice_id: str) -> dict[str, Any]:
+    """Pick one choice on exactly one unresolved card, such as the file card of `/uploads`.
+
+    `accept` names no choice, so a card that offers choices treats it as Cancel.
+    """
+    return await _respond_to_pending_input_card(client, request_id, action="select", choice_id=choice_id)
 
 
 async def reject_pending_input_card(
@@ -2303,6 +2323,8 @@ async def _run(args: argparse.Namespace) -> int:
         result = await reject_pending_input_card(
             client, args.request_id, response=args.response
         )
+    elif args.command == "select-pending":
+        result = await select_pending_input_card(client, args.request_id, args.choice)
     else:
         # `run` drives an Auto channel with autonomous_solve=true — SKILL.md: "The existing `run`
         # command remains Auto and autonomous by default." Invoked as a "read-only probe" with a
@@ -2431,6 +2453,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "supervised_action")
     approve_pending = sub.add_parser("approve-pending")
     approve_pending.add_argument("--request-id", type=int, required=True)
+
+    select_pending = sub.add_parser("select-pending", help="pick one choice on a card that offers several")
+    select_pending.add_argument("--request-id", type=int, required=True)
+    select_pending.add_argument("--choice", required=True, help="the id of a choice on the pending card")
 
     reject_pending = sub.add_parser("reject-pending")
     reject_pending.add_argument("--request-id", type=int, required=True)

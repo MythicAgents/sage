@@ -141,10 +141,19 @@ for `accept`/`reject`, so a `reject` carrying text drops it silently — the age
 shape that can leave the agent in a re-proposal loop. Use the bare form when deliberately exercising the
 loop-guard or the post-denial path. Either form: the guarded action is never executed.
 
-`approve-pending` and `reject-pending` share one implementation and one set of fail-closed preconditions: the
+Pick one choice on a card that offers several, such as the file card of `/uploads`:
+
+```bash
+.venv/bin/python skills/sage-live-runner/scripts/native_chat.py select-pending --request-id <id> --choice <choice id>
+```
+
+`approve-pending` names no choice, so Sage treats it as Cancel on such a card. The helper refuses a choice that the
+pending card does not offer.
+
+All of these commands share one implementation and one set of fail-closed preconditions: the
 selected request must be exactly `streaming`, every returned message must match that request and channel, there
-must be exactly one unresolved card, and Mythic's response must echo the exact request/message IDs. Neither
-bypasses HITL; both submit the same explicit Mythic action the UI submits, and a rejection carries the same
+must be exactly one unresolved card, and Mythic's response must echo the exact request/message IDs. None
+bypasses HITL; each submits the same explicit Mythic action the UI submits, and a rejection carries the same
 operator weight as an approval. Mythic's own mapping is authoritative for the action strings
 (`sage_chat/hitl.py`: `accept`->`accepted`, `reject`->`rejected`).
 Mythic conditionally updates only a still-pending card, but the request can become terminal between this helper's

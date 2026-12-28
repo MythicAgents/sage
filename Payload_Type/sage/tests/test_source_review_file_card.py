@@ -440,6 +440,35 @@ def test_a_mythic_report_that_changed_after_the_card_is_not_chosen(monkeypatch, 
     assert _stored() is None and "changed" in _final(chat)
 
 
+def test_the_live_check_reads_the_real_card_rows_and_reply(monkeypatch, folder):
+    """`check_report_intake.py` picks by the card's own binding and reads the reply's table and Mythic's rows."""
+    import importlib.util
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[3] / "skills/sage-chat-sessions/scripts/check_report_intake.py"
+    spec = importlib.util.spec_from_file_location("check_report_intake_with_real_card", script)
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    control = check.read_control(REPORT, MANIFEST)
+    _put(folder, "review/findings.json", REPORT)
+    _put(folder, "review/scan-manifest.json", MANIFEST)
+    _put(folder, "older/findings.json", sample.report(2, scan_id="scan-older"))
+
+    async def steps(mythic):
+        card = await _open_card()
+        choice = check.choice_for(card, source="folder", name="review/findings.json")
+        assert choice == _choice(card, "review/findings.json")
+        assert check.choice_for(card, source="mythic", name="review/findings.json") == ""
+        chat = await _send(_answer(card, choice))
+        assert check.lists_every_finding(_final(chat), control)
+        assert check._same_files(mythic.rows, control, OPERATION_ID)
+        card = await _open_card(request_id=502)
+        report_uuid = next(row["agent_file_id"] for row in mythic.rows if row["sha1"] == control["report"]["sha1"])
+        assert check.choice_for(card, source="mythic", file_uuid=report_uuid).startswith("mythic-")
+
+    _run(monkeypatch, steps)
+
+
 def test_the_findings_table_shows_report_text_as_inert_markdown(monkeypatch, folder):
     title = "![x](https://example.invalid/p.png) | `a` <img src=x>\n# heading \u202e"
     data = sample.report([sample.finding(1, title=title, locations=[{"path": "a|b`c.js", "startLine": 4}])])

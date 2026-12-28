@@ -375,6 +375,31 @@ It writes nothing to Ghostwriter and creates no Mythic task. Every stage needs t
 - The token sources are the same as for the drafting check. The token screen also takes A's own
   `GHOSTWRITER_API_KEY` from Mythic. It holds that value in memory only and records counts.
 
+## Source-review report live check
+
+`scripts/check_report_intake.py` checks that a chat can get a source-review report from Sage's `uploads/` folder,
+from Mythic's files or from a paste, and that Sage then answers about the finding the operator describes. It creates
+no Mythic task. Its `--help` holds the segments, the did-it-run gate and the pass rule.
+
+```bash
+.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py readiness --run-file <run dir>/run.json --report <dir>/findings.json --questions <questions.json> --commit <branch commit> --route-file <route> --phoenix-db <phoenix.db>
+.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py arm --run-file <run dir>/run.json --authorized-by "<authority>"
+.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py probe --run-file <run dir>/run.json --route-file <route> --phoenix-db <phoenix.db> --authorized-by "<authority>"
+.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py attempt --run-file <run dir>/run.json --route-file <route> --phoenix-db <phoenix.db> --plan <plan> --authorized-by "<authority>"
+.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py verify --run-file <run dir>/run.json
+.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py cleanup --run-file <run dir>/run.json
+```
+
+- Order: deploy, `readiness` (it says `arm_required`), `arm`, `readiness` again (it says `ready`), `probe`, `attempt`,
+  `verify`, `cleanup`. A deploy after `arm` deletes the limit file, and Sage then refuses every model call.
+- `readiness` and `verify` change nothing. `arm` and `cleanup` edit the installed `.env` and recreate Sage's container.
+  `probe` and `attempt` call the model. Those four need the operator's live authority.
+- The dry run is `readiness --dry-run`, then `dry-run`, then `verify`, against `dev` as deployed. It makes no model
+  call, but it creates a chat channel and puts two files in the installed `uploads/`, which `cleanup` removes.
+- The run file holds report text and answers. Keep it in an ignored folder, such as `.sage_history/`.
+- The script answers only the `/uploads` card, by the choice bound to its own file. To pick by hand from the CLI, use
+  `native_chat.py select-pending` (see `skills/sage-live-runner/SKILL.md`).
+
 ## Boundaries
 
 - **Approvals stay separate.** A supervised guarded action pauses for HITL. `chat_sessions.py` does not
