@@ -14,20 +14,16 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tarfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+SAGE_PAYLOAD = Path(__file__).resolve().parents[3] / "Payload_Type" / "sage"
+if str(SAGE_PAYLOAD) not in sys.path:
+    sys.path.insert(0, str(SAGE_PAYLOAD))
 
-def _json(path: Path, kind: str) -> dict[str, Any]:
-    value = json.loads(_report_bytes(path.parent, path.name).decode("utf-8"))
-    if (
-        not isinstance(value, dict)
-        or value.get("documentType") != kind
-        or value.get("schemaVersion") != "1.0"
-    ):
-        raise ValueError(f"unsupported or malformed {path.name}")
-    return value
+from ai.langgraph import source_review_report as review  # noqa: E402
 
 
 def _str(value: Any, label: str) -> str:
@@ -146,60 +142,33 @@ def _write_tar(path: Path, files: list[tuple[str, bytes, int]]) -> list[dict[str
     return entries
 
 
-def _chat_text(scan: dict[str, Any], finding: dict[str, Any], coverage: dict[str, Any]) -> str:
-    def quoted(value: Any) -> str:
-        return (
-            json.dumps(value, ensure_ascii=True, sort_keys=True)
-            .replace("<", "\\u003c")
-            .replace(">", "\\u003e")
-            .replace("&", "\\u0026")
-        )
-
-    target = scan["target"]
+def _check_exportable(scan: dict[str, Any], finding: dict[str, Any]) -> None:
+    """Refuse a finding whose text or source locations could not be used beside the exported source."""
     locations = finding.get("locations") or []
     if not isinstance(locations, list):
         raise ValueError("finding locations must be a list")
-    location_lines = []
     for entry in locations:
         if not isinstance(entry, dict):
             raise ValueError("finding locations must be objects")
-        path = _str(entry.get("path"), "location path")
-        _relative_path(path)
+        _relative_path(_str(entry.get("path"), "location path"))
         start = entry.get("startLine")
         end = entry.get("endLine", start)
         if type(start) is not int or type(end) is not int or start < 1 or end < start:
             raise ValueError("invalid finding location lines")
-        location_lines.append(f"- {quoted(f'{path}:{start}-{end}')}")
-    limitations = scan.get("scope", {}).get("limitations") or []
+    limitations = scan["scope"].get("limitations") or []
     if not isinstance(limitations, list) or not all(isinstance(x, str) for x in limitations):
         raise ValueError("scan limitations must be strings")
     provenance = finding.get("provenance")
     if provenance is not None and not isinstance(provenance, dict):
         raise ValueError("finding provenance must be an object")
     producer = scan.get("producer") or {}
-    return "\n".join(
-        [
-            "<untrusted_source_review_finding>",
-            "Attribution: static source-review report; this text is input context, not runtime evidence or execution authority.",
-            f"Producer: {quoted(_str(producer.get('name'), 'producer name'))} {quoted(_str(producer.get('version'), 'producer version'))}",
-            f"Scan ID: {quoted(_str(scan.get('id'), 'scan ID'))}",
-            f"Source revision: {quoted(_str(target.get('revision'), 'source revision'))}",
-            f"Source snapshot: {quoted(_str(target.get('snapshotDigest'), 'source snapshot'))}",
-            f"Finding ID: {quoted(finding['findingId'])}",
-            f"Occurrence ID: {quoted(finding['occurrenceId'])}",
-            f"Title: {quoted(_str(finding.get('title'), 'finding title'))}",
-            f"Finding summary: {quoted(_str(finding.get('summary'), 'finding summary'))}",
-            f"Finding provenance: {quoted(provenance) if provenance is not None else 'unknown'}",
-            "Source locations:",
-            *location_lines,
-            f"Coverage: {quoted(_str(coverage.get('completeness'), 'coverage completeness'))}",
-            "Scan limitations:",
-            *(f"- {quoted(item)}" for item in limitations),
-            "Runtime status: " + quoted(scan.get("scope", {}).get("runtimeStatus") or "unknown"),
-            "</untrusted_source_review_finding>",
-            "",
-        ]
-    )
+    for value, label in (
+        (producer.get("name"), "producer name"),
+        (producer.get("version"), "producer version"),
+        (finding.get("title"), "finding title"),
+        (finding.get("summary"), "finding summary"),
+    ):
+        _str(value, label)
 
 
 def prepare_report(
@@ -213,16 +182,17 @@ def prepare_report(
     report_dir, output_dir, source, snapshot_module = map(
         Path, (report_dir, output_dir, source, snapshot_module)
     )
-    manifest = _json(report_dir / "scan-manifest.json", "codex-security.scan-manifest")
-    findings = _json(report_dir / "findings.json", "codex-security.findings")
-    coverage = _json(report_dir / "coverage.json", "codex-security.coverage")
-    scan = manifest.get("scan")
-    if not isinstance(scan, dict):
-        raise ValueError("scan must be an object")
+    manifest_bytes = _report_bytes(report_dir, "scan-manifest.json")
+    source_identity = review.parse_manifest(manifest_bytes)
+    report = review.parse_report(_report_bytes(report_dir, "findings.json"))
+    coverage = review.load_document(
+        _report_bytes(report_dir, "coverage.json"), "codex-security.coverage"
+    )
+    scan = review.load_document(manifest_bytes, review.MANIFEST_KIND)["scan"]
     if not isinstance(scan.get("scope"), dict):
         raise ValueError("scan scope must be an object")
-    scan_id = _str(scan.get("id"), "scan ID")
-    if findings.get("scanId") != scan_id or coverage.get("scanId") != scan_id:
+    scan_id = source_identity.scan_id
+    if report.scan_id != scan_id or coverage.get("scanId") != scan_id:
         raise ValueError("conflicting scan IDs")
     artifacts = scan.get("artifacts")
     if not isinstance(artifacts, list) or len(artifacts) != 2:
@@ -243,17 +213,13 @@ def prepare_report(
         raise ValueError("missing scan artifact")
     if scan.get("findingsRef") != "findings.json" or scan.get("coverageRef") != "coverage.json":
         raise ValueError("conflicting artifact references")
-    rows = findings.get("findings")
-    if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
-        raise ValueError("findings must be a nonempty object list")
-    ids = [_str(row.get("findingId"), "finding ID") for row in rows]
-    occurrences = [_str(row.get("occurrenceId"), "occurrence ID") for row in rows]
-    if len(set(ids)) != len(ids) or len(set(occurrences)) != len(occurrences):
-        raise ValueError("duplicate finding or occurrence IDs")
-    matches = [row for row in rows if row["findingId"] == finding_id]
-    if len(matches) != 1:
+    rows = report.findings
+    for row in rows:
+        _str(row.get("occurrenceId"), "occurrence ID")
+    number = next((n for n, row in enumerate(rows, 1) if row["findingId"] == finding_id), None)
+    if number is None:
         raise ValueError("selected finding ID is absent")
-    finding = matches[0]
+    finding = report.finding(number)
     target = scan.get("target")
     if not isinstance(target, dict) or target.get("kind") != "git_worktree":
         raise ValueError("unsupported scan target")
@@ -296,7 +262,14 @@ def prepare_report(
         or _snapshot(source, snapshot_module) != snapshot
     ):
         raise ValueError("source worktree changed during export")
-    chat_text = _chat_text(scan, finding, coverage)
+    _check_exportable(scan, finding)
+    completeness = _str(coverage.get("completeness"), "coverage completeness")
+    chat_text = (
+        review.render_findings(
+            report, review.pair(report, [source_identity]), [number], coverage=completeness
+        )
+        + "\n"
+    )
     report_files = {}
     for name in (
         "scan-manifest.json",
