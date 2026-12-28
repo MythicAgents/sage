@@ -65,8 +65,9 @@ EXPECTED_META = {
     "bloodhound": ("BloodHound", 4),
     "sandbox": ("Sandbox", 2),
     "ghostwriter": ("Ghostwriter", 8),
-    # Ghostwriter's handoff is listed; code offers it only to a request with its own Ghostwriter token.
-    "supervisor": ("Supervisor", 13),  # + activate_skill, 2026-12-12
+    # Two of these are listed here but offered by code only when they apply: Ghostwriter's handoff, to a request with
+    # its own Ghostwriter token, and read_source_review_findings, to a chat with a chosen report.
+    "supervisor": ("Supervisor", 14),  # + read_source_review_findings, 2026-12-28
 }
 
 # A distinctive, post-substitution substring per agent. Its presence proves the
