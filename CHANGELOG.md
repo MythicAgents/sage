@@ -9,6 +9,19 @@ between minor releases.
 
 ### Added
 
+- **Source-review reports.** Give a Conversation or Supervised chat a Codex Security Plugin report and ask Sage about
+  its findings, by number or in your own words. `/uploads` shows one card with the reports in this operation's Mythic
+  files and the files in Sage's new `uploads/` folder (`InstalledServices/sage/uploads/` on the Mythic host,
+  `/Mythic/uploads` in the container); `/uploads <text>` filters by name. Nothing is uploaded until you pick a file.
+  The card names the Mythic operation that receives it, and in Conversation your click is the approval for that one
+  upload. Sage then lists the findings and answers with the finding's ID, its place in the code and the source
+  revision, which it takes only from a `scan-manifest.json` that names the exact report; otherwise it says that the
+  revision is unknown, and why. You can also paste one finding into any message, without a command. The report stays
+  with the chat across restarts until you choose another or run `/uploads clear`. A report is input: it proves nothing
+  about a target and approves no action. Sage reads one format (`findings.json`, schema 1.0, up to 8 MiB), does not
+  test the findings, and does not read the report while a Supervised chat has a goal; auto refuses `/uploads`. Finding
+  titles and the findings Sage reads go to the chat's model provider. `mythic-cli install` replaces Sage's service
+  directory, and this folder with it, so keep your own copy of the files.
 - **Burp Suite reference.** Sage's TTP library now explains Burp and reburp interfaces, timeout
   layers, polling latency, response evidence, and edition and cancellation limitations. This
   adds reference knowledge; it does not add a Burp executor or change execution authority.

@@ -43,6 +43,7 @@ These never prompt for approval and cannot change target or Mythic state.
 | `get_ttp_full_reference` | Full reference section for a TTP |
 | `list_ttp_categories` | Sage's TTP library grouped by category |
 | `list_staged_tools` | Binaries in the `tools/` drop zone, or every variant of one tool: type, architecture, matching TTPs, and Mythic presence |
+| `read_source_review_findings` | Up to 5 findings, by number, of the source-review report the operator chose for this chat, or a list of the findings that match some words. Supervisor only, while the chat has a report, in Conversation or in Supervised without a goal (`file.read`) |
 
 `get_ttp_guidance` labels library requirements, examples, and agent instructions as reference material.
 Its `reference_scope` metadata does not attest that a callback meets those requirements. A resolved payload
@@ -106,6 +107,16 @@ and needs `file.read`; without it the column is `unknown`. With a `binary_filena
 every staged and Mythic-held variant of that tool, or an operator-facing message when there is none.
 `ensure_tool_uploaded` also names staged variants when the exact filename is missing. Header parsing never runs
 the file.
+
+## Uploads folder
+
+`Payload_Type/sage/uploads/` holds files an operator wants to give a chat, such as a source-review report. No model
+tool reads or uploads from it: only the operator's `/uploads` command lists it, and only the operator's pick on that
+card uploads a file, to the operation the card names. The scan covers the top of the folder and one folder down, and
+skips dotfiles, symlinks and deeper folders. Before uploading, Sage lists the folder again and checks that the file still
+has the SHA-256 it had when the card was made; a change uploads nothing. The folder ships **empty** (only a `.keep`),
+its contents are ignored by Git and left out of the image, and a Sage deploy leaves the files there alone.
+See [Source-review reports](../../README.md#source-review-reports).
 
 ## Payload adapters and command discovery
 

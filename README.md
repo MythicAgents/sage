@@ -69,8 +69,9 @@ Sage has two distinct product contracts:
 
 - **Assisted mode** is the consultant-facing product umbrella over the existing `conversation` and `supervised`
   runtime modes. It observes the current Mythic operation and answers through normal Mythic Chat.
-  `conversation` is read-only; `supervised` may propose a concrete guarded action, but that exact action runs only
-  after the consultant approves it.
+  `conversation` is read-only, apart from a file you pick on the `/uploads` card, which Sage uploads to Mythic's file
+  store; `supervised` may propose a concrete guarded action, but that exact action runs only after the consultant
+  approves it.
 - **Auto mode** is the experimental autonomous CTF contract. It attempts an explicitly configured objective end
   to end without an operator approving each action. Its current validation is GOAD-only; that does not establish
   reliability or generalization elsewhere.
@@ -302,8 +303,8 @@ rebuilding.
 The container runs Sage as the user who owns `InstalledServices/sage`, so the databases and state Sage writes
 there belong to that user, not root. A later `mythic-cli install` by that user can replace the directory without
 `sudo`. On its first start, the container hands back to that user any root-owned files an older Sage left there.
-A reinstall replaces the whole directory, including `sage.db` and `.phoenix/`, so archive them first if you need
-the history (see [Runtime state and clean resets](#runtime-state-and-clean-resets)).
+A reinstall replaces the whole directory, including `sage.db`, `.phoenix/` and the files you put in `uploads/`, so
+archive what you need first (see [Runtime state and clean resets](#runtime-state-and-clean-resets)).
 
 After the container registers, create a Mythic chat channel using the `Sage` model, then configure provider,
 model, mode, policy, and credentials in the channel or user-secret views. Mythic renders Sage output as markdown
@@ -457,6 +458,7 @@ the token has no read scope for.
 | `/list` | List active Sage chat sessions |
 | `/tools` | List Sage's public Mythic tool functions, descriptions, and access requirements |
 | `/tools staged` | List the binaries in Sage's `tools/` drop zone: type, architecture, matching TTPs, and whether Mythic already holds them |
+| `/uploads [text]` · `/uploads clear` | Choose a source-review report for this chat, or upload a file from Sage's `uploads/` folder to Mythic; `text` filters by name and `clear` stops using the report. Conversation and supervised only — see [Source-review reports](#source-review-reports) |
 | `/report [identity]` | Show retained identity/membership observations shared across assisted chats in this operation engagement, unknown access prerequisites, and next checks; one identity metadata check, no model call or new task |
 | `/report ghostwriter [check]` | Draft one Ghostwriter report finding per weakness Sage proved in this operation; `check` shows the Ghostwriter settings and what the server allows without writing anything — see [Ghostwriter](#ghostwriter) |
 | `/stop` | Cooperatively stop the running agent on this channel |
@@ -508,6 +510,29 @@ never from the chat or the environment, so each operator works in Ghostwriter as
   whether the report is visible, and whether the server allows what drafting needs. Neither command shows the token.
 - With the user secret set, you can ask about Ghostwriter in chat. The read-only Ghostwriter specialist reads with
   the token of the operator who sent the request and cannot add, edit, complete or delete anything.
+
+### Source-review reports
+
+Sage can answer from a Codex Security Plugin report: a `findings.json` file (`codex-security.findings`, schema 1.0, up
+to 8 MiB), recognized by its content and not its name. Keep its `scan-manifest.json` with it. Only the manifest states
+the source revision, and Sage uses it only when its scan ID and SHA-256 match the report; otherwise it says that the
+revision is unknown, and why.
+
+- **From Mythic.** Upload both files to the operation in Mythic, then run `/uploads` and pick the report.
+- **From Sage's folder.** Put both files in a folder inside `uploads/` in Sage's service directory
+  (`InstalledServices/sage/uploads/` on the Mythic host, `/Mythic/uploads` in the container), then run `/uploads` and
+  pick the report. Sage uploads the pair to the operation named on the card, and does not upload bytes that Mythic
+  already holds under that name. Any other file in the folder can be uploaded the same way.
+- **By pasting.** Paste one finding into a message with your question. This needs no command.
+
+Nothing is uploaded until you pick a file. In Conversation the click on the card is the approval, for that upload only.
+Sage replies with a table of the findings; then ask about one by number or in your own words. The choice belongs to
+this chat and survives a restart, until you choose another report or run `/uploads clear`.
+
+A report is input, not evidence: it does not prove that a finding works against a target, adds nothing to the
+engagement ledger and approves no action. Sage does not test the findings. It does not read the report while a
+Supervised chat has a goal, and auto refuses `/uploads`. Listing reports downloads the candidate files, so Mythic marks them as
+downloaded. The card needs the `file.read` permission for Mythic's files and `file.write` for the folder.
 
 ## Tools and capabilities
 

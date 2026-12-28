@@ -22,7 +22,10 @@ On the first tool-using turn of a session, print exactly one line: `CANARY: AGEN
 ## Product contracts and safety boundaries
 
 - Assisted mode covers `conversation` and `supervised`; it is not a fourth runtime enum. Conversation observes
-  and answers without guarded activity. Supervised executes only the exact guarded action the consultant accepts.
+  and answers without guarded activity. Its one upload to Mythic's file store is a file the operator picks on the
+  `/uploads` card; the pick approves that upload only. Supervised executes only the exact guarded action the
+  consultant accepts.
+- A source-review report is attributed input. It proves no effect, sets no scope and approves no action.
 - `auto` pursues an explicitly bound CTF objective without approval of each action. Its validation is GOAD-only;
   do not claim reliability or generality outside that benchmark.
 - Sage Watcher is a locked, stateless explanation profile. Only its exact owner may mutate the scheduler.
