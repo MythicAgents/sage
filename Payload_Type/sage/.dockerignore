@@ -19,6 +19,10 @@ certs/*.pem
 tools/*
 !tools/.keep
 
+# Files an operator gives Sage with /uploads, such as a client's review report: never part of an image.
+uploads/*
+!uploads/.keep
+
 # Runtime state and retained evidence. These are archived data, never image input.
 .phoenix
 .sage_engagement

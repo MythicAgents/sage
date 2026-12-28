@@ -79,6 +79,10 @@ Payload_Type/sage/.phoenix/*
 Payload_Type/sage/tools/*
 !Payload_Type/sage/tools/.keep
 
+# Files an operator gives Sage in chat with /uploads, such as a client's review report - never commit
+Payload_Type/sage/uploads/*
+!Payload_Type/sage/uploads/.keep
+
 # SSL certificate bundles - exclude from version control
 Payload_Type/sage/certs/*.pem
 Payload_Type/sage/sage.log

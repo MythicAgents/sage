@@ -124,6 +124,9 @@ _SYNC_EXCLUDES = (
     # review records an operator put in the installed `skills/` folder survive a code sync. Only the shipped
     # README is synced.
     "/skills/*/", "/skills/*.sig", "/skills/trust.yaml", "/skills/reviews.yaml",
+    # Files an operator put in `uploads/` for a chat belong to that deployment: a sync neither deletes them nor adds
+    # the ones in this working tree, which can come from another engagement. `_keep_uploads_folder` makes the folder.
+    "/uploads/",
     # The optional coding-agent worker's live socket directory (`/acp`). The worker container bind-mounts
     # it, so deleting it on a deploy would leave the worker listening on an unlinked directory.
     ".sage_acp",
@@ -282,12 +285,19 @@ def _sync_into_mythic() -> dict:
     command += [f"{source}/", f"{destination}/"]
     result = subprocess.run(command, capture_output=True, text=True, timeout=1800, check=False)
     seeded = _seed_missing_env_files(source, destination)
+    if result.returncode == 0:
+        _keep_uploads_folder(destination)
     return {
         "action": "sync-working-tree-into-mythic",
         "returncode": result.returncode,
         "stderr_tail": result.stderr.strip()[-400:],
         "seeded_env_files": seeded,
     }
+
+
+def _keep_uploads_folder(destination: Path) -> None:
+    """Give an operator a place to put files for `/uploads`: the sync leaves the folder out, so make it when missing."""
+    (destination / "uploads").mkdir(exist_ok=True)
 
 
 def _seed_missing_env_files(source: Path, destination: Path) -> list:
@@ -477,6 +487,8 @@ def _sync_published_code(extracted: Path) -> dict:
             steps.append({"action": f"copy-operator-{name}", "returncode": copied.returncode,
                           "stderr_tail": copied.stderr.strip()[-400:]})
     seeded = _seed_missing_env_files(_payload_source_dir(), destination) if result.returncode == 0 else []
+    if result.returncode == 0:
+        _keep_uploads_folder(destination)
     return {"action": "sync-published-code", "returncode": max(step["returncode"] for step in steps),
             "seeded_env_files": seeded, "steps": steps}
 

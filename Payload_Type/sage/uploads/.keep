@@ -1,0 +1,3 @@
+# Files an operator wants to give Sage in chat, such as a source-review report. `/uploads` lists them.
+# Contents are gitignored; this .keep preserves the directory.
+# Nothing here is uploaded by itself: Sage sends one file to Mythic when an operator picks it on the card.

@@ -117,6 +117,57 @@ def test_shipped_codex_worker_env_is_credential_free_and_never_in_an_image():
     assert "**/.env" in sage_ignore and ".env" in worker_ignore
 
 
+@pytest.mark.parametrize("sync", ["working_tree", "published"])
+@pytest.mark.parametrize("first_deploy", [True, False])
+def test_a_deploy_keeps_the_operators_uploads_and_never_copies_the_developers(deployment, tmp_path, monkeypatch, sync,
+                                                                              first_deploy):
+    """Files in `uploads/` belong to one deployment. A deploy deletes none, brings none along from the developer's own
+    folder, and leaves an empty folder where there was none so an operator has somewhere to put a file."""
+    import shutil
+
+    if shutil.which("rsync") is None:
+        pytest.skip("rsync is not installed")
+    developer, image, installed = tmp_path / "developer", tmp_path / "image", tmp_path / "installed"
+    for source in (developer, image):
+        (source / "ai" / "uploads").mkdir(parents=True)
+        (source / "ai" / "uploads" / "code.py").write_text("code")
+        (source / "uploads").mkdir()
+        (source / "uploads" / ".keep").write_text("")
+    (developer / "uploads" / "client-review").mkdir()
+    (developer / "uploads" / "client-review" / "findings.json").write_text("another engagement")
+    installed.mkdir()
+    if not first_deploy:
+        (installed / "uploads" / "review").mkdir(parents=True)
+        (installed / "uploads" / "review" / "findings.json").write_text("this engagement")
+        (installed / "uploads" / "notes.txt").write_text("notes")
+    monkeypatch.setattr(deployment, "_payload_source_dir", lambda: developer)
+    monkeypatch.setattr(deployment, "_installed_service_dir", lambda: installed)
+
+    result = deployment._sync_into_mythic() if sync == "working_tree" else deployment._sync_published_code(image)
+
+    assert result["returncode"] == 0, result
+    kept = {str(path.relative_to(installed / "uploads")): path.read_text()
+            for path in (installed / "uploads").rglob("*") if path.is_file()}
+    assert kept == ({} if first_deploy else {"review/findings.json": "this engagement", "notes.txt": "notes"})
+    assert (installed / "uploads").is_dir()
+    assert (installed / "ai" / "uploads" / "code.py").exists(), "only the top-level folder is the operator's"
+
+
+def test_operator_uploads_are_never_committed_or_put_in_an_image():
+    """Git's own answer for a file in the folder, and the image's ignore rule beside the one for `tools/`."""
+    import subprocess
+
+    if not (REPO_ROOT / ".git").exists():
+        pytest.skip("not a Git checkout")
+    folder = "Payload_Type/sage/uploads/"
+    names = [folder + "findings.json", folder + "client-review/findings.json", folder + ".keep"]
+    ignored = subprocess.run(["git", "check-ignore", "--no-index", *names], cwd=REPO_ROOT, capture_output=True,
+                             text=True).stdout.splitlines()
+    assert ignored == names[:2]
+    lines = (REPO_ROOT / "Payload_Type" / "sage" / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "uploads/*" in lines and "!uploads/.keep" in lines
+
+
 def test_a_code_sync_keeps_the_operators_skills_and_refreshes_the_shipped_readme(deployment, tmp_path: Path):
     """Operator skills are operator-owned like `.env`: a real `rsync -a --delete` with the sync's own excludes keeps
     every package, signature, trust list and review record in the installed `skills/` folder."""
