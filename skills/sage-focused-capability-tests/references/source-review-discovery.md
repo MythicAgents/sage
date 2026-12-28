@@ -61,11 +61,12 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
 
 ## Preparation lessons
 
-- A completed native interaction failed the output check because `REQUEST_SNAPSHOT_QUERY`
+- A completed native interaction failed the output check because `REQUEST_QUERY`
   omitted `chat_message.tool_output`, which `task_result_readers.transport_holds` compares.
   A completed card and its preview did not supply that separate field. A direct native read
   confirmed all 1,368 stored characters matched the task response exactly. Exercise the
-  collector's actual projection through its consumer before freezing; fixtures containing
+  collector's actual projection through its consumer before freezing; run
+  `skills/sage-live-runner/tests/test_native_chat_task_output.py`. Fixtures containing
   an uncollected field cannot establish this boundary. Preserve the failed checker artifact
   and supplemental evidence separately. Cost: one false-negative check after seven calls.
 - Call and token limits jointly bound in-flight cost. The existing

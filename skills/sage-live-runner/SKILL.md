@@ -87,6 +87,11 @@ The default export is a private, manifested file under `.sage_history/<year>/<mo
 Use `--output <path>` only for an explicitly temporary or externally managed copy. The export is intentionally
 operator-sensitive and is not the allowlisted evaluator projection.
 Export fails closed unless the request, channel, and every returned message carry one consistent request identity.
+Snapshots collect `chat_message.tool_output` separately from card metadata and previews. Before using a
+snapshot in an output check, execute its actual GraphQL projection over recorded rows and pass the result
+through the real consumer (`tests/test_native_chat_task_output.py`). Handcrafted responses once supplied
+a field the query omitted, causing a false-negative after seven paid model calls. Full output and preview
+are distinct; a matching preview cannot replace missing or different stored output.
 
 ## Supervised Canary
 

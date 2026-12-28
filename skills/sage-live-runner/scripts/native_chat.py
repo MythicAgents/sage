@@ -283,6 +283,7 @@ query SageChatRequest($requestId: Int!) {
     sender_display_name
     message
     metadata
+    tool_output
     edited
     deleted
     status
