@@ -63,6 +63,10 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
 
 ## Preparation lessons
 
+- Unattended local database readiness reads must use the deployment's configured authentication
+  and disable password prompting. A local socket does not imply peer authentication. Keep secret
+  values in the database process's environment, out of command arguments and captured output.
+  Cost: one failed read-only activity check before CI; no database or authentication settings changed.
 - A completed native interaction failed the output check because `REQUEST_QUERY`
   omitted `chat_message.tool_output`, which `task_result_readers.transport_holds` compares.
   A completed card and its preview did not supply that separate field. A direct native read

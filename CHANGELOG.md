@@ -9,6 +9,9 @@ between minor releases.
 
 ### Added
 
+- **Burp Suite reference.** Sage's TTP library now explains Burp and reburp interfaces, timeout
+  layers, polling latency, response evidence, and edition and cancellation limitations. This
+  adds reference knowledge; it does not add a Burp executor or change execution authority.
 - **Operator skills.** Put [Agent Skills](https://agentskills.io/specification) packages in the `skills/` folder of
   Sage's service directory (`/Mythic/skills` in the container), one folder per skill with a `SKILL.md` that has a
   `name` and a `description`; `SAGE_SKILLS_DIR` names other folders instead (comma-separated; each folder's name is
