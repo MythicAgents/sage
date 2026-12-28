@@ -251,6 +251,31 @@ class ChannelGoal:
         return self.kind != "cleared"
 
 
+@dataclass(frozen=True)
+class ChannelReport:
+    """One recorded choice of a chat's source-review report. ``kind == "cleared"``: the chat has none."""
+
+    id: int
+    operation_uuid: str
+    channel_id: int
+    kind: str
+    name: str
+    report_file_uuid: str
+    report_sha256: str
+    manifest_file_uuid: str
+    manifest_sha256: str
+    scan_id: str
+    source_revision: str
+    card_message_id: int
+    actor: str
+    request_id: str
+    recorded_at: str
+
+    @property
+    def active(self) -> bool:
+        return self.kind == "chosen"
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -443,6 +468,34 @@ _SCHEMA = (
         BEGIN SELECT RAISE(ABORT, 'channel_goals is append-only'); END""",
     """CREATE TRIGGER IF NOT EXISTS channel_goals_append_only_delete BEFORE DELETE ON channel_goals
         BEGIN SELECT RAISE(ABORT, 'channel_goals is append-only'); END""",
+    # The source-review report the operator chose for a chat (`/uploads`), by its Mythic file and hash; never its text.
+    # Not a goal: it grants nothing. Keyed by Mythic's operation UUID, which a Mythic reset never reuses.
+    # Append-only: the newest row is the chat's current choice. One row per answered card.
+    """CREATE TABLE IF NOT EXISTS channel_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_uuid TEXT NOT NULL CHECK (operation_uuid <> ''),
+        channel_id INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('chosen', 'cleared')),
+        name TEXT NOT NULL DEFAULT '',
+        report_file_uuid TEXT NOT NULL DEFAULT '',
+        report_sha256 TEXT NOT NULL DEFAULT '',
+        manifest_file_uuid TEXT NOT NULL DEFAULT '',
+        manifest_sha256 TEXT NOT NULL DEFAULT '',
+        scan_id TEXT NOT NULL DEFAULT '',
+        source_revision TEXT NOT NULL DEFAULT '',
+        card_message_id INTEGER NOT NULL DEFAULT 0,
+        actor TEXT NOT NULL DEFAULT '',
+        request_id TEXT NOT NULL DEFAULT '',
+        recorded_at TEXT NOT NULL,
+        CHECK ((kind = 'chosen') = (report_file_uuid <> '' AND report_sha256 <> ''))
+    )""",
+    "CREATE INDEX IF NOT EXISTS channel_reports_channel ON channel_reports(operation_uuid, channel_id, id)",
+    """CREATE UNIQUE INDEX IF NOT EXISTS channel_reports_card
+        ON channel_reports(operation_uuid, channel_id, card_message_id) WHERE card_message_id > 0""",
+    """CREATE TRIGGER IF NOT EXISTS channel_reports_append_only_update BEFORE UPDATE ON channel_reports
+        BEGIN SELECT RAISE(ABORT, 'channel_reports is append-only'); END""",
+    """CREATE TRIGGER IF NOT EXISTS channel_reports_append_only_delete BEFORE DELETE ON channel_reports
+        BEGIN SELECT RAISE(ABORT, 'channel_reports is append-only'); END""",
     # A callback's filesystem context (callback_context.py): the newest admitted mount table read on the callback
     # (task_display_id names the Mythic task) and the newest operator label of its host root. Context, never an ESL
     # row; append-only, keyed by the store operation (one Mythic operation lifetime) and callback display id.
@@ -1239,6 +1292,55 @@ class EngagementStore:
             ).fetchall()
         return [_goal_from_row(row) for row in rows]
 
+    # ── channel source-review reports ─────────────────────────────────────────────────────
+    def record_channel_report(
+        self,
+        operation_uuid: str,
+        channel_id: int,
+        *,
+        kind: str,
+        name: str = "",
+        report_file_uuid: str = "",
+        report_sha256: str = "",
+        manifest_file_uuid: str = "",
+        manifest_sha256: str = "",
+        scan_id: str = "",
+        source_revision: str = "",
+        card_message_id: int = 0,
+        actor: str = "",
+        request_id: str = "",
+    ) -> bool:
+        """Append one report choice. ``False`` when this answered card already recorded its choice."""
+        chosen = bool(report_file_uuid and report_sha256)
+        if not operation_uuid or kind not in {"chosen", "cleared"} or (kind == "chosen") != chosen:
+            raise ValueError(f"unsupported channel report record {kind!r}")
+        with self._transaction(write=True) as connection:
+            if card_message_id and connection.execute(
+                "SELECT 1 FROM channel_reports WHERE operation_uuid = ? AND channel_id = ? AND card_message_id = ?",
+                (operation_uuid, int(channel_id), int(card_message_id)),
+            ).fetchone() is not None:
+                return False
+            connection.execute(
+                "INSERT INTO channel_reports (operation_uuid, channel_id, kind, name, report_file_uuid, "
+                "report_sha256, manifest_file_uuid, manifest_sha256, scan_id, source_revision, card_message_id, "
+                "actor, request_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (operation_uuid, int(channel_id), kind, name, report_file_uuid, report_sha256, manifest_file_uuid,
+                 manifest_sha256, scan_id, source_revision, int(card_message_id), actor, request_id, now_iso()),
+            )
+        return True
+
+    def channel_report(self, operation_uuid: str, channel_id: int) -> ChannelReport | None:
+        """The chat's newest report entry (possibly ``cleared``), or ``None`` when it never had one."""
+        if not self.path.exists():
+            return None
+        with self._transaction(write=False) as connection:
+            if not _has_table(connection, "channel_reports"):
+                return None
+            row = connection.execute(
+                "SELECT * FROM channel_reports WHERE operation_uuid = ? AND channel_id = ? ORDER BY id DESC LIMIT 1",
+                (operation_uuid, int(channel_id)),
+            ).fetchone()
+        return ChannelReport(**dict(row)) if row is not None else None
 
     def record_callback_context(
         self,

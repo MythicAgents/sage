@@ -1,21 +1,27 @@
-"""Read-only inventory of the operator's ``tools/`` drop zone.
+"""Read-only inventory of the operator's ``tools/`` and ``uploads/`` folders.
 
-Lists what the operator staged so planning can use it: each file's hashes, its type and architecture read
-from the file header (never from the extension alone, and never by running it), the TTPs that document it,
+For ``tools/``, lists what the operator staged so planning can use it: each file's hashes, its type and architecture
+read from the file header (never from the extension alone, and never by running it), the TTPs that document it,
 and whether Mythic's file store already holds the same bytes. A staged file grants no authority; uploading
 and tasking stay on the guarded path.
 
+For ``uploads/``, lists the files the operator may pick with ``/uploads``. No model tool reads that folder.
+
 Pure functions apart from reading files; the Mythic file rows are passed in by the caller. Never raises
-from the public helpers.
+from the public helpers, except ``read_upload``.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import struct
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Iterable
+
+UPLOADS_DIR = Path(__file__).resolve().parents[2] / "uploads"
 
 KIND_DOTNET = ".net-assembly"
 KIND_NATIVE = "native-exe"
@@ -238,6 +244,59 @@ def _hashes(path: Path, size: int, mtime_ns: int) -> dict[str, Any]:
     return result
 
 
+def _visible(folder: Path) -> list[Path]:
+    """What ``folder`` holds by name, without dotfiles and symlinks."""
+    return [path for path in sorted(folder.iterdir(), key=lambda p: p.name.casefold())
+            if not path.name.startswith(".") and not path.is_symlink()]
+
+
+def _upload_paths(uploads_dir: Path) -> Iterator[Path]:
+    """The plain files at the top of ``uploads_dir`` and in the folders directly inside it."""
+    for path in _visible(uploads_dir):
+        if path.is_file():
+            yield path
+        elif path.is_dir():
+            try:
+                yield from (inner for inner in _visible(path) if inner.is_file())
+            except OSError:
+                continue
+
+
+def scan_uploads(uploads_dir: Path) -> dict[str, Any]:
+    """Inventory ``uploads_dir`` one folder deep. ``name`` is the path inside it, such as ``acme/findings.json``."""
+    if uploads_dir.is_symlink() or not uploads_dir.is_dir():
+        return {"present": False, "files": [], "truncated": False}
+    entries: list[dict[str, Any]] = []
+    for path in _upload_paths(uploads_dir):
+        if len(entries) >= MAX_FILES:
+            return {"present": True, "files": entries, "truncated": True}
+        name = path.relative_to(uploads_dir).as_posix()
+        entry: dict[str, Any] = {"name": name, "filename": path.name}
+        try:
+            name.encode("utf-8")
+            stat = path.stat()
+            facts = _hashes(path, stat.st_size, stat.st_mtime_ns)
+        except UnicodeEncodeError:
+            continue
+        except OSError as exc:
+            entries.append({**entry, "error": str(exc)})
+            continue
+        entries.append({**entry, "size": stat.st_size, "modified": stat.st_mtime, "sha256": facts["sha256"],
+                        "_md5": facts["md5"], "_sha1": facts["sha1"]})
+    return {"present": True, "files": entries, "truncated": False}
+
+
+def read_upload(uploads_dir: Path, name: str) -> bytes | None:
+    """The current bytes of a file that a new scan of ``uploads_dir`` lists under exactly this name, else ``None``."""
+    for path in _upload_paths(uploads_dir) if uploads_dir.is_dir() and not uploads_dir.is_symlink() else ():
+        if path.relative_to(uploads_dir).as_posix() != name:
+            continue
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
+            data = handle.read(MAX_HASH_BYTES + 1)
+        return data if len(data) <= MAX_HASH_BYTES else None
+    return None
+
+
 def scan(tools_dir: Path, ttps: Iterable[tuple[str, dict[str, Any], Any]]) -> dict[str, Any]:
     """Inventory the top level of ``tools_dir``: plain files only, skipping dotfiles and symlinks."""
     index = ttp_binary_index(ttps)
@@ -245,8 +304,8 @@ def scan(tools_dir: Path, ttps: Iterable[tuple[str, dict[str, Any], Any]]) -> di
         return {"tools_dir_present": False, "files": [], "truncated": False}
     entries: list[dict[str, Any]] = []
     truncated = False
-    for path in sorted(tools_dir.iterdir(), key=lambda p: p.name.casefold()):
-        if path.name.startswith(".") or path.is_symlink() or not path.is_file():
+    for path in _visible(tools_dir):
+        if not path.is_file():
             continue
         if len(entries) >= MAX_FILES:
             truncated = True

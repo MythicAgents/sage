@@ -218,13 +218,16 @@ async def _default_execute_query(
 
 
 async def _default_download_result(
-    client: Any, file_uuid: str, max_bytes: int
+    client: Any, file_uuid: str, max_bytes: int, *, uncompressed: bool = False
 ) -> FileDownloadResult:
     """Fetch only a Mythic response with a known, in-bound exact length.
 
     The public Mythic helper buffers the complete body before returning, which
     cannot enforce this boundary.  This stays on the same authenticated Mythic
     control-plane endpoint but refuses unknown/oversize lengths before reading.
+
+    ``uncompressed`` asks Mythic's nginx not to compress the file. It compresses
+    JSON and text for a client that accepts it, and then sends no length.
     """
     import aiohttp
     from mythic import mythic_utilities
@@ -233,7 +236,8 @@ async def _default_download_result(
     async with aiohttp.ClientSession() as session:
         async with session.get(
             url,
-            headers=mythic_utilities.get_headers(client),
+            headers={**mythic_utilities.get_headers(client),
+                     **({"Accept-Encoding": "identity"} if uncompressed else {})},
             ssl=False,
         ) as response:
             response.raise_for_status()

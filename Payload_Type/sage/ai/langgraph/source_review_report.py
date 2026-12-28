@@ -45,6 +45,8 @@ class ReportFormatError(ValueError):
 
 @dataclass(frozen=True)
 class Report:
+    """A parsed ``findings.json``, with the hash of the bytes it came from."""
+
     scan_id: str
     sha256: str
     findings: tuple[dict[str, Any], ...]
@@ -58,6 +60,8 @@ class Report:
 
 @dataclass(frozen=True)
 class Manifest:
+    """What a ``scan-manifest.json`` says about the source that was scanned and the files the scan wrote."""
+
     scan_id: str
     artifact_hashes: frozenset[str]
     revision: str = ""
@@ -65,6 +69,10 @@ class Manifest:
     producer: str = ""
     limitations: tuple[str, ...] = ()
     runtime_status: str = ""
+
+    def names(self, report: Report) -> bool:
+        """Whether this manifest is from the report's scan and lists the report's exact bytes."""
+        return self.scan_id == report.scan_id and report.sha256 in self.artifact_hashes
 
 
 @dataclass(frozen=True)
@@ -119,6 +127,7 @@ def _object(value: Any) -> dict[str, Any]:
 
 
 def parse_report(data: bytes) -> Report:
+    """The report in these bytes, or ``ReportFormatError`` when they are not one Sage can cite by ID."""
     value = load_document(data, REPORT_KIND)
     scan_id = _identity(value.get("scanId"), "scan ID")
     rows = value.get("findings")
@@ -133,6 +142,7 @@ def parse_report(data: bytes) -> Report:
 
 
 def parse_manifest(data: bytes) -> Manifest:
+    """The scan manifest in these bytes, or ``ReportFormatError``."""
     scan = load_document(data, MANIFEST_KIND).get("scan")
     if not isinstance(scan, dict):
         raise ReportFormatError("scan must be an object")
@@ -153,19 +163,20 @@ def parse_manifest(data: bytes) -> Manifest:
 
 def classify(data: bytes) -> Report | Manifest | None:
     """The report or manifest in ``data``, recognized by its content; ``None`` for any other file."""
-    for parse in (parse_report, parse_manifest):
-        try:
-            return parse(data)
-        except ReportFormatError:
-            continue
-    return None
+    try:
+        kind = _load(data).get("documentType")
+        if kind == REPORT_KIND:
+            return parse_report(data)
+        return parse_manifest(data) if kind == MANIFEST_KIND else None
+    except ReportFormatError:
+        return None
 
 
 def pair(report: Report, manifests: Iterable[Manifest]) -> Source:
     """The source identity from the manifest that names this report's exact bytes."""
     offered = list(manifests)
     same_scan = [item for item in offered if item.scan_id == report.scan_id]
-    named = [item for item in same_scan if report.sha256 in item.artifact_hashes]
+    named = [item for item in same_scan if item.names(report)]
     if not offered:
         return Source(reason="no scan-manifest.json was found for this report")
     if not same_scan:
@@ -223,7 +234,7 @@ def locations(finding: dict[str, Any]) -> list[str]:
 # --- quoting ------------------------------------------------------------------------------------------------------------
 
 def quoted(value: Any, limit: int | None = None) -> str:
-    """``value`` as JSON that cannot form a tag. A string over ``limit`` quoted characters is cut and ends in …"""
+    """``value`` as JSON that cannot form a tag. A string over ``limit`` quoted characters is cut."""
     def dump(item: Any) -> str:
         return (json.dumps(item, ensure_ascii=True, sort_keys=True)
                 .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))

@@ -21,6 +21,10 @@ class _NoModelChat(HeadlessSageChat):
     async def handle_watcher_command(self, request, argument):
         return "routed:watcher"
 
+    async def handle_uploads(self, request, model, argument=""):
+        assert model is None
+        return "routed:uploads"
+
     async def handle_model_command(self, request, model, argument):
         assert model is None
         return "routed:model"
@@ -54,6 +58,7 @@ _DECLARED_DISPATCH_SCENARIOS = [
     ("list", "_handle_list"),
     ("tools", "render_tool_inventory"),
     ("skills", "render_skills_status"),
+    ("uploads", None),
     ("mode", "_handle_mode"),
     ("goal", "handle_goal_command"),
     ("model", None),

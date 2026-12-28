@@ -8,8 +8,8 @@ import json
 import re
 
 import pytest
-
 from ai.langgraph import source_review_report as review
+
 from tests import source_review_fixtures as sample
 
 OPEN, CLOSE = f"<{review.BLOCK}>", f"</{review.BLOCK}>"

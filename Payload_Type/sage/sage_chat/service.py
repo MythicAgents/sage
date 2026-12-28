@@ -143,6 +143,7 @@ from .session import (
 )
 from .skill_command import is_skill_command, resolve_skill_command
 from .slash import handle_slash, looks_like_tool_inventory_prompt, render_tool_inventory
+from . import source_review_uploads as uploads
 from .streaming import ChatStreamEmitter
 from .watcher_control import WatcherControlBoundaryError
 from .watcher_graph import build_watcher_graph, render_watcher_explanation
@@ -744,6 +745,61 @@ class SageChat(Chat):
         except Exception as exc:
             logger.warning("Identity report unavailable (%s)", type(exc).__name__)
             return unavailable
+
+    @staticmethod
+    async def _next_turn_mode(request: ChatRequest, model: Any | None) -> str:
+        """The mode this chat's next request would run in, read without building its session.
+
+        A `/mode` override holds only for the settings it was set under. When the settings changed since, ``auto``
+        on either side wins, so a caller that refuses auto never admits it on a guess.
+        """
+        kwargs = build_model_kwargs(request)
+        if model is not None:
+            override = str(getattr(model, "mode", "") or "")
+            base = str(getattr(model, "_chat_request_config_signature", "") or "")
+        else:
+            record = await load_channel_session_record(int(request.OperationID), int(request.ChannelID)) or {}
+            override = str(record.get("mode_override") or "")
+            base = str(record.get("mode_override_base_signature") or "")
+        configured = str(kwargs["mode"])
+        if override and base == _model_config_signature(kwargs, _bloodhound_env_or_empty(request)):
+            return override
+        return "auto" if "auto" in (override, configured) else configured
+
+    async def handle_uploads(self, request: ChatRequest, model: Any | None, argument: str = "") -> str | None:
+        """`/uploads`, or the answer to its card: the text that ends the request, or ``None`` once a card is open."""
+        operation_uuid = str(request._sage_operation_uuid)  # verified for every request before a command runs
+        try:
+            mode = await self._next_turn_mode(request, model)
+        except Exception as exc:
+            logger.warning("`/uploads` could not read the chat's mode (%s)", type(exc).__name__)
+            return uploads.MODE_UNREADABLE
+        if mode not in {"conversation", "supervised"}:
+            return uploads.MODE_REFUSAL
+        answering = uploads.card_binding_of(request) is not None
+        text = " ".join(argument.split())
+        picked = uploads.picked_file(request, operation_uuid) if answering else {}
+        if isinstance(picked, str):
+            return picked
+        if not answering and text.casefold() == "clear":
+            return uploads.clear_report(request, operation_uuid)
+        from ai.langgraph.mythic_tools import MythicTools
+        tools = MythicTools(operation_id=request.OperationID, channel_id=request.ChannelID,
+                            apitoken_id=request.APITokenID)
+        try:
+            await tools.login()
+        except Exception as exc:
+            logger.warning("`/uploads` could not log in to Mythic (%s)", type(exc).__name__)
+        if tools.client is None:
+            return uploads.NO_MYTHIC
+        if answering:
+            pursues_goal = mode == "supervised" and current_request_goal(request) is not None
+            return await uploads.answer_upload_card(tools, request, operation_uuid, picked, pursues_goal=pursues_goal)
+        card = await uploads.upload_card(tools, request, operation_uuid, text)
+        if isinstance(card, str):
+            return card
+        await self.send_single_choice_request(request, **card, response_key=f"uploads:{request.RequestID}")
+        return None
 
     async def handle_ghostwriter_report(self, request: ChatRequest, model: Any | None, *,
                                         check: bool = False) -> str:
@@ -2860,7 +2916,8 @@ class SageChat(Chat):
             entry_slash = str(getattr(getattr(request, "SlashCommand", None), "Name", "") or "").lower().lstrip("/")
             model_free = (
                 (entry_slash == "state" and not str(getattr(request.SlashCommand, "Argument", "") or "").strip())
-                or entry_slash in {"report", "tools", "skills", "acp", "goal"}
+                or entry_slash in {"report", "tools", "skills", "acp", "goal", "uploads"}
+                or uploads.card_binding_of(request) is not None
                 or (not entry_slash and getattr(request, "SlashCommand", None) is None
                     and looks_like_tool_inventory_prompt(prompt))
             )
@@ -2994,6 +3051,17 @@ class SageChat(Chat):
                     complete_request=False,
                     metadata={},
                 )
+            # `/uploads` and the answer to its card, before any restore: neither needs a model, and the card's answer
+            # must never reach the approval path, which would end it as an inactive approval.
+            if entry_slash == "uploads" or uploads.card_binding_of(request) is not None:
+                reply = await self.handle_uploads(
+                    request, existing_at_entry, str(getattr(slash, "Argument", "") or ""))
+                if reply is not None:
+                    await self.send_complete(request, f"uploads:{request.RequestID}:reply", content=reply,
+                                             complete_request=True)
+                if first_channel_claim and existing_at_entry is None:
+                    await self._mark_if_never_built(request)
+                return None
             # Set only when this request restored the session: a resume the restored graph refused,
             # and the paused calls (fingerprint -> tool_call_id) it will resume.
             restored_refusal = ""

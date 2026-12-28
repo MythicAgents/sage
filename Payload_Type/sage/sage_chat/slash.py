@@ -72,6 +72,13 @@ SAGE_SLASH_COMMANDS = [
         Description="List Sage's Mythic tool functions (/tools) or the binaries staged in its tools/ folder (/tools staged).",
     ),
     ChatSlashCommandDefinition(
+        Name="uploads",
+        Description=(
+            "Choose a source-review report for this chat, or upload a file from Sage's uploads/ folder to Mythic: "
+            "/uploads | /uploads <text> (filter by name) | /uploads clear (stop using the report)."
+        ),
+    ),
+    ChatSlashCommandDefinition(
         Name="skills",
         Description="Show the operator-added skills a new chat would load, with source, digest, provenance and review: /skills.",
     ),
@@ -1374,7 +1381,7 @@ async def handle_slash(chat: Any, request: ChatRequest, model: Any, response_key
     else:
         text = (
             "Unknown Sage slash command. Available commands: `/findings`, `/watcher`, `/state`, `/callback-root`, "
-            "`/report [identity|ghostwriter [check]]`, `/list`, `/tools`, `/skills`, `/skill <name> <request>`, `/mode`, `/goal`, `/model`, `/stop`, `/mcp`, `/bloodhound`, "
+            "`/report [identity|ghostwriter [check]]`, `/list`, `/tools`, `/uploads`, `/skills`, `/skill <name> <request>`, `/mode`, `/goal`, `/model`, `/stop`, `/mcp`, `/bloodhound`, "
             "`/sandbox`, and `/acp`."
         )
     await chat.send_complete(request, response_key, content=text, complete_request=True)
