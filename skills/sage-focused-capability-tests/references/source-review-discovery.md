@@ -145,6 +145,23 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
   the bound. The timeout's cause remains unproved. Check the SOCKS listener inside the bound server:
   a persistent Docker host-port publication remains after SOCKS stops. Cost: one application request
   and two start/stop tasks; no automatic retry or request engine was created.
+- The proxy caller capped every API wait at 15 seconds, even when its authorized interaction had
+  time left. Burp's `timeout_ms` bounds response reading, not SOCKS setup plus the response. The
+  installed extension reproduced this with synthetic loopback traffic: the old caller timed out,
+  the repaired sender returned the exact body, and the old caller timed out again under the same
+  deadline. Use `scripts/burp_response.py --help` for the maintained one-request sender; pass the
+  existing request JSON and timezone-aware interaction deadline, a new private output file, and
+  an outer process timeout within the authorized bound. It keeps short control-call timeouts,
+  records API errors, and never retries. Client timeout does not cancel the target request.
+  `scripts/burp_response_probe.py --help` describes the isolated installed-consumer regression;
+  it requires explicit retained inputs and refuses an occupied API port. Neither tool grants
+  target authority. The historical range failure's exact latency remains unknown; local response
+  delivery is not a range confirmation. Cost: the earlier inconclusive proxy control and one
+  local reproduction/repair cycle, with no provider calls or new range request.
+  When copying an already-accepted Burp preference into an isolated test profile, retain Java
+  Preferences' XML declaration and DOCTYPE. Omitting the DOCTYPE made Java reject the preference
+  and exit at the EULA prompt; preserving its format fixed one local startup failure without
+  accepting new terms or modifying the installed profile.
 - Match a provider probe to the native invocation, not just its factory. Calling `.stream()` in a
   probe produced a streaming request while native `ainvoke` sent `stream: false`; the custom
   endpoint/client omitted streaming usage, stopping readiness after a paid response. Capture the
