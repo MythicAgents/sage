@@ -168,6 +168,17 @@ report retrieval; workstation lifecycle, scanner/ACP dispatch and inventory inte
   log are insufficient. The return-path cause remains unproved. Preserve the request/reply
   and apply the frozen dependency before attempting stopped-route controls. Cost: one setup
   GET, one failed response check and two SOCKS start/stop tasks; no provider calls or retry.
+  Later diagnosis found a ten-second Burp response timeout over a five-second polling
+  callback. After SOCKS setup, request forwarding and response delivery can each wait for
+  a poll. Budget the response-read timeout for both legs plus overhead, within the existing
+  total deadline. Installed Burp reproduced the empty/status-zero reply with a synthetic
+  polling relay; increasing only that inner timeout returned the full response. A local
+  reproduction is not confirmation of the original route. Preserve poll timing and byte
+  deltas around the request: callback-port counters survive listener restarts and are
+  cumulative. A server EOF on its accepted SOCKS socket identifies the client closing,
+  not the target closing. Inspect the C2 profile's own output reader as well as Docker
+  logs; either can lack historical output. Cost: three local HTTP requests and source/log
+  inspection, with no new target or provider activity.
 - Request-engine routes appeared in the extension schema, but empty engine creation returned
   500 on Community. Montoya's `createRequestEngine` is Professional-only. Establish actual
   engine support with no queued requests before a cancellation check; if unavailable, record
