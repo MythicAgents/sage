@@ -8,6 +8,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import logging
 import sqlite3
 
 import pytest
@@ -15,6 +16,8 @@ import sage_chat.service as service
 import sage_chat.session as chat_session
 from ai.langgraph import staged_tools
 from ai.langgraph.engagement_store import EngagementStore
+from ai.langgraph.logging_fix import install_mythic_client_log_guard
+from mythic import mythic_classes
 from mythic_container import ChatBase
 from sage_chat import source_review_uploads as uploads
 from sage_chat.headless import HEADLESS_OPERATION_UUID, HeadlessSageChat, build_chat_request
@@ -41,6 +44,11 @@ class _NoModelChat(HeadlessSageChat):
 def _own_database_and_folder(monkeypatch, tmp_path):
     monkeypatch.setattr(chat_session, "_CHANNEL_MARKER_DB_PATH", str(tmp_path / "sage.db"))
     monkeypatch.setattr(staged_tools, "UPLOADS_DIR", tmp_path / "uploads")
+    # Log in as the service does, with its log guard. Otherwise each login leaves a handler on the shared `mythic`
+    # logger, and every later test in this process has its log lines written once more per login.
+    monkeypatch.setattr(mythic_classes.Mythic, "__init__", mythic_classes.Mythic.__init__)
+    monkeypatch.setattr(logging.getLogger("mythic"), "level", logging.getLogger("mythic").level)
+    install_mythic_client_log_guard()
     (tmp_path / "uploads").mkdir()
     uploads.forget_read_files()
     asyncio.run(chat_session.remove_session(str(CHANNEL)))

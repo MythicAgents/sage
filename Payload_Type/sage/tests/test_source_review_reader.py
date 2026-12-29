@@ -6,7 +6,6 @@ not whether a model would make it.
 """
 
 import asyncio
-import gc
 import json
 
 import pytest
@@ -45,17 +44,6 @@ NAME = review.READER_TOOL
 OPEN, CLOSE = f"<{review.BLOCK}>", f"</{review.BLOCK}>"
 REPORT = sample.report(10)
 MANIFEST = sample.manifest(REPORT)
-
-
-@pytest.fixture(autouse=True)
-def _release_built_graphs():
-    """Free each test's agent graphs at once.
-
-    A graph is a reference cycle of about 25 MB. Left to Python's own collection, this file grows a suite worker by about
-    700 MB, and the process does not give that memory back.
-    """
-    yield
-    gc.collect()
 
 
 def _chosen(data=REPORT, manifests=(MANIFEST,), name="acme/findings.json"):
