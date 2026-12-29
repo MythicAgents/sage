@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import threading
 import unicodedata
 from collections import OrderedDict
@@ -25,7 +26,6 @@ from ai.langgraph import source_review_report as review
 from ai.langgraph import staged_tools
 from ai.langgraph.engagement_ledger import _code
 from ai.langgraph.engagement_store import EngagementStore
-from ai.langgraph.ghostwriter_tools import _escape_like
 from ai.langgraph.source_review_tools import ChosenReport
 from mythic import mythic
 from mythic_container.ChatBase import ChatRequest
@@ -155,8 +155,10 @@ async def _mythic_files(client: Any, rows: Sequence[dict[str, Any]], *, fresh: b
 
 
 async def _json_rows(client: Any, operation_id: int, text: str, limit: int) -> list[dict[str, Any]]:
+    # The same escape as Ghostwriter's search. Importing it from there would load this package from inside itself.
+    literal = re.sub(r"([\\%_])", r"\\\1", text)
     answer = await mythic.execute_custom_query(client, _JSON_FILES, variables={
-        "op": operation_id, "max": review.MAX_REPORT_BYTES, "text": f"%{_escape_like(text)}%", "limit": limit})
+        "op": operation_id, "max": review.MAX_REPORT_BYTES, "text": f"%{literal}%", "limit": limit})
     return list(answer["filemeta"])
 
 

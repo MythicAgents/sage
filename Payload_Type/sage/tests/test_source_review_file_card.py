@@ -10,6 +10,9 @@ import hashlib
 import json
 import logging
 import sqlite3
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 import sage_chat.service as service
@@ -33,6 +36,13 @@ MANIFEST = sample.manifest(REPORT)
 
 def _sha(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+def test_the_chat_package_loads_after_a_tool_module_that_uses_it():
+    """Ghostwriter's tools import ``sage_chat``. A fresh process, because this one has loaded both already."""
+    done = subprocess.run([sys.executable, "-c", "import ai.langgraph.ghostwriter_tools"], capture_output=True, text=True,
+                          cwd=Path(service.__file__).parents[1], timeout=120, check=False)
+    assert done.returncode == 0, done.stderr[-600:]
 
 
 class _NoModelChat(HeadlessSageChat):
