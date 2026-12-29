@@ -1,7 +1,7 @@
 """`/uploads`: the file card, its answer and the chat's stored report, through the real ``chat()`` handler.
 
-Only Mythic is replaced, by a local HTTP server (``source_review_mythic``). Card answers are synthetic: their shape
-follows Mythic's ``chat_update_webhook.go`` for a single-choice card, because no recording of this card exists yet.
+Only Mythic is replaced, by a local HTTP server (``source_review_mythic``). Recorded card echoes retain Mythic's
+map/array order with synthetic identities and bytes; other answers are labelled synthetic boundary probes.
 """
 
 import asyncio
@@ -12,6 +12,7 @@ import logging
 import sqlite3
 import subprocess
 import sys
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -110,6 +111,23 @@ def _answer(card, choice_id="", *, action="select", message_id=9001, request_id=
     request.InputResponse = ChatBase.ChatInputResponse(
         action=action, response="", choice=choice, input_request_message_id=message_id, input_request=echo,
         resolved_by_operator_id=3, resolved_by="offline operator", resolved_at=resolved["resolved_at"])
+    return request
+
+
+def _recorded_answer(card, source, choice_id, **options):
+    """Recorded SDK echo, rebound to this test's local files and request; its object/array order is unchanged."""
+    fixture = json.loads((Path(__file__).parent / "fixtures/model_input_boundaries/source_review_transport.json")
+                         .read_text())
+    echo = fixture["cards"][source]
+    request = _answer(card, choice_id, **options)
+    bound = request.InputResponse.InputRequest
+    file_order = list(echo["data"][uploads.CARD_KEY]["files"])
+    choice_order = [item["id"] for item in echo["choices"]]
+    echo.update(bound)
+    echo["choices"] = [next(item for item in bound["choices"] if item["id"] == key) for key in choice_order]
+    files = bound["data"][uploads.CARD_KEY]["files"]
+    echo["data"][uploads.CARD_KEY]["files"] = {key: files[key] for key in file_order}
+    request.InputResponse = ChatBase.ChatInputResponse(**echo["response"], input_request=echo)
     return request
 
 
@@ -374,12 +392,20 @@ _TAMPERED = {
     "another operation": lambda card, answer: _binding(card).update(operation_uuid="another"),
     "another title": lambda card, answer: card.update(title="Approve this action"),
     "a choice added": lambda card, answer: card["choices"].insert(0, {"id": "folder-9", "label": "x"}),
+    "a duplicate choice": lambda card, answer: card["choices"].append(dict(card["choices"][0])),
+    "a missing choice": lambda card, answer: card["choices"].pop(0),
+    "a duplicate cancel": lambda card, answer: card["choices"].append(dict(card["choices"][-1])),
+    "a missing cancel": lambda card, answer: card["choices"].pop(),
+    "a nonobject choice": lambda card, answer: card["choices"].append("folder-1"),
+    "a nonstring choice id": lambda card, answer: card["choices"][0].update(id=[]),
+    "a cancel file": lambda card, answer: _binding(card)["files"].update(cancel={"name": "Cancel"}),
     "a relabelled choice": lambda card, answer: card["choices"][0].update(label="harmless.txt"),
     "still pending": lambda card, answer: card.update(status="pending"),
     "no resolver": lambda card, answer: setattr(answer, "ResolvedByOperatorID", 0),
     "no message": lambda card, answer: setattr(answer, "InputRequestMessageID", 0),
     "another message": lambda card, answer: setattr(answer, "InputRequestMessageID", 9002),
     "an unknown choice": lambda card, answer: setattr(answer, "Choice", {"id": "folder-7"}),
+    "a malformed selected id": lambda card, answer: setattr(answer, "Choice", {"id": []}),
     "a path out of the folder": lambda card, answer: _binding(card)["files"]["folder-1"].update(
         name="../outside.json"),
 }
@@ -423,6 +449,31 @@ def test_a_folder_file_that_changed_after_the_card_uploads_nothing(monkeypatch, 
 
 
 # --- picking a Mythic report ----------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("source, order", [
+    (source, order) for source, keys in (("folder", ("folder-1", "folder-2")),
+                                        ("mythic", ("mythic-1", "folder-1", "folder-2")))
+    for order in permutations(keys)
+])
+def test_recorded_card_accepts_every_file_mapping_order(monkeypatch, folder, source, order):
+    _put(folder, "review/findings.json", REPORT)
+    _put(folder, "review/scan-manifest.json", MANIFEST)
+
+    async def steps(mythic):
+        if source == "mythic":
+            mythic.add("scan-manifest.json", MANIFEST)
+            mythic.add("findings.json", REPORT)
+        card = await _open_card()
+        request = _recorded_answer(card, source, f"{source}-1")
+        binding = _binding(request.InputResponse.InputRequest)
+        binding["files"] = {key: binding["files"][key] for key in order}
+        chat = await _send(request)
+        return chat, mythic
+
+    chat, mythic = _run(monkeypatch, steps)
+    assert "This chat now uses the report" in _final(chat)
+    assert _stored().report_sha256 == _sha(REPORT)
+    assert len(mythic.uploads) == (2 if source == "folder" else 0)
 
 def test_picking_a_mythic_report_adds_no_file_and_pairs_its_manifest(monkeypatch, folder):
     async def steps(mythic):

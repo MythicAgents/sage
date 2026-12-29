@@ -32,6 +32,7 @@ from tests.test_source_review_file_card import (  # noqa: F401
     _choice,
     _command,
     _own_database_and_folder,
+    _recorded_answer,
     folder,
     real_sessions,
 )
@@ -230,6 +231,28 @@ async def _choose(process, name="findings.json", request_id=501, message_id=9001
     await process.chat.chat(_command(request_id=request_id))
     card = _cards(process.chat)[-1]
     await process.chat.chat(_answer(card, _choice(card, name), request_id=request_id, message_id=message_id))
+
+
+@pytest.mark.usefixtures("real_sessions")
+def test_recorded_mixed_pick_reaches_the_next_real_supervisor_and_reader(monkeypatch, folder):  # noqa: F811
+    (folder / "findings.json").write_bytes(REPORT)
+    (folder / "scan-manifest.json").write_bytes(MANIFEST)
+
+    async def steps(mythic):
+        mythic.add("scan-manifest.json", MANIFEST)
+        mythic.add("findings.json", REPORT)
+        process = await _process([READ_3, "Finding finding-003 is in src/module_3.js:13."])
+        await process.chat.chat(_command(mode="supervised"))
+        card = _cards(process.chat)[-1]
+        await process.chat.chat(_recorded_answer(card, "mythic", "mythic-1", mode="supervised"))
+        await process.chat.chat(sessions._request("Explain finding 3.", 502, mode="supervised"))
+        assert mythic.uploads == []
+        return process
+
+    process, offered = _run_chat(monkeypatch, steps)
+    assert NAME in offered[0] and OPEN in _text(process.fake.inputs[0])
+    assert 'Finding ID: "finding-003"' in _text(process.fake.inputs[-1])
+    assert process.effects == []
 
 
 def _run_chat(monkeypatch, steps):

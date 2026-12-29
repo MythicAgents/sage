@@ -361,9 +361,23 @@ def picked_file(request: ChatRequest, operation_uuid: str) -> dict[str, Any] | s
     files = binding.get("files") if binding else None
     if not isinstance(card, dict) or not isinstance(files, dict) or getattr(response, "AdditionalItems", None):
         return NOT_THIS_CARD
-    expected = [*((choice_id, _plain(_object(file).get("name"), _LABEL_CHARS)) for choice_id, file in files.items()),
-                (CANCEL_CHOICE, "Cancel")]
+    expected = {choice_id: _plain(_object(file).get("name"), _LABEL_CHARS) for choice_id, file in files.items()}
+    if CANCEL_CHOICE in expected:
+        return NOT_THIS_CARD
+    expected[CANCEL_CHOICE] = "Cancel"
     choices = card.get("choices")
+    # Mythic stores this object as JSONB. Match each distinct display choice to its own file, never to map order.
+    if not isinstance(choices, list) or len(choices) != len(expected):
+        return NOT_THIS_CARD
+    seen = set()
+    for item in choices:
+        if not isinstance(item, dict):
+            return NOT_THIS_CARD
+        choice_id = item.get("id")
+        if (not isinstance(choice_id, str) or choice_id in seen or choice_id not in expected
+                or item.get("label") != expected[choice_id]):
+            return NOT_THIS_CARD
+        seen.add(choice_id)
     action, choice = getattr(response, "Action", None), getattr(response, "Choice", None)
     message_id, resolver = getattr(response, "InputRequestMessageID", 0), getattr(response, "ResolvedByOperatorID", 0)
     stored = _object(card.get("response"))
@@ -372,8 +386,6 @@ def picked_file(request: ChatRequest, operation_uuid: str) -> dict[str, Any] | s
         != {"request_id": int(request.RequestID), "channel_id": int(request.ChannelID),
             "operation_id": int(request.OperationID), "operation_uuid": operation_uuid}
         or card.get("input_type") != "single_choice" or card.get("title") != CARD_TITLE
-        or not isinstance(choices, list)
-        or [(_object(item).get("id"), _object(item).get("label")) for item in choices] != expected
         or card.get("status") != {"accept": "accepted", "reject": "rejected", "respond": "responded",
                                   "select": "selected"}.get(str(action), "")
         or type(message_id) is not int or message_id <= 0 or type(resolver) is not int or resolver <= 0
@@ -383,7 +395,7 @@ def picked_file(request: ChatRequest, operation_uuid: str) -> dict[str, Any] | s
     chosen = _object(choice).get("id")
     if action != "select" or chosen == CANCEL_CHOICE:
         return CANCELLED
-    return files[chosen] if chosen in files else NOT_THIS_CARD
+    return files[chosen] if isinstance(chosen, str) and chosen in files else NOT_THIS_CARD
 
 
 def _object(value: Any) -> dict[str, Any]:

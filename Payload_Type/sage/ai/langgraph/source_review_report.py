@@ -126,6 +126,13 @@ def _object(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _finding_identity(finding: dict[str, Any]) -> str:
+    identity = _identity(finding.get("findingId"), "finding ID")
+    if finding.get("occurrenceId") is not None:
+        _identity(finding["occurrenceId"], "occurrence ID")
+    return identity
+
+
 def parse_report(data: bytes) -> Report:
     """The report in these bytes, or ``ReportFormatError`` when they are not one Sage can cite by ID."""
     value = load_document(data, REPORT_KIND)
@@ -133,12 +140,66 @@ def parse_report(data: bytes) -> Report:
     rows = value.get("findings")
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ReportFormatError("findings must be a list of objects")
-    findings = [_identity(row.get("findingId"), "finding ID") for row in rows]
-    occurrences = [_identity(row["occurrenceId"], "occurrence ID") for row in rows
-                   if row.get("occurrenceId") is not None]
+    findings = [_finding_identity(row) for row in rows]
+    occurrences = [row["occurrenceId"] for row in rows if row.get("occurrenceId") is not None]
     if len(set(findings)) != len(findings) or len(set(occurrences)) != len(occurrences):
         raise ReportFormatError("duplicate finding or occurrence IDs")
     return Report(scan_id, hashlib.sha256(data).hexdigest(), tuple(rows))
+
+
+def pasted_finding_id(prompt: str) -> str:
+    """The canonical ID of one whole pasted finding, never a nested, partial or competing JSON object.
+
+    This reads only the original request; a failure affects attribution, not normal chat. Consume complete JSON
+    values so braces inside a string, envelope or array cannot be mistaken for a separate finding.
+    """
+    if len(prompt.encode("utf-8", "replace")) > MAX_REPORT_BYTES:
+        return ""
+    if "```" in prompt:
+        fences = list(re.finditer(r"(?m)^[ \t]*```([^\r\n]*)\r?$", prompt))
+        if (len(fences) != 2 or prompt.count("```") != 2
+                or fences[0][1].strip().lower() not in {"", "json"} or fences[1][1].strip()):
+            return ""
+        for fence in reversed(fences):
+            prompt = prompt[:fence.start()] + prompt[fence.end():]
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    decoder = json.JSONDecoder(object_pairs_hook=unique)
+    objects = []
+    position = 0
+    try:
+        while position < len(prompt):
+            if prompt[position] not in '{["':
+                position += 1
+                continue
+            value, position = decoder.raw_decode(prompt, position)
+            if isinstance(value, (dict, list)):
+                objects.append(value)
+        if len(objects) != 1 or not isinstance(objects[0], dict):
+            return ""
+        return _finding_identity(objects[0])
+    except (ValueError, RecursionError):
+        return ""
+
+
+def with_pasted_finding_id(answer: str, finding_id: str) -> str:
+    """Retain a supplied ID once, as escaped input attribution, without adding a source or effect claim."""
+    if not finding_id or not answer.strip():
+        return answer
+    rendered = quoted(finding_id)
+    # A longer ID or the rule/occurrence ID is not this finding reference. The rendered form also makes
+    # composing an already-attributed response idempotent for IDs requiring JSON escaping.
+    if rendered in answer or re.search(r"(?<![\w-])" + re.escape(finding_id) + r"(?![\w-])", answer):
+        return answer
+    fence = "`" * (1 + max((len(run) for run in re.findall(r"`+", rendered)), default=0))
+    return f"{answer}\n\nSource-review input finding ID: {fence} {rendered} {fence}."
 
 
 def parse_manifest(data: bytes) -> Manifest:

@@ -16,7 +16,9 @@ between minor releases.
   The card names the Mythic operation that receives it, and in Conversation your click is the approval for that one
   upload. Sage then lists the findings and answers with the finding's ID, its place in the code and the source
   revision, which it takes only from a `scan-manifest.json` that names the exact report; otherwise it says that the
-  revision is unknown, and why. You can also paste one finding into any message, without a command. The report stays
+  revision is unknown, and why. You can also paste one finding into any message, without a command. For a completed
+  question with no chosen report or goal, Sage keeps the pasted finding's ID in the answer as source-review input.
+  The report stays
   with the chat across restarts until you choose another or run `/uploads clear`. A report is input: it proves nothing
   about a target and approves no action. Sage reads one format (`findings.json`, schema 1.0, up to 8 MiB), does not
   test the findings, and does not read the report while a Supervised chat has a goal; auto refuses `/uploads`. Finding

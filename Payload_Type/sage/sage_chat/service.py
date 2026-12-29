@@ -41,6 +41,7 @@ from mythic_container.logging import logger
 
 from _version import agent_version
 from ai import phoenix_auth
+from ai.langgraph.source_review_report import pasted_finding_id, with_pasted_finding_id
 from ai.observation_channel import process_uuid
 
 from .channel_goal import (
@@ -2909,6 +2910,7 @@ class SageChat(Chat):
             await self._chat_watcher(request)
             return
         prompt = request.Prompt or ""
+        pasted_identity = pasted_finding_id(prompt)
         resume_match = (
             re.fullmatch(r"SAGE_RESUME_CONTROLLER ([1-9][0-9]*)", prompt.strip())
             if os.environ.get("SAGE_AUTO_CONTROLLER_RECOVERY") == "1" else None
@@ -3929,6 +3931,12 @@ class SageChat(Chat):
                 or halt_notice
                 or "Completed."
             )
+            if (pasted_identity and getattr(model, "mode", None) in {"conversation", "supervised"}
+                    and getattr(model, "_request_goal", None) is None
+                    and getattr(model, "_source_review_report", None) is None
+                    and terminal_status == "complete" and turn_outcome in {"", "completed"}
+                    and (native_response_text or _last_streamed)):
+                response_content = with_pasted_finding_id(response_content, pasted_identity)
             # Model prose is not the provenance authority. Apply one deterministic
             # request/task-lineage composer to every service-owned terminal narrative, including
             # normal, handled-error, and lifecycle stop/cancel paths.

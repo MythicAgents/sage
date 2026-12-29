@@ -399,12 +399,19 @@ no Mythic task. Its `--help` holds the segments, the did-it-run gate and the pas
 - The run file holds report text and answers. Keep it in an ignored folder, such as `.sage_history/`.
 - The script answers only the `/uploads` card, by the choice bound to its own file. To pick by hand from the CLI, use
   `native_chat.py select-pending` (see `skills/sage-live-runner/SKILL.md`).
-- `pick_accepted` means that Mythic took the answer, not that Sage did. Read Sage's reply to the pick as well.
+- The check's version 2 requires Sage's report-selection reply for `pick_accepted`; Mythic's click receipt is kept
+  separately. Answer criteria read one final main-window response bound to its request, channel and lifecycle key,
+  never a combination of worker text and a closing. Route health requires an ordinary answer from the bound model;
+  whether that answer names the finding is recorded separately. Each send checks the stored channel and operator
+  overrides with the deployed request resolver before inference. Earlier run records and verdicts remain unchanged.
 - **Mythic does not keep the key order of a card's `data`.** Sage wrote a card's file table with `mythic-1` first and got
   it back as `folder-1`, `folder-2`, `mythic-1`, then refused the operator's valid pick with "That answer does not match
   this chat's file card". A card with rows from one source only worked, and the offline tests used a synthetic card that
   kept the order. Never compare or rely on key order in anything read back from Mythic, and give a synthetic card the
   same reordering. (Learned 2026-12-28; it cost one live attempt.)
+  Recorded card and paste regressions are in `tests/fixtures/model_input_boundaries/source_review_transport.json`
+  under the Sage runtime, replayed by `test_source_review_file_card.py`, `test_source_review_reader.py` and
+  `test_source_review_paste.py`. They retain the transport shape with synthetic client text and identities.
 
 ## Boundaries
 

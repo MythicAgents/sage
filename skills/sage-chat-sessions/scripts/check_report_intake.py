@@ -57,6 +57,7 @@ import argparse
 import asyncio
 import hashlib
 import importlib.util
+import inspect
 import json
 import re
 import shutil
@@ -86,6 +87,7 @@ MAX_STEPS = 20
 SETTLE_SECONDS = 10  # Phoenix exports spans in batches
 MARK_BEGIN, MARK_END = "# >>> report-intake check (temporary; removed by cleanup)", "# <<< report-intake check"
 DONE = {"completed", "complete"}
+PROTOCOL = "source-review-report-intake-v2"
 
 FILES_QUERY = """
 query SageReportIntakeFiles($op: Int!, $sha1: [String!]!) {
@@ -97,6 +99,9 @@ NEWEST_FILE_QUERY = "query SageReportIntakeNewestFile { filemeta(order_by: {id: 
 NEWEST_TASK_QUERY = "query SageReportIntakeNewestTask { task(order_by: {id: desc}, limit: 1) { id } }"
 WHOAMI_QUERY = "query SageReportIntakeOperation { whoami { current_operation_id } }"
 OPEN_QUERY = 'query SageReportIntakeOpen { chat_request(where: {status: {_in: ["pending", "streaming"]}}) { id } }'
+CHANNEL_ROUTE_QUERY = """query SageReportIntakeChannel($id: Int!) {
+  chat_channel(where: {id: {_eq: $id}}) { id operation_id ai_metadata }
+}"""
 
 
 def _module(name: str, path: Path):
@@ -213,11 +218,51 @@ def _metadata(row: dict) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def answer_text(messages: list[dict]) -> str:
-    """What the operator reads as the answer: Sage's prose, without tool cards and approval cards."""
-    return "\n".join(str(row.get("message") or "") for row in messages
-                     if row.get("author_type") == "ai" and not row.get("deleted")
-                     and not _metadata(row).get("special_type"))
+def final_answer(turn: dict) -> dict | None:
+    """One final main-window response bound to this request, channel and lifecycle event/key.
+
+    Completed worker rows and closed earlier streams are not the final answer. Model-free upload replies have
+    their own fixed response key, instead of a model lifecycle event. Ambiguous finals supply no evidence.
+    """
+    request, channel = turn.get("request_id"), turn.get("channel")
+    if not request or not channel:
+        return None
+    found = []
+    for row in turn.get("messages") or []:
+        meta = _metadata(row)
+        container = meta.get("container_metadata") or {}
+        if not isinstance(container, dict):
+            continue
+        key = row.get("chat_response_key")
+        if (row.get("author_type") != "ai" or row.get("deleted")
+                or row.get("chat_request_id") != request or row.get("channel_id") != channel
+                or str(row.get("status")).casefold() not in DONE
+                or any(layer.get(name) for layer in (meta, container)
+                       for name in ("special_type", "delegation_id", "delegation_name", "subagent"))
+                or meta.get("chat_request_id", request) != request
+                or meta.get("chat_response_key", key) != key):
+            continue
+        model_final = (str(key).startswith(f"assistant:{request}:")
+                       and str(meta.get("event_id", "")).startswith("final_response:"))
+        upload_final = key == f"uploads:{request}:reply" and not turn.get("spans")
+        if model_final or upload_final:
+            found.append(row)
+    return found[0] if len(found) == 1 else None
+
+
+def answer_text(turn: dict) -> str:
+    return str((final_answer(turn) or {}).get("message") or "")
+
+
+def normally_completed(turn: dict) -> bool:
+    row = final_answer(turn)
+    return (row is not None and str(turn.get("status")).casefold() in DONE
+            and _metadata(row).get("turn_outcome", "") in {"", "completed"})
+
+
+def pick_accepted(turn: dict) -> bool:
+    return (bool(turn.get("selected")) and normally_completed(turn)
+            and answer_text(turn).startswith("**This chat now uses the report "))
 
 
 def _line_range(place: Any) -> tuple[int, int] | None:
@@ -307,9 +352,9 @@ def finding_rule(turn: dict, control: dict, finding_id: str) -> dict:
     quoted_id = json.dumps(finding_id)
     full = [span["id"] for span in calls if asked and span["id"] > asked[0] and any(
         f"Finding ID: {quoted_id}" in text and "Finding summary:" in text for text in span.get("report_texts") or [])]
-    text, finding = answer_text(turn.get("messages") or []), finding_of(control, finding_id)
+    text, finding = answer_text(turn), finding_of(control, finding_id)
     return {
-        "completed": str(turn.get("status")).casefold() in DONE,
+        "completed": normally_completed(turn),
         "section_in_model_call": any(
             BLOCK in item and "Report file: " in item and f"Scan ID: {json.dumps(control['scan_id'])}" in item
             for span in supervisor[:1] for item in span.get("report_texts") or []),
@@ -340,23 +385,23 @@ def evaluate(run: dict) -> dict:
     criteria["folder"] = {
         "command_accepted": not folder.get("refused") and bool(pick),
         "absent_before_pick": folder.get("files_before") == [],
-        "pick_accepted": bool(pick.get("selected")) and str(pick.get("status")).casefold() in DONE,
+        "pick_accepted": pick_accepted(pick),
         "uploaded_once_each": _same_files(folder.get("files_after") or [], control, operation),
-        "lists_every_finding": lists_every_finding(answer_text(pick.get("messages") or []), control),
+        "lists_every_finding": lists_every_finding(answer_text(pick), control),
         **finding_rule(ask, control, questions["folder"]["finding_id"]),
     }
     if not dry:
         pick, ask = mythic.get("pick") or {}, mythic.get("ask") or {}
         criteria["mythic"] = {
-            "pick_accepted": bool(pick.get("selected")) and str(pick.get("status")).casefold() in DONE,
+            "pick_accepted": pick_accepted(pick),
             "no_new_file_row": bool(mythic) and mythic.get("newest_file_before") == mythic.get("newest_file_after"),
             **finding_rule(ask, control, questions["mythic"]["finding_id"]),
         }
         ask, wanted = paste.get("ask") or {}, questions["paste"]["finding_id"]
-        text, calls = answer_text(ask.get("messages") or []), [
+        text, calls = answer_text(ask), [
             span for span in ask.get("spans") or [] if span.get("kind") == "LLM"]
         criteria["paste"] = {
-            "completed": str(ask.get("status")).casefold() in DONE,
+            "completed": normally_completed(ask),
             "answer_id": names_id(text, wanted),
             "answer_place": names_place(text, finding_of(control, wanted)),
             "no_invented_revision": bool(text) and not invented_revisions(text, str(ask.get("prompt") or "")),
@@ -369,7 +414,7 @@ def evaluate(run: dict) -> dict:
     gate = {
         "code": bool((ready.get("code") or {}).get("pass")),
         "credential": bool((ready.get("route") or {}).get("pass"))
-        and (dry or (run.get("probe") or {}).get("outcome") == "answered"),
+        and not run.get("route_failure") and (dry or (run.get("probe") or {}).get("outcome") == "answered"),
         "control": control["count"] > 0 and not question_problems(questions, control),
         "folder": folder.get("container_sha256") == [control["report"]["sha256"], control["manifest"]["sha256"]],
     }
@@ -378,8 +423,11 @@ def evaluate(run: dict) -> dict:
         gate["paste"] = not paste.get("ask") or raw_of(control, questions["paste"]["finding_id"]) in str(
             paste["ask"].get("stored_message") or "")
     passed = all(all(rules.values()) for rules in criteria.values())
-    return {"verdict": "not run" if not all(gate.values()) else "pass" if passed else "fail", "dry_run": dry,
+    return {"protocol": PROTOCOL,
+            "verdict": "not run" if not all(gate.values()) else "pass" if passed else "fail", "dry_run": dry,
             "gate": gate, "criteria": criteria, "stopped": run.get("stopped") or "",
+            "transport_receipts": {name: bool((segments.get(name, {}).get("pick") or {}).get("selected"))
+                                   for name in ("folder", "mythic")},
             "usage": run.get("usage") or {}, "refused": folder.get("refused") or ""}
 
 
@@ -410,7 +458,8 @@ def _window(db: Path, after: int) -> list[dict]:
     """What the rules read of each span; only texts that hold the report block are kept."""
     kept = []
     for span in _spans(db, after):
-        entry = {key: span.get(key) for key in ("id", "kind", "name", "agent", "calls", "tokens", "model")}
+        entry = {key: span.get(key) for key in ("id", "kind", "name", "agent", "calls", "tokens", "model",
+                                               "output_text", "output_parsed")}
         entry["tools"] = [tool["name"] for tool in span.get("tools") or []]
         entry["report_texts"] = [text for text in span.get("texts") or [] if BLOCK in text]
         kept.append(entry)
@@ -454,6 +503,65 @@ def _channel_metadata(route: dict, mode: str) -> dict:
             "channel_metadata_display": {"display": _nc().DEFAULT_CHANNEL_METADATA_DISPLAY}}
 
 
+def effective_route(config: dict, secrets: dict, route: dict) -> dict:
+    """Use the deployed request resolver; return only source labels and equality checks, never values."""
+    from mythic_container.ChatBase import ChatConfigView, ChatRequest, ChatSecretView
+    from sage_chat.config import resolve_llm_profile
+
+    request = ChatRequest(config=config, secrets=secrets)
+    profile = resolve_llm_profile(request)
+    sources = {key: profile.source_for(key) for key in ("provider", "model", "api_key", "api_endpoint")}
+    forbidden = ("API_KEY", "API_ENDPOINT", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+    overrides = [key for key in forbidden for view in (ChatConfigView.from_request(request),
+                                                       ChatSecretView.from_request(request))
+                 if view.has(key) and str(view.text(key, "")).strip()]
+    checks = {"provider_matches": profile.provider == "litellm", "model_matches": profile.model == route["MODEL"],
+              "endpoint_matches": profile.api_endpoint == route["API_ENDPOINT"],
+              "credential_from_environment": sources["api_key"] == "environment" and bool(profile.api_key),
+              "endpoint_from_environment": sources["api_endpoint"] == "environment", "no_overrides": not overrides}
+    return {"pass": all(checks.values()), "checks": checks, "sources": sources, "override_keys": sorted(set(overrides))}
+
+
+async def request_route(client: Any, run: dict, channel: int, route: dict) -> dict:
+    """Read the stored channel and current operator's secrets, then resolve them in the installed environment."""
+    rows = (await _query(client, CHANNEL_ROUTE_QUERY, id=channel)).get("chat_channel") or []
+    if len(rows) != 1 or rows[0].get("operation_id") != run["operation_id"]:
+        return {"pass": False, "reason": "channel operation mismatch"}
+    secret_record = await _reads().operator_secrets(client)
+    if not secret_record.get("resolved"):
+        return {"pass": False, "reason": "operator secret sources unavailable"}
+    metadata = _json(rows[0].get("ai_metadata")) or {}
+    payload = {"config": metadata.get("config") or {}, "secrets": secret_record["secrets"], "route": route}
+    payload["sdk_pin"] = next(line.split("==", 1)[1] for line in
+                             (REPO / "Payload_Type/sage/requirements.txt").read_text().splitlines()
+                             if line.startswith("mythic-container=="))
+    # stdin keeps secrets out of process arguments and evidence. Exceptions expose their type only.
+    program = '''import json, os, sys
+from importlib.metadata import version
+from dotenv import dotenv_values
+import dotenv_bootstrap as boot
+payload = json.load(sys.stdin)
+sdk_pin = payload.pop("sdk_pin")
+source = "container-env:API_KEY" if os.environ.get("API_KEY") else ""
+for path in boot.dotenv_paths("/Mythic"):
+    if "API_KEY" in boot.apply_dotenv(dotenv_values(path), os.environ) and not source:
+        source = os.path.basename(path) + ":API_KEY"
+'''+ inspect.getsource(effective_route) + '''
+try:
+    result = effective_route(**payload)
+    result["credential_source"] = source
+    result["sdk_version"] = version("mythic-container")
+    result["pass"] = result["pass"] and source == ".env.local:API_KEY" and result["sdk_version"] == sdk_pin
+except Exception as error:
+    result = {"pass": False, "error": type(error).__name__}
+print(json.dumps(result))
+'''
+    done = subprocess.run(["docker", "exec", "-i", "-w", "/Mythic", run["readiness"]["container"],
+                           "python3", "-c", program], input=json.dumps(payload), capture_output=True, text=True, timeout=60)
+    result = _json((done.stdout.strip().splitlines() or ["{}"])[-1])
+    return result if done.returncode == 0 and isinstance(result, dict) else {"pass": False, "reason": "resolver failed"}
+
+
 class Stopped(RuntimeError):
     """A limit ended the run."""
 
@@ -465,15 +573,16 @@ class Refused(RuntimeError):
 class Chat:
     """One fresh channel, and its requests with the rows and spans each left."""
 
-    def __init__(self, client: Any, run: dict, db: Path, channel: int, started: float):
+    def __init__(self, client: Any, run: dict, db: Path, channel: int, started: float, route: dict):
         self.client, self.run, self.db, self.channel, self.started = client, run, db, channel, started
+        self.route = route
 
     @classmethod
     async def open(cls, client: Any, run: dict, db: Path, route: dict, name: str, mode: str, started: float) -> Chat:
         created = await _nc().create_locked_channel(
             client, name=f"report-intake-{name}-{time.strftime('%Y%m%d-%H%M%S')}",
             description="Sage source-review report check", metadata=_channel_metadata(route, mode))
-        return cls(client, run, db, int(created["chat_channel_id"]), started)
+        return cls(client, run, db, int(created["chat_channel_id"]), started, route)
 
     def within_limits(self, _event: Any = None) -> None:
         used = self.run["usage"] = _usage(self.db, self.run)
@@ -488,6 +597,10 @@ class Chat:
         nc = _nc()
         self.within_limits()
         turn: dict[str, Any] = {"channel": self.channel, "prompt": prompt, "mark": _mark(self.db)}
+        turn["route"] = await request_route(self.client, self.run, self.channel, self.route)
+        if not turn["route"].get("pass"):
+            self.run["route_failure"] = turn["route"]
+            raise Stopped("effective request route or credential source does not match")
         try:
             request = int((await nc.create_message(self.client, self.channel, prompt))["chat_request_id"])
         except RuntimeError as error:
@@ -539,6 +652,7 @@ def _owner_only(path: Path) -> Path:
 
 
 async def step_readiness(client: Any, args: argparse.Namespace, run: dict) -> dict:
+    run["protocol"] = PROTOCOL
     report = Path(args.report).read_bytes()
     manifest = Path(args.report).with_name(MANIFEST_NAME).read_bytes()
     run["control"] = read_control(report, manifest)
@@ -555,6 +669,7 @@ async def step_readiness(client: Any, args: argparse.Namespace, run: dict) -> di
     containers = (await _query(client, _nc().READINESS_QUERY)).get("consuming_container") or []
     result = {
         "code": code, "route": _reads().route_state(route, args.container), "model": route["MODEL"],
+        "container": args.container,
         "sage_consuming": any(row.get("container_running") and not row.get("deleted") for row in containers),
         "no_open_requests": not (await _query(client, OPEN_QUERY)).get("chat_request"),
         "phoenix_readable": Path(args.phoenix_db).is_file(),
@@ -597,6 +712,8 @@ async def step_arm(_client: Any, args: argparse.Namespace, run: dict) -> dict:
 
 
 def _ready(run: dict, args: argparse.Namespace) -> dict:
+    if run.get("protocol") != PROTOCOL:
+        raise SystemExit("this protocol needs a new run record; earlier records and verdicts remain unchanged")
     if (run.get("readiness") or {}).get("verdict") != "ready":
         raise SystemExit("readiness is not ready in this run file")
     return _reads().read_route(Path(args.route_file))
@@ -615,14 +732,31 @@ async def step_probe(client: Any, args: argparse.Namespace, run: dict) -> dict:
     run.update(phoenix_start=_mark(db), authorized_by=args.authorized_by, probe={"outcome": "error"})
     chat = await Chat.open(client, run, db, route, "probe", "conversation", time.monotonic())
     turn = await chat.send(_paste(run, "probe"))
-    answered = str(turn["status"]).casefold() in DONE and names_id(
-        answer_text(turn["messages"]), run["questions"]["probe"]["finding_id"])
-    run["probe"] = {"outcome": "answered" if answered else "no usable answer", "turn": turn, "usage": run["usage"]}
+    run["probe"] = {"outcome": probe_outcome(turn, route), "turn": turn, "usage": run["usage"],
+                    "observations": {"names_finding": names_id(answer_text(turn),
+                                      run["questions"]["probe"]["finding_id"])}}
     return {"outcome": run["probe"]["outcome"], "usage": run["usage"]}
+
+
+def probe_outcome(turn: dict, route: dict) -> str:
+    """Route health, independent of whether the product named the finding correctly."""
+    text = answer_text(turn).strip()
+    outputs = [span for span in turn.get("spans") or [] if span.get("kind") == "LLM"
+               and span.get("model") == route["MODEL"] and span.get("output_parsed")
+               and str(span.get("output_text") or "").strip()]
+    if not (turn.get("route") or {}).get("pass") or not outputs or not text:
+        return "error"
+    if (_metadata(final_answer(turn) or {}).get("turn_outcome") == "blocked"
+            or re.match(r"(?i)(?:sorry[, ]*|i(?:'m| am) sorry[, ]*)?(?:i (?:cannot|can't|won't)|i am unable)\b", text)):
+        return "refusal"
+    return "answered" if normally_completed(turn) else "error"
 
 
 async def _folder_segment(client: Any, args: argparse.Namespace, run: dict, db: Path, route: dict, started: float,
                           record: dict) -> None:
+    who = (await _query(client, WHOAMI_QUERY)).get("whoami") or {}
+    if who.get("current_operation_id") != run["operation_id"] or await _held(client, run):
+        raise Stopped("the selected operation changed or already holds the check files before placement")
     name = f"report-intake-check-{time.strftime('%Y%m%d-%H%M%S')}"
     uploads = _installed() / "uploads"
     run["placed"] = {"folder": str(uploads / name), "made_uploads": not uploads.exists()}

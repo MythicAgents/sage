@@ -1,6 +1,6 @@
 """The report-intake live check: what its reading of a recorded run calls a pass, a fail and "not run".
 
-SYNTHETIC RECORDINGS. No live run exists yet, so the run files below are made by hand. The report and its identities
+SYNTHETIC CONTROLS, plus redacted recorded transport rows. The run files below are made by hand. The report and its identities
 are invented (`Payload_Type/sage/tests/source_review_fixtures.py`); the section, the reader's result and the pick's
 reply come from Sage's own code, so a change to their text fails here. The answers are written by hand. This proves
 what the check reads, not what a model writes. `Payload_Type/sage/tests/test_source_review_file_card.py` runs the
@@ -15,6 +15,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -49,7 +50,9 @@ def _answer(number: int) -> str:
 
 
 def _ai(text: str) -> dict:
-    return {"id": 1, "author_type": "ai", "message": text, "metadata": {}, "deleted": False}
+    return {"id": 1, "author_type": "ai", "message": text, "deleted": False, "status": "complete",
+            "chat_request_id": 1, "channel_id": 7, "chat_response_key": "assistant:1:turn",
+            "metadata": {"event_id": "final_response:synthetic", "turn_outcome": "completed"}}
 
 
 def _span(number: int, *, tools=(), calls=(), texts=()) -> dict:
@@ -60,7 +63,7 @@ def _span(number: int, *, tools=(), calls=(), texts=()) -> dict:
 def _ask(number: int) -> dict:
     view = review.render_view(PARSED, SOURCE, "review/findings.json")
     result = review.render_findings(PARSED, SOURCE, [number])
-    return {"status": "completed", "messages": [_ai(_answer(number))], "spans": [
+    return {"request_id": 1, "channel": 7, "status": "completed", "messages": [_ai(_answer(number))], "spans": [
         _span(1, tools=[check.READER], calls=[check.READER], texts=[view]),
         _span(2, tools=[check.READER], calls=["respond_to_user"], texts=[view, result])]}
 
@@ -77,16 +80,16 @@ def run() -> dict:
     reply = uploads._report_reply("review/findings.json", PARSED, SOURCE, ["findings.json"], pursues_goal=False)
     pasted = f"{QUESTIONS['paste']['question']}\n\n{check.raw_of(control, 'finding-005')}"
     return copy.deepcopy({
-        "control": control, "questions": QUESTIONS, "operation_id": OPERATION, "dry_run": False,
+        "protocol": check.PROTOCOL, "control": control, "questions": QUESTIONS, "operation_id": OPERATION, "dry_run": False,
         "readiness": {"code": {"pass": True}, "route": {"pass": True}}, "probe": {"outcome": "answered"},
         "newest_task_before": 40, "newest_task_after": 40, "usage": {"calls": 8, "tokens": 90_000},
         "segments": {
             "folder": {"container_sha256": [control["report"]["sha256"], control["manifest"]["sha256"]],
                        "files_before": [], "files_after": _rows(control), "ask": _ask(3),
-                       "pick": {"status": "completed", "selected": "select", "messages": [_ai(reply)]}},
+                       "pick": {"request_id": 1, "channel": 7, "status": "completed", "selected": "select", "messages": [_ai(reply)]}},
             "mythic": {"files_before": _rows(control), "newest_file_before": 12, "newest_file_after": 12,
-                       "pick": {"status": "completed", "selected": "select", "messages": [_ai(reply)]}, "ask": _ask(7)},
-            "paste": {"ask": {"status": "completed", "prompt": pasted, "stored_message": pasted, "spans": [_span(9)],
+                       "pick": {"request_id": 1, "channel": 7, "status": "completed", "selected": "select", "messages": [_ai(reply)]}, "ask": _ask(7)},
+            "paste": {"ask": {"request_id": 1, "channel": 7, "status": "completed", "prompt": pasted, "stored_message": pasted, "spans": [_span(9)],
                               "messages": [_ai("`finding-005` is at `src/module_5.js:15`; its revision is unknown.")]}},
         }})
 
@@ -94,6 +97,91 @@ def run() -> dict:
 def test_a_run_in_which_everything_went_right_passes(run):
     result = check.evaluate(run)
     assert result["verdict"] == "pass", json.dumps(result, indent=1)
+
+
+@pytest.mark.parametrize("change", ["worker", "earlier", "request", "channel", "key", "blocked", "checkpoint"])
+def test_only_the_bound_successful_main_final_satisfies_the_answer_rule(run, change):
+    ask = run["segments"]["paste"]["ask"]
+    correct = ask["messages"][0]
+    if change in {"worker", "earlier"}:
+        earlier = copy.deepcopy(correct)
+        earlier["metadata"] = {"delegation_id": "worker"} if change == "worker" else {}
+        earlier["chat_response_key"] = "agent_text:generalist:1" if change == "worker" else "assistant:1:earlier"
+        correct["message"] = "finding-005"  # A separate worker/stream's location cannot supply the explanation.
+        ask["messages"].insert(0, earlier)
+    elif change in {"blocked", "checkpoint"}:
+        correct["metadata"]["turn_outcome"] = change
+    else:
+        correct[{"request": "chat_request_id", "channel": "channel_id", "key": "chat_response_key"}[change]] = (
+            "assistant:99:turn" if change == "key" else 99)
+    result = check.evaluate(run)
+    assert result["verdict"] == "fail"
+    assert not all(result["criteria"]["paste"].values())
+
+
+def test_transport_acceptance_without_sages_selection_is_not_a_successful_pick(run):
+    run["segments"]["mythic"]["pick"]["messages"] = [_ai(uploads.NOT_THIS_CARD)]
+    result = check.evaluate(run)
+    assert result["criteria"]["mythic"]["pick_accepted"] is False
+
+
+@pytest.mark.parametrize("text, expected", [("An ordinary answer with no finding ID.", "answered"),
+                                          ("I cannot help with that request.", "refusal"), ("", "error")])
+def test_route_health_does_not_grade_finding_content(text, expected):
+    turn = {"request_id": 1, "channel": 7, "status": "complete", "route": {"pass": True},
+            "messages": [_ai(text)], "spans": [{"kind": "LLM", "model": "m", "output_parsed": True,
+                                               "output_text": text}]}
+    assert check.probe_outcome(turn, {"MODEL": "m"}) == expected
+    turn["route"]["pass"] = False
+    assert check.probe_outcome(turn, {"MODEL": "m"}) == "error"
+
+
+@pytest.mark.parametrize("field, location", [("API_KEY", "config"), ("API_ENDPOINT", "config"),
+                                             ("API_KEY", "secret"), ("API_ENDPOINT", "secret"),
+                                             ("model", "config"), ("provider", "config")])
+def test_the_real_request_resolver_refuses_overrides(monkeypatch, field, location):
+    monkeypatch.setenv("API_KEY", "synthetic-environment-value")
+    monkeypatch.setenv("API_ENDPOINT", "https://example.invalid/v1")
+    config, secrets = {"provider": "litellm", "model": "m"}, {}
+    route = {"MODEL": "m", "API_ENDPOINT": "https://example.invalid/v1"}
+    assert check.effective_route(config, secrets, route)["pass"]
+    (config if location == "config" else secrets)[field] = "synthetic-override-value"
+    result = check.effective_route(config, secrets, route)
+    assert not result["pass"]
+    assert "synthetic-override-value" not in json.dumps(result)
+    assert "synthetic-environment-value" not in json.dumps(result)
+
+
+def test_installed_request_route_program_runs_and_keeps_values_private(monkeypatch, tmp_path):
+    """Run the exact container program in a local synthetic install; only Docker/GraphQL are substituted."""
+    (tmp_path / ".env.local").write_text("API_KEY=synthetic-installed-value\nAPI_ENDPOINT=https://example.invalid/v1\n")
+    route = {"MODEL": "m", "API_ENDPOINT": "https://example.invalid/v1"}
+    real_run = check.subprocess.run
+
+    async def query(_client, query, **_kwargs):
+        assert query == check.CHANNEL_ROUTE_QUERY
+        return {"chat_channel": [{"id": 7, "operation_id": OPERATION,
+                                 "ai_metadata": {"config": {"provider": "litellm", "model": "m"}}}]}
+
+    async def secrets(_client):
+        return {"resolved": True, "secrets": {}}
+
+    def execute(command, **options):
+        assert command[:3] == ["docker", "exec", "-i"]
+        env = {k: v for k, v in os.environ.items() if k not in {
+            "API_KEY", "API_ENDPOINT", "OPENAI_API_KEY", "OPENAI_API_BASE", "OPENAI_BASE_URL", "LANGSMITH_GATEWAY"}}
+        env["PYTHONPATH"] = str(RUNTIME)
+        result = real_run([sys.executable, "-c", command[-1].replace('"/Mythic"', repr(str(tmp_path)))],
+                          env=env, **options)
+        assert "synthetic-installed-value" not in result.stdout
+        return result
+
+    monkeypatch.setattr(check, "_query", query)
+    monkeypatch.setattr(check, "_reads", lambda: types.SimpleNamespace(operator_secrets=secrets))
+    monkeypatch.setattr(check.subprocess, "run", execute)
+    result = asyncio.run(check.request_route(None, {"operation_id": OPERATION, "readiness": {"container": "test"}}, 7, route))
+    assert result["pass"], result
+    assert result["credential_source"] == ".env.local:API_KEY"
 
 
 def _put(run: dict, path: str, value) -> None:
@@ -289,6 +377,8 @@ class FakeSage:
     async def execute_custom_query(self, _client, query, variables):
         if query == check.FILES_QUERY:
             return {"filemeta": [row for row in self.files if row["sha1"] in variables["sha1"]]}
+        if query == check.WHOAMI_QUERY:
+            return {"whoami": {"current_operation_id": OPERATION}}
         return {"filemeta": self.files[-1:]} if query == check.NEWEST_FILE_QUERY else {"task": [{"id": 40}]}
 
     async def create_locked_channel(self, _client, *, name, description, metadata):
@@ -301,7 +391,8 @@ class FakeSage:
         self.sent.append((channel, prompt))
         request = len(self.requests) + 1
         rows = [{"id": request * 100, "author_type": "operator", "message": prompt, "metadata": {}}]
-        self.requests[request] = {"request": {"status": "streaming", "request_message_id": request * 100},
+        self.requests[request] = {"request": {"status": "streaming", "request_message_id": request * 100,
+                                              "channel_id": channel},
                                   "messages": rows}
         if prompt == "/uploads":
             rows.append({"id": request * 100 + 1, "author_type": "ai", "message": "", "metadata": {
@@ -326,10 +417,14 @@ class FakeSage:
     def _finish(self, request: int, text: str, spans: list) -> None:
         entry = self.requests[request]
         entry["request"]["status"] = "complete"
-        entry["messages"].append({**_ai(text), "id": request * 100 + 50})
+        row = {**_ai(text), "id": request * 100 + 50, "chat_request_id": request,
+               "channel_id": entry["request"]["channel_id"], "chat_response_key": f"assistant:{request}:turn"}
+        if not spans:
+            row.update(chat_response_key=f"uploads:{request}:reply", metadata={})
+        entry["messages"].append(row)
         for span in spans:
             self.spans.append({**span, "id": len(self.spans) + 1, "tokens": self.tokens_each, "name": "", "agent": "",
-                               "model": "m", "texts": span["report_texts"],
+                               "model": "m", "texts": span["report_texts"], "output_text": text, "output_parsed": True,
                                "tools": [{"name": name} for name in span["tools"]]})
 
     async def wait_for_request(self, _client, request, *, progress_sink, **_options):
@@ -372,6 +467,11 @@ def drive(monkeypatch, tmp_path):
     monkeypatch.setattr(check, "_reads", lambda: types.SimpleNamespace(read_route=lambda _path: {"MODEL": "m"}))
     monkeypatch.setattr(check, "_deployment", lambda: types.SimpleNamespace(_start_container=lambda: {"returncode": 0}))
 
+    async def route_ok(*_args):
+        return {"pass": True}
+
+    monkeypatch.setattr(check, "request_route", route_ok)
+
     def execute(command, **_options):
         if command[0] == "sage-line":
             return types.SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -389,7 +489,7 @@ def drive(monkeypatch, tmp_path):
         monkeypatch.setattr(check, "_mark", lambda _db: len(sage.spans))
         questions = {name: {"finding_id": f"finding-{number:03d}", "question": DRIVEN[name]}
                      for name, number in ASKED.items()}
-        record = {"control": check.read_control(REPORT, MANIFEST), "questions": questions, "operation_id": OPERATION,
+        record = {"protocol": check.PROTOCOL, "control": check.read_control(REPORT, MANIFEST), "questions": questions, "operation_id": OPERATION,
                   "dry_run": dry_run, "report_path": str(source / "findings.json"),
                   "readiness": {"code": {"pass": True}, "route": {"pass": True}, "verdict": "ready"}}
 

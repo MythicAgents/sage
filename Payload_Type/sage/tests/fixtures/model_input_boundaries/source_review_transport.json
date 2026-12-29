@@ -1,0 +1,310 @@
+{
+  "provenance": {
+    "source": "Native Mythic report-intake recording, 2026-12-28; real SDK card echoes and pasted finding shape.",
+    "substitutions": "All client text, identities, paths, line numbers, hashes, timestamps and request/operation values are synthetic. Mapping insertion order, choice array order, finding field structure, delegated reuse path and canonical-ID omission are retained. Model and Mythic network transport are scripted in replay tests."
+  },
+  "cards": {
+    "folder": {
+      "choices": [
+        {
+          "data": null,
+          "description": "synthetic description",
+          "id": "folder-1",
+          "label": "review/findings.json"
+        },
+        {
+          "data": null,
+          "description": "synthetic description",
+          "id": "folder-2",
+          "label": "review/scan-manifest.json"
+        },
+        {
+          "data": null,
+          "description": "synthetic description",
+          "id": "cancel",
+          "label": "Cancel"
+        }
+      ],
+      "data": {
+        "sage_upload_choice": {
+          "channel_id": 1,
+          "files": {
+            "folder-1": {
+              "manifest": {
+                "name": "review/scan-manifest.json",
+                "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "name": "review/findings.json",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "source": "folder"
+            },
+            "folder-2": {
+              "manifest": null,
+              "name": "review/scan-manifest.json",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "source": "folder"
+            }
+          },
+          "operation_id": 1,
+          "operation_uuid": "00000000-0000-4000-9000-000000000001",
+          "request_id": 1
+        }
+      },
+      "description": "synthetic description",
+      "input_type": "single_choice",
+      "prompt": "synthetic prompt",
+      "resolved_at": "synthetic resolved_at",
+      "resolved_by": "synthetic resolved_by",
+      "resolved_by_operator_id": 1,
+      "response": {
+        "action": "select",
+        "choice": {
+          "data": null,
+          "description": "synthetic description",
+          "id": "folder-1",
+          "label": "review/findings.json"
+        },
+        "input_request_message_id": 1,
+        "resolved_at": "synthetic resolved_at",
+        "resolved_by": "synthetic resolved_by",
+        "resolved_by_operator_id": 1
+      },
+      "status": "selected",
+      "title": "Choose a file for this chat"
+    },
+    "mythic": {
+      "choices": [
+        {
+          "data": null,
+          "description": "synthetic description",
+          "id": "mythic-1",
+          "label": "review/findings.json"
+        },
+        {
+          "data": null,
+          "description": "synthetic description",
+          "id": "folder-1",
+          "label": "review/findings.json"
+        },
+        {
+          "data": null,
+          "description": "synthetic description",
+          "id": "folder-2",
+          "label": "review/scan-manifest.json"
+        },
+        {
+          "data": null,
+          "description": "synthetic description",
+          "id": "cancel",
+          "label": "Cancel"
+        }
+      ],
+      "data": {
+        "sage_upload_choice": {
+          "channel_id": 1,
+          "files": {
+            "folder-1": {
+              "manifest": {
+                "name": "review/scan-manifest.json",
+                "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "name": "review/findings.json",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "source": "folder"
+            },
+            "folder-2": {
+              "manifest": null,
+              "name": "review/scan-manifest.json",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "source": "folder"
+            },
+            "mythic-1": {
+              "file_uuid": "00000000-0000-4000-9000-000000000002",
+              "manifest": {
+                "file_uuid": "00000000-0000-4000-9000-000000000002",
+                "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "name": "review/findings.json",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "source": "mythic"
+            }
+          },
+          "operation_id": 1,
+          "operation_uuid": "00000000-0000-4000-9000-000000000001",
+          "request_id": 1
+        }
+      },
+      "description": "synthetic description",
+      "input_type": "single_choice",
+      "prompt": "synthetic prompt",
+      "resolved_at": "synthetic resolved_at",
+      "resolved_by": "synthetic resolved_by",
+      "resolved_by_operator_id": 1,
+      "response": {
+        "action": "select",
+        "choice": {
+          "data": null,
+          "description": "synthetic description",
+          "id": "mythic-1",
+          "label": "review/findings.json"
+        },
+        "input_request_message_id": 1,
+        "resolved_at": "synthetic resolved_at",
+        "resolved_by": "synthetic resolved_by",
+        "resolved_by_operator_id": 1
+      },
+      "status": "selected",
+      "title": "Choose a file for this chat"
+    }
+  },
+  "finding": {
+    "attackPath": {
+      "dataflow": {
+        "evidenceRefs": [
+          "synthetic-evidenceRefs-1",
+          "synthetic-evidenceRefs-2"
+        ],
+        "outcome": "synthetic-outcome-3",
+        "sink": "synthetic-sink-4",
+        "source": "synthetic-source-5",
+        "summary": "synthetic-summary-6"
+      },
+      "impact": {
+        "level": "synthetic-level-7",
+        "why": "synthetic-why-8"
+      },
+      "likelihood": {
+        "level": "synthetic-level-9",
+        "why": "synthetic-why-10"
+      },
+      "limitations": [
+        "synthetic-limitations-11"
+      ],
+      "reachability": {
+        "attacker": "synthetic-attacker-12",
+        "entrypoint": "synthetic-entrypoint-13",
+        "outcome": "synthetic-outcome-14",
+        "summary": "synthetic-summary-15"
+      },
+      "summary": "synthetic-summary-16"
+    },
+    "codeEvidence": [
+      {
+        "code": "synthetic-code-17",
+        "endLine": 45,
+        "explanation": "synthetic-explanation-18",
+        "id": "synthetic-evidenceRefs-1",
+        "label": "synthetic-label-19",
+        "language": "synthetic-language-20",
+        "path": "src/validation.py",
+        "role": "synthetic-role-21",
+        "startLine": 42
+      },
+      {
+        "code": "synthetic-code-22",
+        "endLine": 45,
+        "explanation": "synthetic-explanation-23",
+        "id": "synthetic-evidenceRefs-2",
+        "label": "synthetic-label-24",
+        "language": "synthetic-language-20",
+        "path": "src/validation.py",
+        "role": "synthetic-role-25",
+        "startLine": 42
+      }
+    ],
+    "confidence": {
+      "level": "synthetic-level-9",
+      "rationale": "synthetic-rationale-26"
+    },
+    "extensions": {},
+    "findingId": "finding-pasted-042",
+    "fingerprints": {
+      "algorithm": "synthetic-algorithm-27",
+      "primary": "synthetic-primary-28"
+    },
+    "identity": {
+      "anchor": "synthetic-anchor-29"
+    },
+    "locations": [
+      {
+        "endLine": 45,
+        "path": "src/validation.py",
+        "role": "synthetic-role-21",
+        "startLine": 42
+      },
+      {
+        "endLine": 45,
+        "path": "src/validation.py",
+        "role": "synthetic-role-25",
+        "startLine": 42
+      }
+    ],
+    "occurrenceId": "occurrence-pasted-093",
+    "preventiveControls": [
+      "synthetic-preventiveControls-30"
+    ],
+    "provenance": {
+      "source": "synthetic-source-31"
+    },
+    "remediation": "synthetic-remediation-32",
+    "remediationTests": [
+      "synthetic-remediationTests-33"
+    ],
+    "rootCause": {
+      "evidenceRefs": [
+        "synthetic-evidenceRefs-1",
+        "synthetic-evidenceRefs-2"
+      ],
+      "summary": "synthetic-summary-34"
+    },
+    "ruleId": "rule-validation-017",
+    "severity": {
+      "changeConditions": "synthetic-limitations-11",
+      "level": "synthetic-level-7",
+      "rationale": "synthetic-why-8"
+    },
+    "summary": "synthetic-summary-35",
+    "taxonomy": {
+      "category": "synthetic-category-36",
+      "cwe": [
+        "synthetic-cwe-37",
+        "synthetic-cwe-38"
+      ]
+    },
+    "title": "synthetic-title-39",
+    "validation": {
+      "assertions": [
+        "synthetic-assertions-40",
+        "synthetic-assertions-41"
+      ],
+      "counterEvidence": [
+        "synthetic-counterEvidence-42"
+      ],
+      "evidenceRefs": [
+        "synthetic-evidenceRefs-1",
+        "synthetic-evidenceRefs-2"
+      ],
+      "limitations": [
+        "synthetic-limitations-43"
+      ],
+      "method": "synthetic-method-44",
+      "summary": "synthetic-rationale-26"
+    }
+  },
+  "question": "Which finding is it, and where in the code is the problem?",
+  "answer": "The rule is rule-validation-017. The problem is in src/validation.py:42-45, where the input reaches the validation function. No source revision was supplied.",
+  "delegation": {
+    "name": "transfer_to_Generalist",
+    "args": {
+      "handoff_instruction": "Explain the pasted finding and its code location.",
+      "handoff_title": "Explain code security finding"
+    }
+  },
+  "closing": {
+    "name": "respond_to_user",
+    "args": {
+      "outcome": "completed",
+      "reuse_latest_worker_answer": true
+    }
+  }
+}
