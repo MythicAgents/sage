@@ -302,6 +302,7 @@ FINDING = sample.finding(3)  # src/module_3.js lines 13-15, and src/routes.js li
     "src/module_3.js:13", "`src/module_3.js:13-15`", "module_3.js:15", "`src/module_3.js` (lines 13–15)",
     "src/module\\_3.js, line 14", "line 13 of `src/module_3.js`", "| `src/module_3.js` | 13 |", "src/routes.js:43",
     "**src/module_3.js** at line 13", "src/module_3.js#L13",
+    "**File:** `src/module_3.js` | **Lines 13–15**", "src/module_3.js, lines 13–15",
 ])
 def test_accepted_ways_to_name_the_place(text):
     assert check.names_place(f"The lookup is in {text}.", FINDING)
@@ -313,6 +314,36 @@ def test_accepted_ways_to_name_the_place(text):
 ])
 def test_near_matches_that_do_not_name_the_place(text):
     assert not check.names_place(f"The lookup is in {text}.", FINDING)
+
+
+# The three answer layouts the live attempts recorded. The structure is the answers'; the text is synthetic.
+MYTHIC_TABLE = ("That is `finding-003`.\n\n### src/module_3.js\n\n"
+                "| Start line | End line | What is there |\n|-----|-----|-----|\n"
+                "| 13 | 15 | the row lookup the finding describes |\n")
+FOLDER_TABLE = ("### src/module_3.js\n\n| Start | End |\n|-----|-----|\n| 13 | 15 |\n\n"
+                "```js\n// src/module_3.js:13-15\n```\n")
+PASTE_TABLE = "**File:** `src/module_3.js` | **Lines 13–15**\n\n```js\n// src/module_3.js:13-15\n```\n"
+
+
+@pytest.mark.parametrize("text, recorded", [
+    (MYTHIC_TABLE, "attempt 3's Mythic final: the file in a heading, both of its ranges in the table's rows"),
+    (FOLDER_TABLE, "the folder finals of attempts 1 and 3: the same table plus an inline fence"),
+    (PASTE_TABLE, "the paste finals of attempts 1 and 3: a label row plus an inline fence"),
+])
+def test_the_recorded_answer_layouts_name_the_place(text, recorded):
+    assert check.names_place(text, FINDING), recorded
+
+
+@pytest.mark.parametrize("text, recorded", [
+    ("That is `finding-003`.\n\n### src/module_3.js\n\n| Start | End | What is there |\n|-----|-----|-----|\n"
+     "| 43 | 44 | another finding's rows |\n", "the table's rows carry a different finding's ranges"),
+    ("### src/module_3.js\n\n| What is there |\n|-----|\n| the row lookup the finding describes |\n",
+     "the table names the file but holds no line tokens"),
+    ("The lookup is in `src/module_3.js`.\n\n### src/routes.js\n\n| Handler | Line |\n|-----|-----|\n"
+     "| readRow | 13 |\n", "in-range digits in a table led in by another file's heading"),
+])
+def test_the_recorded_table_layouts_that_must_still_fail(text, recorded):
+    assert not check.names_place(text, FINDING), recorded
 
 
 def test_an_id_is_matched_whole():

@@ -404,7 +404,7 @@ no Mythic task. Its `--help` holds the segments, the did-it-run gate and the pas
 - The run file holds report text and answers. Keep it in an ignored folder, such as `.sage_history/`.
 - The script answers only the `/uploads` card, by the choice bound to its own file. To pick by hand from the CLI, use
   `native_chat.py select-pending` (see `skills/sage-live-runner/SKILL.md`).
-- Version 3 also requires successful startup and full-readiness evidence in the verifier. Live readiness, arm,
+- Since version 3 the verifier also requires successful startup and full-readiness evidence. Live readiness, arm,
   probe and attempt check the plan before login or mutation. The 120-minute whole-check allowance is shared across
   commands, including the probe; reissuing a command does not renew it. Earlier protocols are left unchanged.
 - The check requires Sage's report-selection reply for `pick_accepted`; Mythic's click receipt is kept
@@ -415,6 +415,15 @@ no Mythic task. Its `--help` holds the segments, the did-it-run gate and the pas
   A model can answer entirely through `respond_to_user`: requiring separate model prose falsely reported a route
   error. The checker now uses parsed inference plus the native final; its regression caught this before live use
   (2026-12-29; one offline CI run interrupted for the repair).
+- **A correct answer can fail `answer_place` when its layout is one the matcher does not know.** Attempt 3's Mythic
+  final put the file in a section heading and the line ranges in the rows of the table below it; the fixed-form
+  matcher knew only adjacency forms (`path:12`, a label row, an inline fence), so a correct answer failed the
+  criterion and cost the attempt. The matcher now also accepts the recorded table layouts — the path in a table
+  row, or in the line above a table, with any of the finding's line numbers anywhere in that same table — while
+  every negative still fails (a table about another file, out-of-range rows, a table with the path but no line
+  tokens). Extend accepted forms only from recorded answers, and pin each recorded layout as a test, so the next
+  new layout is a red test before it is a failed attempt. (Learned 2026-12-29; cost: one failed live attempt,
+  ~6 minutes, ~103k observed tokens.)
 - **Container start is not application readiness.** An immediate post-arm check saw neither Sage's registration nor
   its initialized ledger; both appeared later. Compose had returned before Sage's startup finished. The bounded arm
   wait and `test_check_report_intake.py`'s real CLI/ledger regression cover this interval; only service transport and

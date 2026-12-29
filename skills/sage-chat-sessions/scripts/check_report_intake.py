@@ -67,6 +67,7 @@ import stat
 import subprocess
 import sys
 import time
+from bisect import bisect_right
 from pathlib import Path
 from typing import Any
 
@@ -89,7 +90,7 @@ MAX_STEPS = 20
 SETTLE_SECONDS = 10  # Phoenix exports spans in batches
 MARK_BEGIN, MARK_END = "# >>> report-intake check (temporary; removed by cleanup)", "# <<< report-intake check"
 DONE = {"completed", "complete"}
-PROTOCOL = "source-review-report-intake-v3"
+PROTOCOL = "source-review-report-intake-v4"
 STARTUP_SECONDS = 120
 STARTUP_INTERVAL = 2
 
@@ -285,9 +286,42 @@ def names_id(text: str, finding_id: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(finding_id)}(?![\w-])", _unescaped(text)) is not None
 
 
+def _table_rows(text: str) -> tuple[list[str], list[int], list[tuple[int, int, int]]]:
+    """Markdown table blocks: maximal runs of contiguous rows each containing ``|``, with each block's
+    lead-in — the nearest non-blank, non-table row above it — and each row's starting offset."""
+    rows, starts, blocks = text.split("\n"), [0], []
+    for row in rows:
+        starts.append(starts[-1] + len(row) + 1)
+    index = 0
+    while index < len(rows):
+        if "|" in rows[index]:
+            first = index
+            while index < len(rows) and "|" in rows[index]:
+                index += 1
+            lead = first - 1
+            while lead >= 0 and (not rows[lead].strip() or "|" in rows[lead]):
+                lead -= 1
+            blocks.append((first, index, lead))
+        else:
+            index += 1
+    return rows, starts, blocks
+
+
+def _line_token_in(rows: list[str], lines: tuple[int, int]) -> bool:
+    """One standalone number anywhere in these rows lies in the finding's line range."""
+    for row in rows:
+        for token in re.findall(r"(?<!\w)(\d+)(?!\w)", row):
+            if lines[0] <= int(token) <= lines[1]:
+                return True
+    return False
+
+
 def names_place(text: str, finding: dict) -> bool:
-    """A file of the finding with one of its lines: ``path:12``, ``path (lines 12-14)``, ``line 12 of path``."""
+    """A file of the finding with one of its lines: ``path:12``, ``path (lines 12-14)``, ``line 12 of path``, or
+    the recorded table layouts — the path in a table row, or in the line above a markdown table, with any of the
+    finding's line numbers anywhere in that same table."""
     text = _unescaped(text)
+    rows, starts, blocks = _table_rows(text)
     for place in finding.get("locations") or []:
         lines = _line_range(place)
         if lines is None:
@@ -300,6 +334,10 @@ def names_place(text: str, finding: dict) -> bool:
                 before = re.search(r"(?:lines?|L)\s*[`*]*(\d+)(?:\s*[-–]\s*\d+)?[`*]*\s*(?:of|in)\s*[`*\"'(]*(?:[\w./-]*/)?$",
                                    text[max(0, match.start() - 80):match.start()], re.I)
                 if any(found and lines[0] <= int(found.group(1)) <= lines[1] for found in (after, before)):
+                    return True
+                row = bisect_right(starts, match.start()) - 1
+                if any((lead == row or first <= row < last) and _line_token_in(rows[first:last], lines)
+                       for first, last, lead in blocks):
                     return True
     return False
 
