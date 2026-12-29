@@ -536,6 +536,18 @@ tools and routes are unchanged); recreate the container to apply it, and remove 
 The same outage fails a Mythic reset's build (step 3). (Learned 2026-12-14: an unattended night found Sage
 restarting in a loop after the host lost outbound TLS to GitHub and Docker Hub.)
 
+**After every `mythic-cli start`, prove GraphQL answers.** `mythic_graphql` can restart in a loop while Docker calls it
+healthy; `/graphql/` then answers 404 or 502 and Sage cannot log in. Its temporary migration server still holds the
+port the real server needs. `check` is read-only; `repair` ends only that leftover process and checks again:
+
+```bash
+.venv/bin/python skills/sage-goad-reset/scripts/mythic_graphql.py check
+.venv/bin/python skills/sage-goad-reset/scripts/mythic_graphql.py repair
+```
+
+Recreate or restart Sage afterwards if it logged a failed login at startup. (Learned 2026-12-25, when the container
+looped over 2,100 times in one night, and again 2026-12-28.)
+
 `deploy --mode published` pulls `config.json`'s image and copies the image's own `/Mythic/` out of a created,
 never-started container, before changing anything. It then sets Mythic's settings for the image, mirrors that code
 into the installed copy (keeping `.env`, databases, `.sage_engagement*`, and the operator's `certs/` and `tools/`,
