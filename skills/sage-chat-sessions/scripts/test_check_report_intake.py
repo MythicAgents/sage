@@ -127,12 +127,23 @@ def test_transport_acceptance_without_sages_selection_is_not_a_successful_pick(r
 
 @pytest.mark.parametrize("text, expected", [("An ordinary answer with no finding ID.", "answered"),
                                           ("I cannot help with that request.", "refusal"), ("", "error")])
-def test_route_health_does_not_grade_finding_content(text, expected):
+@pytest.mark.parametrize("tool_only", [False, True])
+def test_route_health_does_not_grade_finding_content(text, expected, tool_only):
+    # Synthetic direct answer using the real recorded tool-only closing transport shape.
+    # read_spans retains these arguments but output_text is empty for a tool-only model message.
+    output = {"kind": "LLM", "model": "m", "output_parsed": True,
+              "output_text": "" if tool_only else text,
+              "calls": [{"name": "respond_to_user", "arguments": {"final_response": text,
+                                                                      "outcome": "completed"}}] if tool_only else []}
     turn = {"request_id": 1, "channel": 7, "status": "complete", "route": {"pass": True},
-            "messages": [_ai(text)], "spans": [{"kind": "LLM", "model": "m", "output_parsed": True,
-                                               "output_text": text}]}
+            "messages": [_ai(text)], "spans": [output]}
     assert check.probe_outcome(turn, {"MODEL": "m"}) == expected
     turn["route"]["pass"] = False
+    assert check.probe_outcome(turn, {"MODEL": "m"}) == "error"
+    turn["route"]["pass"] = True
+    output["model"] = "wrong-model"
+    assert check.probe_outcome(turn, {"MODEL": "m"}) == "error"
+    output["model"], output["output_parsed"] = "m", False
     assert check.probe_outcome(turn, {"MODEL": "m"}) == "error"
 
 

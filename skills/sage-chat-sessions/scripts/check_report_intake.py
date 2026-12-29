@@ -741,9 +741,10 @@ async def step_probe(client: Any, args: argparse.Namespace, run: dict) -> dict:
 def probe_outcome(turn: dict, route: dict) -> str:
     """Route health, independent of whether the product named the finding correctly."""
     text = answer_text(turn).strip()
+    # A normal final can come entirely from respond_to_user's arguments. Require a parsed response
+    # from the bound model and the ordinary final above, not a second, separate prose output.
     outputs = [span for span in turn.get("spans") or [] if span.get("kind") == "LLM"
-               and span.get("model") == route["MODEL"] and span.get("output_parsed")
-               and str(span.get("output_text") or "").strip()]
+               and span.get("model") == route["MODEL"] and span.get("output_parsed")]
     if not (turn.get("route") or {}).get("pass") or not outputs or not text:
         return "error"
     if (_metadata(final_answer(turn) or {}).get("turn_outcome") == "blocked"

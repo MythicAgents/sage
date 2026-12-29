@@ -404,6 +404,9 @@ no Mythic task. Its `--help` holds the segments, the did-it-run gate and the pas
   never a combination of worker text and a closing. Route health requires an ordinary answer from the bound model;
   whether that answer names the finding is recorded separately. Each send checks the stored channel and operator
   overrides with the deployed request resolver before inference. Earlier run records and verdicts remain unchanged.
+  A model can answer entirely through `respond_to_user`: requiring separate model prose falsely reported a route
+  error. The checker now uses parsed inference plus the native final; its regression caught this before live use
+  (2026-12-29; one offline CI run interrupted for the repair).
 - **Mythic does not keep the key order of a card's `data`.** Sage wrote a card's file table with `mythic-1` first and got
   it back as `folder-1`, `folder-2`, `mythic-1`, then refused the operator's valid pick with "That answer does not match
   this chat's file card". A card with rows from one source only worked, and the offline tests used a synthetic card that
