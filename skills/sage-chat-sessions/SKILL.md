@@ -399,6 +399,12 @@ no Mythic task. Its `--help` holds the segments, the did-it-run gate and the pas
 - The run file holds report text and answers. Keep it in an ignored folder, such as `.sage_history/`.
 - The script answers only the `/uploads` card, by the choice bound to its own file. To pick by hand from the CLI, use
   `native_chat.py select-pending` (see `skills/sage-live-runner/SKILL.md`).
+- `pick_accepted` means that Mythic took the answer, not that Sage did. Read Sage's reply to the pick as well.
+- **Mythic does not keep the key order of a card's `data`.** Sage wrote a card's file table with `mythic-1` first and got
+  it back as `folder-1`, `folder-2`, `mythic-1`, then refused the operator's valid pick with "That answer does not match
+  this chat's file card". A card with rows from one source only worked, and the offline tests used a synthetic card that
+  kept the order. Never compare or rely on key order in anything read back from Mythic, and give a synthetic card the
+  same reordering. (Learned 2026-12-28; it cost one live attempt.)
 
 ## Boundaries
 
