@@ -25,6 +25,19 @@ then the `serial`-marked tests in one process), with workers sized from free mem
 once excluded now live append-only under `.sage_history/evaluation/architecture-policy/`. A trailing `supported`
 argument is still accepted and ignored. See `docs/development/TEST_TIERS.md`.
 
+**A pass ended with 137 or 143 reached its memory cap.** First compare its peak with earlier runs that used the same
+number of workers (`journalctl --user | grep offline-suite`). If the peak grew, a new test is the likely cause, and more
+free memory only hides it. The kernel's record (`journalctl -k`) lists each process. If the first one, pytest's
+controller, is far above 1.2 GiB, tests are capturing too much output. One cause: a test that calls
+`MythicTools.login()` or `mythic.login()` without Sage's startup code leaves a handler on the shared `mythic` logger, so
+every later test on that worker logs each line once more per login. Call `install_mythic_client_log_guard()` in the
+fixture, as `main.py` does, and restore the class afterwards (see `test_source_review_file_card.py`). This cost three
+full suite runs and a wrong first fix.
+
+**Before the full suite, run the tests that pin what you changed.** A new Supervisor tool also changes the counts in
+`test_prompt_externalization.py`; missing that cost one more full run. `grep -rl <prompt or tool name> Payload_Type/sage/tests`
+finds such files.
+
 ## Bundled Scripts
 
 - `source_review_discovery.py prepare|run|packet|verify` and `source_review_package.py prepare|smoke` — attributed static finding, unchanged isolated app package and bounded native-chat read experiment; see the [workflow and evidence limits](references/source-review-discovery.md). Preparation grants no live authority.

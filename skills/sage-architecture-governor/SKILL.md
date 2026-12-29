@@ -34,6 +34,10 @@ python3 skills/sage-architecture-governor/scripts/open_gate.py open --reason "ap
 
 Inspect with `open_gate.py status` and close with `open_gate.py close`. A token does not grant live authority.
 
+The hook also reads shell commands, so `git add` of an edited prompt needs an open token too. The token must cover every
+high-risk path in that command: stage the prompt file in a command of its own, or a prompt-only token is refused. This
+cost one refused commit and a second token.
+
 The project PreToolUse hook hard-denies prompt edits without a scoped token, advises on other high-risk paths,
 and protects an active review lease when one was deliberately opened. Its source remains the enforcement authority.
 Ordinary development measurement needs no token or lease. Do not create one merely to satisfy a historical recipe.
