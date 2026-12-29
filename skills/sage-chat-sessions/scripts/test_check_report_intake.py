@@ -252,8 +252,8 @@ def test_the_check_names_what_sage_names():
 
 
 @pytest.mark.parametrize("tokens_each, admitted", [
-    (1_000, 15),  # the call limit
-    (19_000, 12),  # the token limit, at the largest call measured in this kind of chat; the check expects about nine
+    (1_000, 30),  # the call limit
+    (19_000, 28),  # the token limit, at the largest call measured in this kind of chat; the check expects about nine
 ])
 def test_sage_itself_accepts_the_limit_and_stops_at_it(tmp_path, tokens_each, admitted):
     """Sage's own ledger reads the limit file. Each call reserves its tokens first, then settles what it used."""
@@ -432,7 +432,7 @@ def test_the_attempt_needs_an_answered_probe(drive):
 
 
 def test_a_passed_limit_stops_the_open_request_and_the_run(drive):
-    live = drive(tokens_each=120_000)
+    live = drive(tokens_each=check.LIMITS["tokens"] * 2 // 5)
     live.step("probe")
     summary = live.step("attempt")
     assert "tokens limit" in summary["stopped"] and summary["segments"] == ["folder"]

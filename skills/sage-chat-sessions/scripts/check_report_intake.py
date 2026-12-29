@@ -78,7 +78,7 @@ REPORT_NAME, MANIFEST_NAME = "findings.json", "scan-manifest.json"
 SEGMENTS = {"folder": "conversation", "mythic": "supervised", "paste": "conversation"}
 QUESTIONS = ("probe", *SEGMENTS)
 # Sage enforces the calls and tokens before each dispatch; the script enforces them and the minutes from outside.
-LIMITS = {"calls": 15, "tokens": 300_000, "minutes": 60}
+LIMITS = {"calls": 30, "tokens": 600_000, "minutes": 120}
 # Reserved for each call until its real usage is known. A larger reservation admits fewer calls at once, which lowers
 # the worst case; the largest call measured in this kind of chat used about 19,000 tokens.
 RESERVATION = 75_000
