@@ -81,7 +81,9 @@ def run() -> dict:
     pasted = f"{QUESTIONS['paste']['question']}\n\n{check.raw_of(control, 'finding-005')}"
     return copy.deepcopy({
         "protocol": check.PROTOCOL, "control": control, "questions": QUESTIONS, "operation_id": OPERATION, "dry_run": False,
-        "readiness": {"code": {"pass": True}, "route": {"pass": True}}, "probe": {"outcome": "answered"},
+        "startup": {"status": "ready"},  # Synthetic successful startup/full-readiness evidence.
+        "readiness": {"code": {"pass": True}, "route": {"pass": True}, "verdict": "ready"},
+        "probe": {"outcome": "answered"},
         "newest_task_before": 40, "newest_task_after": 40, "usage": {"calls": 8, "tokens": 90_000},
         "segments": {
             "folder": {"container_sha256": [control["report"]["sha256"], control["manifest"]["sha256"]],
@@ -502,6 +504,7 @@ def drive(monkeypatch, tmp_path):
                      for name, number in ASKED.items()}
         record = {"protocol": check.PROTOCOL, "control": check.read_control(REPORT, MANIFEST), "questions": questions, "operation_id": OPERATION,
                   "dry_run": dry_run, "report_path": str(source / "findings.json"),
+                  "startup": {"status": "ready"},  # Synthetic startup; startup fixture exercises the real arm.
                   "readiness": {"code": {"pass": True}, "route": {"pass": True}, "verdict": "ready"}}
 
         def step(name):
@@ -565,18 +568,13 @@ def test_the_dry_run_asks_no_question_even_when_the_command_works(drive):
     assert [prompt for _channel, prompt in live.sage.sent] == ["/uploads"] and live.record["usage"]["calls"] == 0
 
 
-def test_arm_and_cleanup_leave_the_installed_copy_as_it_was(drive):
-    live = drive()
-    live.record["readiness"]["verdict"] = "arm_required"
+def test_arm_and_cleanup_leave_the_installed_copy_as_it_was(startup):
+    live = startup
     before = (live.installed / ".env").read_bytes()
-    live.step("arm")
+    assert live.cli("arm") == 0
     assert (live.installed / ".env").read_bytes().startswith(before + check.MARK_BEGIN.encode())
-    assert check._limit_state(live.record) == {"armed": True, "read_by_sage": False, "unused": True}
-    live.record["readiness"]["verdict"] = "ready"
-    live.step("probe")
-    live.step("attempt")
-    assert list((live.installed / "uploads").iterdir())
-    live.step("cleanup")
+    assert check._limit_state(live.record) == {"armed": True, "read_by_sage": True, "unused": True}
+    assert live.cli("cleanup") == 0
     assert sorted(path.name for path in live.installed.iterdir()) == [".env", ".env.local"]
     assert (live.installed / ".env").read_bytes() == before
 
@@ -589,3 +587,391 @@ def test_cleanup_keeps_what_the_operator_had_in_the_folder(drive):
     live.step("attempt")
     live.step("cleanup")
     assert [path.name for path in (live.installed / "uploads").iterdir()] == ["mine.txt"]
+
+
+@pytest.fixture
+def startup(drive, monkeypatch, tmp_path):
+    """Recorded false/later-true startup shape; synthetic timing, transport and deployment.
+
+    The December 29 check saw both registration and ledger absent; a later observation
+    saw both present and zero reservations. Their first-ready times were not recorded.
+    File handling, ledger inspection, arm, CLI dispatch/persistence and readiness are real.
+    """
+    from ai.resource_budget import ResourceLedger
+
+    live = drive()
+    live.record.pop("startup", None)
+    live.record["readiness"]["verdict"] = "arm_required"
+    path = tmp_path / "run.json"
+    check._save(path, live.record)
+    state = types.SimpleNamespace(now=0.0, consumer_at=2.0, ledger_at=4.0, samples=0,
+                                  starts=0, logins=0, start_code=0, read_error=False,
+                                  spent=False, interrupt=False, open_requests=False,
+                                  code_ok=True, route_ok=True, held=False, guard_ok=True, guard_checks=0)
+    clock = types.SimpleNamespace(monotonic=lambda: state.now, time=lambda: 1_800_000_000 + state.now,
+                                 strftime=check.time.strftime)
+    monkeypatch.setattr(check, "time", clock)
+
+    async def sleep(seconds):
+        assert 0 < seconds <= 2
+        state.now += seconds
+        if state.interrupt:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(check.asyncio, "sleep", sleep)
+    live.sage.READINESS_QUERY = "query SageChatReadiness { consuming_container { container_running deleted } }"
+
+    async def login():
+        state.logins += 1
+        return "synthetic-client"
+
+    live.sage.login = login
+    old_query = live.sage.execute_custom_query
+
+    async def query(client, text, variables):
+        assert client == "synthetic-client"
+        if text == live.sage.READINESS_QUERY:
+            state.samples += 1
+            if state.read_error:
+                raise RuntimeError("synthetic transport detail must not escape")
+            armed = json.loads(path.read_text()).get("armed")
+            if armed and state.now >= state.ledger_at:
+                directory = Path(armed["directory"])
+                ledger_path = directory / "ledger.jsonl"
+                if not ledger_path.exists():
+                    ledger = ResourceLedger(directory / "budget.json", ledger_path)
+                    # Sage's first control-plane read initializes its ledger without inference.
+                    ledger.reserve({"control_requests": 1}, "control")
+                    if state.spent:
+                        ledger.reserve({"provider_requests": 1, "provider_tokens": check.RESERVATION}, "provider")
+            return {"consuming_container": [{"container_running": state.now >= state.consumer_at, "deleted": False}]}
+        if text == check.OPEN_QUERY:
+            return {"chat_request": [{"id": 1}] if state.open_requests else []}
+        if text == check.FILES_QUERY and state.held:
+            return {"filemeta": [{"id": 1}]}
+        return await old_query(client, text, variables)
+
+    live.sage.execute_custom_query = query
+
+    def start_container():
+        state.starts += 1
+        # Cleanup bindings must already be on disk when a restart can interrupt us.
+        saved = json.loads(path.read_text())
+        state.saved_before_start = bool(saved.get("armed"))
+        return {"returncode": state.start_code}
+
+    monkeypatch.setattr(check, "_deployment", lambda: types.SimpleNamespace(
+        _start_container=start_container, _container_started_at=lambda: 2, _digest_container=lambda: (None, None, 1)))
+    monkeypatch.setattr(check, "_reads", lambda: types.SimpleNamespace(
+        read_route=lambda _path: {"MODEL": "m"}, line_files=lambda _commit: ["runtime.py"],
+        files_gate=lambda *_args: {"pass": state.code_ok}, route_state=lambda *_args: {"pass": state.route_ok}))
+    execute = check.subprocess.run
+
+    def guarded(command, **options):
+        if command[0] == "sage-line":
+            state.guard_checks += 1
+            return types.SimpleNamespace(returncode=0 if state.guard_ok else 1, stdout="", stderr="")
+        return execute(command, **options)
+
+    monkeypatch.setattr(check.subprocess, "run", guarded)
+    questions = tmp_path / "questions.json"
+    questions.write_text(json.dumps(live.record["questions"]))
+    questions.chmod(0o600)
+    phoenix = tmp_path / "phoenix.db"
+    phoenix.touch()
+    report_path = live.record["report_path"]
+
+    def cli(command, *, plan=True):
+        argv = [command, "--run-file", str(path)]
+        if plan and command in {"readiness", "arm", "probe", "attempt"}:
+            argv += ["--plan", "plan.md"]
+        if command in {"arm", "probe", "attempt"}:
+            argv += ["--authorized-by", "test"]
+        if command in {"readiness", "probe", "attempt", "dry-run"}:
+            argv += ["--phoenix-db", str(phoenix), "--route-file", "route"]
+        if command == "readiness":
+            argv += ["--report", report_path, "--questions", str(questions), "--commit", "test-commit"]
+        args = check._parser().parse_args(argv)
+        code = asyncio.run(check._main(args))
+        live.record = json.loads(path.read_text()) if path.exists() else {}
+        return code
+
+    live.cli, live.state, live.path = cli, state, path
+    return live
+
+
+def test_arm_cli_waits_for_registration_and_current_ledger(startup):
+    live = startup
+    assert live.cli("arm") == 0
+    assert live.state.now == 4
+    assert live.state.saved_before_start
+    assert live.state.samples == 3 and live.state.starts == 1 and live.state.logins == 1
+    assert check._limit_state(live.record) == {"armed": True, "read_by_sage": True, "unused": True}
+    assert not live.sage.sent and not live.sage.modes
+    assert live.cli("readiness") == 0
+    assert live.record["readiness"]["verdict"] == "ready"
+
+
+@pytest.mark.parametrize("consumer_at,ledger_at,elapsed,samples", [(4, 0, 4, 3), (0, 0, 0, 1)])
+def test_startup_accepts_either_order_without_unconditional_sleep(startup, consumer_at, ledger_at, elapsed, samples):
+    live = startup
+    live.state.consumer_at, live.state.ledger_at = consumer_at, ledger_at
+    assert live.cli("arm") == 0
+    assert live.state.now == elapsed and live.state.samples == samples and live.state.starts == 1
+    assert live.record["startup"]["reason"] == "ready"
+
+
+def _cannot_revive(live):
+    before, logins, starts = live.path.read_bytes(), live.state.logins, live.state.starts
+    for command in ("arm", "readiness", "probe", "attempt"):
+        assert live.cli(command) != 0
+        assert live.path.read_bytes() == before
+    assert live.state.logins == logins and live.state.starts == starts
+    assert not live.sage.sent and not live.sage.modes
+
+
+@pytest.mark.parametrize("missing", ["registration", "ledger", "old-ledger-only"])
+def test_one_startup_deadline_is_terminal_even_after_cleanup_and_later_ready(startup, missing):
+    live = startup
+    before = (live.installed / ".env").read_bytes()
+    if missing == "registration":
+        live.state.consumer_at = 999
+    else:
+        live.state.ledger_at = 999
+    if missing == "old-ledger-only":
+        old = live.installed / ".report-intake-check-old"
+        old.mkdir()
+        (old / "ledger.jsonl").write_text('{"type":"start"}\n')
+    assert live.cli("arm") != 0
+    assert live.state.now == 120 and live.state.samples == 60 and live.state.starts == 1
+    assert live.record["startup"]["reason"] == "deadline"
+    assert live.record["startup"]["elapsed_seconds"] == live.record["startup"]["deadline_seconds"] == 120
+    terminal = copy.deepcopy(live.record["terminal_failure"])
+    live.state.consumer_at = live.state.ledger_at = 0
+    _cannot_revive(live)
+    assert live.cli("cleanup") == 0
+    assert (live.installed / ".env").read_bytes() == before
+    assert Path(live.path.with_name("installed-env.original")).read_bytes() == before
+    assert live.record["terminal_failure"] == terminal
+    _cannot_revive(live)
+    assert live.cli("verify") != 0 and live.record["result"]["verdict"] == "not run"
+
+
+@pytest.mark.parametrize("failure,reason", [("start", "start_failed"), ("query", "read_failed:RuntimeError"),
+                                           ("spent", "ledger_spent"), ("ledger-read", "read_failed:OSError")])
+def test_startup_failure_stops_immediately_and_keeps_cleanup(startup, monkeypatch, failure, reason):
+    live = startup
+    live.state.consumer_at = live.state.ledger_at = 0
+    before = (live.installed / ".env").read_bytes()
+    live.state.start_code = 7 if failure == "start" else 0
+    live.state.read_error = failure == "query"
+    live.state.spent = failure == "spent"
+    read_text = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path.name == "ledger.jsonl" and failure == "ledger-read":
+            raise OSError("private synthetic text")
+        return read_text(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", read)
+        assert live.cli("arm") != 0
+    assert live.state.now == 0 and live.state.starts == 1
+    assert live.record["startup"]["reason"] == reason
+    assert "private synthetic" not in live.path.read_text()
+    assert "synthetic transport detail" not in live.path.read_text()
+    _cannot_revive(live)
+    live.state.start_code = 0
+    assert live.cli("cleanup") == 0
+    assert (live.installed / ".env").read_bytes() == before
+
+
+@pytest.mark.parametrize("field", ["code_ok", "route_ok", "open_requests", "held", "phoenix", "spent", "registration"])
+def test_startup_does_not_replace_any_full_readiness_condition(startup, field):
+    live = startup
+    assert live.cli("arm") == 0
+    if field in {"code_ok", "route_ok"}:
+        setattr(live.state, field, False)
+    elif field in {"open_requests", "held"}:
+        setattr(live.state, field, True)
+    elif field == "phoenix":
+        (live.path.parent / "phoenix.db").unlink()
+    elif field == "registration":
+        live.state.consumer_at = 999
+    else:
+        from ai.resource_budget import ResourceLedger
+        directory = Path(live.record["armed"]["directory"])
+        ResourceLedger(directory / "budget.json", directory / "ledger.jsonl").reserve(
+            {"provider_requests": 1, "provider_tokens": check.RESERVATION}, "provider")
+    assert live.cli("readiness") != 0
+    assert live.record["terminal_failure"]["stage"] == "readiness"
+    _cannot_revive(live)
+    assert live.cli("cleanup") == 0
+    _cannot_revive(live)
+
+
+def test_initial_and_full_readiness_each_run_once(startup):
+    live = startup
+    check._save(live.path, {})
+    live.state.consumer_at = 0
+    assert live.cli("readiness") == 0
+    assert live.record["readiness"]["verdict"] == "arm_required"
+    before = live.path.read_bytes()
+    assert live.cli("readiness") != 0 and live.path.read_bytes() == before
+    assert live.cli("arm") == 0
+    assert live.cli("readiness") == 0
+    before = live.path.read_bytes()
+    assert live.cli("readiness") != 0 and live.path.read_bytes() == before
+
+
+def test_interrupted_wait_is_saved_and_cannot_start_a_new_deadline(startup):
+    live = startup
+    live.state.interrupt = True
+    assert live.cli("arm") != 0
+    assert live.record["startup"]["reason"] == "interrupted"
+    assert live.state.now == 2
+    _cannot_revive(live)
+    assert live.cli("cleanup") == 0
+    _cannot_revive(live)
+
+
+def test_saved_arm_survives_uncaught_process_interruption(startup, monkeypatch):
+    live = startup
+    before = (live.installed / ".env").read_bytes()
+
+    class ProcessInterrupted(BaseException):
+        pass
+
+    def crash():
+        assert json.loads(live.path.read_text())["startup"]["status"] == "arming"
+        raise ProcessInterrupted()
+
+    deployment = check._deployment()
+    with monkeypatch.context() as patch:
+        patch.setattr(check, "_deployment", lambda: types.SimpleNamespace(_start_container=crash))
+        with pytest.raises(ProcessInterrupted):
+            live.cli("arm")
+    assert json.loads(live.path.read_text())["startup"]["status"] == "arming"
+    _cannot_revive(live)
+    assert deployment._start_container  # Restore remains available independently of the crash.
+    assert live.cli("cleanup") == 0
+    assert (live.installed / ".env").read_bytes() == before
+    _cannot_revive(live)
+
+
+@pytest.mark.parametrize("command", ["arm", "readiness", "probe", "attempt", "verify", "cleanup"])
+def test_prior_protocol_is_rejected_before_login_without_mutation(startup, command):
+    live = startup
+    live.record["protocol"] = "source-review-report-intake-v2"
+    check._save(live.path, live.record)
+    before = live.path.read_bytes()
+    assert live.cli(command) != 0
+    assert live.path.read_bytes() == before and live.state.logins == live.state.starts == 0
+
+
+@pytest.mark.parametrize("command", ["readiness", "arm", "probe", "attempt"])
+def test_attempt_guard_runs_before_login_and_mutation(startup, command):
+    live = startup
+    if command == "readiness":
+        check._save(live.path, {})
+    live.state.guard_ok = False
+    before = live.path.read_bytes()
+    assert live.cli(command) != 0
+    assert live.path.read_bytes() == before
+    assert live.state.guard_checks == 1 and live.state.logins == live.state.starts == 0
+
+
+@pytest.mark.parametrize("missing_plan", [True, False])
+def test_plan_guard_refusal_does_not_create_a_new_record(startup, missing_plan):
+    live = startup
+    live.path.unlink()
+    live.state.guard_ok = False
+    assert live.cli("readiness", plan=not missing_plan) != 0
+    assert not live.path.exists()
+    assert live.state.logins == live.state.starts == 0
+
+
+def test_login_failure_is_saved_without_leaking_transport_detail(startup):
+    live = startup
+
+    async def failed_login():
+        raise RuntimeError("private login data")
+
+    live.sage.login = failed_login
+    assert live.cli("arm") != 0
+    assert live.record["terminal_failure"]["reason"] == "RuntimeError"
+    assert "private login data" not in live.path.read_text()
+    _cannot_revive(live)
+
+
+@pytest.mark.parametrize("mode", ["slow", "timeout"])
+def test_every_async_startup_read_uses_remaining_deadline(startup, monkeypatch, mode):
+    live = startup
+    live.state.consumer_at = 999
+    real_wait = asyncio.wait_for
+    limits = []
+
+    async def wait(awaitable, *, timeout):
+        limits.append(timeout)
+        if mode == "timeout" or timeout < 50:
+            awaitable.close()
+            live.state.now += timeout
+            raise TimeoutError()
+        result = await real_wait(awaitable, timeout=timeout)
+        live.state.now += 50
+        return result
+
+    monkeypatch.setattr(check.asyncio, "wait_for", wait)
+    assert live.cli("arm") != 0
+    assert limits == ([120] if mode == "timeout" else [120, 68, 16])
+    assert live.record["startup"]["reason"] == "deadline"
+    assert live.state.now == 120
+    _cannot_revive(live)
+
+
+@pytest.mark.parametrize("field", ["startup", "readiness"])
+@pytest.mark.parametrize("missing", [False, True])
+def test_verifier_needs_startup_and_full_readiness_independently(run, field, missing):
+    if missing:
+        if field == "readiness":
+            run[field].pop("verdict")  # Keep independent code/route evidence intact.
+        else:
+            run.pop(field)
+    else:
+        run[field]["status" if field == "startup" else "verdict"] = "not run"
+    result = check.evaluate(run)
+    assert result["verdict"] == "not run"
+    assert [name for name, held in result["gate"].items() if not held] == [field]
+
+
+def test_whole_check_time_is_shared_between_probe_and_segments(drive):
+    live = drive()
+    live.step("probe")
+    started = live.record["check_started_at"]
+    live.record["check_started_at"] -= check.LIMITS["minutes"] * 60
+    with pytest.raises(check.Stopped, match="time limit"):
+        live.step("attempt")
+    assert len(live.sage.modes) == 1
+    assert live.record["check_started_at"] < started
+
+
+def test_startup_cannot_extend_the_whole_check_deadline(startup):
+    live = startup
+    live.record["check_started_at"] = check.time.time() - check.LIMITS["minutes"] * 60 + 3
+    check._save(live.path, live.record)
+    assert live.cli("arm") != 0
+    assert live.state.now == 3
+    _cannot_revive(live)
+
+
+def test_startup_regression_detects_old_immediate_return(startup, monkeypatch):
+    """Red again: restore just the old immediate return inside this test process."""
+    live = startup
+
+    async def immediate_return(_client, _run):
+        return {}
+
+    monkeypatch.setattr(check, "_wait_for_startup", immediate_return)
+    with pytest.raises(AssertionError):
+        test_arm_cli_waits_for_registration_and_current_ledger(live)
+    assert live.state.now == 0 and live.state.samples == 0

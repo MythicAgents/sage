@@ -382,9 +382,10 @@ from Mythic's files or from a paste, and that Sage then answers about the findin
 no Mythic task. Its `--help` holds the segments, the did-it-run gate and the pass rule.
 
 ```bash
-.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py readiness --run-file <run dir>/run.json --report <dir>/findings.json --questions <questions.json> --commit <branch commit> --route-file <route> --phoenix-db <phoenix.db>
-.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py arm --run-file <run dir>/run.json --authorized-by "<authority>"
-.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py probe --run-file <run dir>/run.json --route-file <route> --phoenix-db <phoenix.db> --authorized-by "<authority>"
+.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py readiness --run-file <run dir>/run.json --report <dir>/findings.json --questions <questions.json> --commit <branch commit> --route-file <route> --phoenix-db <phoenix.db> --plan <plan>
+.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py arm --run-file <run dir>/run.json --plan <plan> --authorized-by "<authority>"
+.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py readiness --run-file <run dir>/run.json --report <dir>/findings.json --questions <questions.json> --commit <branch commit> --route-file <route> --phoenix-db <phoenix.db> --plan <plan>
+.venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py probe --run-file <run dir>/run.json --route-file <route> --phoenix-db <phoenix.db> --plan <plan> --authorized-by "<authority>"
 .venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py attempt --run-file <run dir>/run.json --route-file <route> --phoenix-db <phoenix.db> --plan <plan> --authorized-by "<authority>"
 .venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py verify --run-file <run dir>/run.json
 .venv/bin/python skills/sage-chat-sessions/scripts/check_report_intake.py cleanup --run-file <run dir>/run.json
@@ -392,14 +393,21 @@ no Mythic task. Its `--help` holds the segments, the did-it-run gate and the pas
 
 - Order: deploy, `readiness` (it says `arm_required`), `arm`, `readiness` again (it says `ready`), `probe`, `attempt`,
   `verify`, `cleanup`. A deploy after `arm` deletes the limit file, and Sage then refuses every model call.
-- `readiness` and `verify` change nothing. `arm` and `cleanup` edit the installed `.env` and recreate Sage's container.
+- `arm` waits up to 120 seconds for Sage's chat registration and this arm's unused budget ledger, sampling at most
+  two seconds apart. Then run full readiness once. A failed start/read, spent ledger or timeout stops with a nonzero
+  exit and a saved `not run` result; run cleanup. An interrupted or failed record cannot be armed or resumed, even
+  after cleanup. Keep a separate owner-only directory per attempt, with no existing run file or environment backup.
+- `readiness` and `verify` write only local evidence. `arm` and `cleanup` edit the installed `.env` and recreate Sage's container.
   `probe` and `attempt` call the model. Those four need the operator's live authority.
 - The dry run is `readiness --dry-run`, then `dry-run`, then `verify`, against `dev` as deployed. It makes no model
   call, but it creates a chat channel and puts two files in the installed `uploads/`, which `cleanup` removes.
 - The run file holds report text and answers. Keep it in an ignored folder, such as `.sage_history/`.
 - The script answers only the `/uploads` card, by the choice bound to its own file. To pick by hand from the CLI, use
   `native_chat.py select-pending` (see `skills/sage-live-runner/SKILL.md`).
-- The check's version 2 requires Sage's report-selection reply for `pick_accepted`; Mythic's click receipt is kept
+- Version 3 also requires successful startup and full-readiness evidence in the verifier. Live readiness, arm,
+  probe and attempt check the plan before login or mutation. The 120-minute whole-check allowance is shared across
+  commands, including the probe; reissuing a command does not renew it. Earlier protocols are left unchanged.
+- The check requires Sage's report-selection reply for `pick_accepted`; Mythic's click receipt is kept
   separately. Answer criteria read one final main-window response bound to its request, channel and lifecycle key,
   never a combination of worker text and a closing. Route health requires an ordinary answer from the bound model;
   whether that answer names the finding is recorded separately. Each send checks the stored channel and operator
@@ -407,6 +415,10 @@ no Mythic task. Its `--help` holds the segments, the did-it-run gate and the pas
   A model can answer entirely through `respond_to_user`: requiring separate model prose falsely reported a route
   error. The checker now uses parsed inference plus the native final; its regression caught this before live use
   (2026-12-29; one offline CI run interrupted for the repair).
+- **Container start is not application readiness.** An immediate post-arm check saw neither Sage's registration nor
+  its initialized ledger; both appeared later. Compose had returned before Sage's startup finished. The bounded arm
+  wait and `test_check_report_intake.py`'s real CLI/ledger regression cover this interval; only service transport and
+  timing are synthetic. Cost: one not-run check, about six minutes of setup/cleanup and zero inference (2026-12-29).
 - **Mythic does not keep the key order of a card's `data`.** Sage wrote a card's file table with `mythic-1` first and got
   it back as `folder-1`, `folder-2`, `mythic-1`, then refused the operator's valid pick with "That answer does not match
   this chat's file card". A card with rows from one source only worked, and the offline tests used a synthetic card that

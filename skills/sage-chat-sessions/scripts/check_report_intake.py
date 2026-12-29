@@ -11,7 +11,8 @@ Steps, in order. Each shares one --run-file:
               provider block and key work (keyed model listing, no inference), Mythic holds neither file, Sage's own
               call and token limit is armed and unused, and the script's own read of the report works (the control).
   arm         Writes Sage's call and token limit beside the installed copy, adds it to the installed `.env` and
-              recreates the container. Run it after the deploy, which would delete the limit file.
+              recreates the container, then waits at most 120 seconds for registration and its unused ledger.
+              Run full readiness once afterward. A failed startup or readiness permits cleanup only.
   probe       One chat turn that pastes the questions file's `probe` finding. Records an answer, a refusal or an
               error. It counts toward the limits.
   attempt     The three segments below, once, with no retry. Runs `sage-line check-attempt PLAN` first.
@@ -31,6 +32,7 @@ Questions file (JSON, owner-only): {"probe": Q, "folder": Q, "mythic": Q, "paste
 {"finding_id": "...", "question": "..."}. A question must not contain the finding's IDs, title, number or file paths.
 
 Did-it-run gate, read before the pass rule. Any failure makes the attempt "not run":
+  startup     This arm's startup wait and the subsequent full readiness check both succeeded.
   code        The container's copy of every runtime file the branch changed is the commit's, and the process is newer.
   credential  The credential probe passed and the probe turn was answered.
   control     The script's own read of the report gives the expected findings, count and revision.
@@ -87,7 +89,9 @@ MAX_STEPS = 20
 SETTLE_SECONDS = 10  # Phoenix exports spans in batches
 MARK_BEGIN, MARK_END = "# >>> report-intake check (temporary; removed by cleanup)", "# <<< report-intake check"
 DONE = {"completed", "complete"}
-PROTOCOL = "source-review-report-intake-v2"
+PROTOCOL = "source-review-report-intake-v3"
+STARTUP_SECONDS = 120
+STARTUP_INTERVAL = 2
 
 FILES_QUERY = """
 query SageReportIntakeFiles($op: Int!, $sha1: [String!]!) {
@@ -419,6 +423,8 @@ def evaluate(run: dict) -> dict:
         "folder": folder.get("container_sha256") == [control["report"]["sha256"], control["manifest"]["sha256"]],
     }
     if not dry:  # a segment that never started fails its criteria; its gate line has nothing to read
+        gate["startup"] = (run.get("startup") or {}).get("status") == "ready"
+        gate["readiness"] = ready.get("verdict") == "ready" and not run.get("terminal_failure")
         gate["mythic"] = not mythic or pair_seen or not criteria["folder"]["uploaded_once_each"]
         gate["paste"] = not paste.get("ask") or raw_of(control, questions["paste"]["finding_id"]) in str(
             paste["ask"].get("stored_message") or "")
@@ -438,6 +444,14 @@ def evaluate(run: dict) -> dict:
 async def _query(client: Any, query: str, **variables: Any) -> dict:
     result = await _nc().mythic.execute_custom_query(client, query, variables=variables)
     return result if isinstance(result, dict) else {}
+
+
+async def _sage_consuming(client: Any) -> bool:
+    result = await _query(client, _nc().READINESS_QUERY)
+    rows = result.get("consuming_container")
+    if not isinstance(rows, list):
+        raise RuntimeError("Sage registration read failed")
+    return any(row.get("container_running") and not row.get("deleted") for row in rows)
 
 
 async def _newest(client: Any, query: str, name: str) -> int:
@@ -651,8 +665,84 @@ def _owner_only(path: Path) -> Path:
     return path
 
 
+def _validate_command(run: dict, command: str) -> None:
+    """Reject old or completed records before login or any mutation, including after cleanup."""
+    if run and run.get("protocol") != PROTOCOL:
+        raise SystemExit("this protocol needs a new run record; earlier records and verdicts remain unchanged")
+    if command == "verify" and run.get("result"):
+        raise SystemExit("this run was already read; the result is read once")
+    if command in {"cleanup", "verify"}:
+        return
+    if run.get("terminal_failure") or run.get("result") or run.get("cleanup"):
+        raise SystemExit("this run is terminal; retain its evidence and run cleanup if needed")
+    startup = run.get("startup") or {}
+    if startup and startup.get("status") != "ready":
+        raise SystemExit("startup did not complete successfully; run cleanup, not another startup")
+    if command == "arm" and (startup or run.get("armed")):
+        raise SystemExit("this record has already been armed; run cleanup")
+    if command == "readiness" and (run.get("full_readiness_started") or
+                                  (run.get("readiness") and not startup)):
+        raise SystemExit("readiness was already sampled; it cannot be retried")
+
+
+def _not_run(run: dict, stage: str, reason: str) -> dict:
+    return run.setdefault("terminal_failure", {"verdict": "not run", "stage": stage,
+                                               "reason": reason, "at": time.time()})
+
+
+def _run_started(run: dict) -> float:
+    """Carry the whole-check wall allowance across CLI processes; use monotonic time inside each."""
+    now = time.time()
+    elapsed = now - run.setdefault("check_started_at", now)
+    if elapsed < 0 or elapsed >= LIMITS["minutes"] * 60:
+        raise Stopped("the time limit was passed or the clock moved backwards")
+    return time.monotonic() - elapsed
+
+
+async def _wait_for_startup(client: Any, run: dict) -> dict:
+    started = time.monotonic()
+    whole_deadline = _run_started(run) + LIMITS["minutes"] * 60
+    deadline = min(started + STARTUP_SECONDS, whole_deadline)
+    record = run["startup"]
+    record.update(status="waiting", started_at=time.time(), deadline_seconds=STARTUP_SECONDS,
+                  samples=0, sage_consuming=False, read_by_sage=False, unused=True)
+    reason = "deadline"
+    try:
+        while (remaining := deadline - time.monotonic()) > 0:
+            record["samples"] += 1
+            record["sage_consuming"] = await asyncio.wait_for(_sage_consuming(client), timeout=remaining)
+            limit = _limit_state(run)
+            record.update(read_by_sage=limit["read_by_sage"], unused=limit["unused"])
+            if not limit["unused"]:
+                reason = "ledger_spent"
+                break
+            if time.monotonic() >= deadline:
+                break
+            if record["sage_consuming"] and limit["armed"] and limit["read_by_sage"]:
+                record["status"], reason = "ready", "ready"
+                break
+            await asyncio.sleep(min(STARTUP_INTERVAL, deadline - time.monotonic()))
+    except TimeoutError:
+        reason = "deadline"
+    except asyncio.CancelledError:
+        reason = "interrupted"
+        raise
+    except Exception as error:
+        reason = f"read_failed:{type(error).__name__}"
+    finally:
+        record.update(completed_at=time.time(), elapsed_seconds=time.monotonic() - started, reason=reason)
+        if record["status"] != "ready":
+            record["status"] = "not run"
+            _not_run(run, "startup", reason)
+    return record
+
+
 async def step_readiness(client: Any, args: argparse.Namespace, run: dict) -> dict:
+    _validate_command(run, "readiness")
     run["protocol"] = PROTOCOL
+    if run.get("startup"):
+        run["full_readiness_started"] = True
+        _save(Path(args.run_file), run)
     report = Path(args.report).read_bytes()
     manifest = Path(args.report).with_name(MANIFEST_NAME).read_bytes()
     run["control"] = read_control(report, manifest)
@@ -666,11 +756,10 @@ async def step_readiness(client: Any, args: argparse.Namespace, run: dict) -> di
     code = _reads().files_gate(args.container, files, "dev" if args.dry_run else args.commit)
     code["process_newer_than_code"] = deployment._container_started_at() > deployment._digest_container()[2]
     code["pass"] = code["pass"] and code["process_newer_than_code"]
-    containers = (await _query(client, _nc().READINESS_QUERY)).get("consuming_container") or []
     result = {
         "code": code, "route": _reads().route_state(route, args.container), "model": route["MODEL"],
         "container": args.container,
-        "sage_consuming": any(row.get("container_running") and not row.get("deleted") for row in containers),
+        "sage_consuming": await _sage_consuming(client),
         "no_open_requests": not (await _query(client, OPEN_QUERY)).get("chat_request"),
         "phoenix_readable": Path(args.phoenix_db).is_file(),
         "files_absent_from_mythic": not await _held(client, run),
@@ -682,10 +771,13 @@ async def step_readiness(client: Any, args: argparse.Namespace, run: dict) -> di
     limited = args.dry_run or all(result["limit"].values())
     result["verdict"] = "not_ready" if not ready else "ready" if limited else "arm_required"
     run["readiness"] = result
+    if not ready or (run.get("startup") and not limited):
+        return _not_run(run, "readiness", "full_gate_failed" if run.get("startup") else "initial_gate_failed")
     return result
 
 
-async def step_arm(_client: Any, args: argparse.Namespace, run: dict) -> dict:
+async def step_arm(client: Any, args: argparse.Namespace, run: dict) -> dict:
+    _validate_command(run, "arm")
     if run.get("armed"):
         raise SystemExit("already armed; run cleanup first")
     if (run.get("readiness") or {}).get("verdict") != "arm_required":
@@ -707,13 +799,24 @@ async def step_arm(_client: Any, args: argparse.Namespace, run: dict) -> dict:
     backup.chmod(0o600)
     run["armed"] = {"directory": str(directory), "backup": str(backup), "authorized_by": args.authorized_by,
                     "sha256": hashlib.sha256(original).hexdigest()}
+    run["startup"] = {"status": "arming", "at": time.time(), "started_at": None, "completed_at": None,
+                      "elapsed_seconds": 0, "deadline_seconds": STARTUP_SECONDS, "samples": 0,
+                      "sage_consuming": False, "read_by_sage": False, "unused": None}
+    _save(Path(args.run_file), run)
     (installed / ".env").write_bytes(original + (b"" if original.endswith(b"\n") else b"\n") + block.encode())
-    return {"armed": True, "container": _deployment()._start_container().get("returncode")}
+    code = _deployment()._start_container().get("returncode")
+    if code != 0:
+        run["startup"].update(status="not run", reason="start_failed", container=code, completed_at=time.time())
+        return _not_run(run, "startup", "start_failed")
+    await _wait_for_startup(client, run)
+    return run.get("terminal_failure") or {"armed": True, "startup": run["startup"]}
 
 
 def _ready(run: dict, args: argparse.Namespace) -> dict:
-    if run.get("protocol") != PROTOCOL:
-        raise SystemExit("this protocol needs a new run record; earlier records and verdicts remain unchanged")
+    _validate_command(run, args.command)
+    _run_started(run)
+    if not run.get("dry_run") and (run.get("startup") or {}).get("status") != "ready":
+        raise SystemExit("startup is not ready in this run file")
     if (run.get("readiness") or {}).get("verdict") != "ready":
         raise SystemExit("readiness is not ready in this run file")
     return _reads().read_route(Path(args.route_file))
@@ -730,7 +833,7 @@ async def step_probe(client: Any, args: argparse.Namespace, run: dict) -> dict:
         raise SystemExit("this run file already holds a probe")
     db = Path(args.phoenix_db)
     run.update(phoenix_start=_mark(db), authorized_by=args.authorized_by, probe={"outcome": "error"})
-    chat = await Chat.open(client, run, db, route, "probe", "conversation", time.monotonic())
+    chat = await Chat.open(client, run, db, route, "probe", "conversation", _run_started(run))
     turn = await chat.send(_paste(run, "probe"))
     run["probe"] = {"outcome": probe_outcome(turn, route), "turn": turn, "usage": run["usage"],
                     "observations": {"names_finding": names_id(answer_text(turn),
@@ -810,11 +913,9 @@ async def step_segments(client: Any, args: argparse.Namespace, run: dict) -> dic
     if not run["dry_run"]:
         if (run.get("probe") or {}).get("outcome") != "answered":
             raise SystemExit("the probe turn was not answered")
-        gate = subprocess.run(["sage-line", "check-attempt", args.plan], capture_output=True, text=True, check=False)
-        if gate.returncode != 0:
-            raise SystemExit(f"sage-line check-attempt refused: {gate.stdout.strip()} {gate.stderr.strip()}")
     run.setdefault("phoenix_start", _mark(db))
-    run["segments"], started = {}, time.monotonic()
+    started = _run_started(run)
+    run["segments"] = {}
     run["newest_task_before"] = await _newest(client, NEWEST_TASK_QUERY, "task")
     try:
         await _folder_segment(client, args, run, db, route, started, run["segments"].setdefault("folder", {}))
@@ -833,6 +934,9 @@ async def step_segments(client: Any, args: argparse.Namespace, run: dict) -> dic
 async def step_verify(_client: Any, _args: argparse.Namespace, run: dict) -> dict:
     if run.get("result"):
         raise SystemExit("this run was already read; the result is read once")
+    if run.get("terminal_failure"):
+        run["result"] = dict(run["terminal_failure"])
+        return run["result"]
     if run.get("segments") is None:
         raise SystemExit("this run file holds no run")
     run["result"] = evaluate(run)
@@ -841,7 +945,8 @@ async def step_verify(_client: Any, _args: argparse.Namespace, run: dict) -> dic
 
 async def step_cleanup(_client: Any, _args: argparse.Namespace, run: dict) -> dict:
     done: dict[str, Any] = {}
-    placed, armed = run.pop("placed", None), run.pop("armed", None)
+    run["cleanup"] = {"status": "started"}
+    placed, armed = run.get("placed"), run.get("armed")
     if placed:
         folder = Path(placed["folder"])
         for name in (REPORT_NAME, MANIFEST_NAME):
@@ -850,10 +955,10 @@ async def step_cleanup(_client: Any, _args: argparse.Namespace, run: dict) -> di
         if placed["made_uploads"]:
             folder.parent.rmdir()
         done["placed_files_removed"] = True
+        run.pop("placed")
     if armed:
         original = Path(armed["backup"]).read_bytes()
         if hashlib.sha256(original).hexdigest() != armed["sha256"]:
-            run["armed"] = armed
             raise SystemExit("the saved .env does not match its recorded hash; restore it by hand")
         (_installed() / ".env").write_bytes(original)
         directory = Path(armed["directory"])
@@ -861,6 +966,8 @@ async def step_cleanup(_client: Any, _args: argparse.Namespace, run: dict) -> di
             run["ledger"] = (directory / "ledger.jsonl").read_text(encoding="utf-8")
         shutil.rmtree(directory)
         done.update(limit_removed=True, container=_deployment()._start_container().get("returncode"))
+        run.pop("armed")
+    run["cleanup"] = done or {"status": "complete"}
     return done
 
 
@@ -868,14 +975,16 @@ async def step_cleanup(_client: Any, _args: argparse.Namespace, run: dict) -> di
 
 STEPS = {"readiness": step_readiness, "arm": step_arm, "probe": step_probe, "attempt": step_segments,
          "dry-run": step_segments, "verify": step_verify, "cleanup": step_cleanup}
-OFFLINE = {"arm", "verify", "cleanup"}
+OFFLINE = {"verify", "cleanup"}
 
 
 def _save(path: Path, run: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch(mode=0o600)
-    path.chmod(0o600)
-    path.write_text(json.dumps(run, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    pending = path.with_name(path.name + ".pending")
+    pending.touch(mode=0o600)
+    pending.chmod(0o600)
+    pending.write_text(json.dumps(run, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    pending.replace(path)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -896,21 +1005,49 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--dry-run", action="store_true", help="the deployed Sage is `dev`, not the commit")
         if name in {"arm", "probe", "attempt"}:
             command.add_argument("--authorized-by", required=True, help="the operator's authorization for this run")
-        if name == "attempt":
-            command.add_argument("--plan", required=True, help="the plan file, for sage-line check-attempt")
+        if name in {"readiness", "arm", "probe", "attempt"}:
+            command.add_argument("--plan", help="required for live checks; plan file for sage-line check-attempt")
     return parser
 
 
 async def _main(args: argparse.Namespace) -> int:
     path = Path(args.run_file)
     run = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    client = None if args.command in OFFLINE else await _nc().login()
+    # Rejected records stay byte-identical, including earlier protocol verdicts.
     try:
+        _validate_command(run, args.command)
+        dry = bool(run.get("dry_run") or getattr(args, "dry_run", False))
+        if args.command in {"readiness", "arm", "probe", "attempt"} and not dry:
+            if not args.plan:
+                raise SystemExit("--plan is required for a live check")
+            gate = subprocess.run(["sage-line", "check-attempt", args.plan], capture_output=True, text=True,
+                                  check=False, timeout=30)
+            if gate.returncode != 0:
+                # Refusal precedes the counted procedure and does not consume this record.
+                print("sage-line check-attempt refused", file=sys.stderr)
+                return 1
+    except SystemExit as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    except Exception as error:
+        print(f"plan check failed: {type(error).__name__}", file=sys.stderr)
+        return 1
+    try:
+        if args.command not in OFFLINE:
+            run.setdefault("protocol", PROTOCOL)
+            _run_started(run)
+        client = None if args.command in OFFLINE else await _nc().login()
         result = await STEPS[args.command](client, args, run)
+    except (Exception, SystemExit, asyncio.CancelledError) as error:
+        # Transport errors may carry credentials or report text; retain only the error class.
+        result = _not_run(run, args.command, type(error).__name__)
     finally:
         _save(path, run)
     print(json.dumps(result, indent=2, sort_keys=True, default=str))
-    return 0
+    failed = (result.get("verdict") in {"not run", "not_ready", "fail"}
+              or result.get("outcome") in {"error", "refusal"} or result.get("stopped")
+              or (args.command == "cleanup" and result.get("container", 0) != 0))
+    return 1 if failed else 0
 
 
 def main() -> None:
